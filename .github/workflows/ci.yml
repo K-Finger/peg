@@ -51,4 +51,4 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # One run covers the default suite plus the opt-in recovery suite; only the
       # throughput benchmarks stay skipped.
-      - run: cargo test --locked -- --include-ignored --skip bench::
+      - run: 'cargo test --locked -- --include-ignored --skip bench::'
