@@ -1,0 +1,547 @@
+// Tests for `TaskRepository` CRUD, ready-task selection, status transitions through
+// `update`, and the dependency DAG. Lease behavior lives in `lease.rs`.
+
+use peg::error::Error;
+use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
+
+use crate::common::{Fx, LEASE, T0, ids, new_project, new_task, no_change, status};
+
+#[test]
+fn create_assigns_sequence_numbers_and_defaults() {
+    let fx = Fx::new();
+
+    let first = fx.task("first");
+    let second = fx.task_with("second", |t| {
+        t.description = Some("desc".into());
+        t.acceptance_criteria = Some("passes".into());
+        t.priority = Priority::Urgent;
+        t.is_milestone = true;
+    });
+
+    assert_eq!(
+        (first.display_id("PEG"), second.display_id("PEG")),
+        ("PEG-1".into(), "PEG-2".into())
+    );
+    assert_eq!(
+        (first.status, first.priority, first.is_milestone),
+        (TaskStatus::Todo, Priority::Medium, false)
+    );
+    assert_eq!(
+        (first.created_at, first.claimed_by, first.completed_at),
+        (T0, None, None)
+    );
+    let stored = fx.tasks().find_by_id(&second.id).unwrap();
+    assert_eq!(
+        (
+            stored.description.as_deref(),
+            stored.acceptance_criteria.as_deref()
+        ),
+        (Some("desc"), Some("passes"))
+    );
+    assert_eq!(
+        (stored.priority, stored.is_milestone),
+        (Priority::Urgent, true)
+    );
+}
+
+#[test]
+fn failed_create_does_not_consume_a_sequence_number() {
+    let fx = Fx::new();
+
+    // A missing table fails the insert while preparing, after the sequence was bumped. This
+    // runs first so the insert is not yet in the statement cache.
+    fx.conn
+        .execute_batch("ALTER TABLE tasks RENAME TO moved")
+        .unwrap();
+    let at_prepare = fx.tasks().create(new_task(&fx.project.id, "bad"));
+    fx.conn
+        .execute_batch("ALTER TABLE moved RENAME TO tasks")
+        .unwrap();
+    fx.task("first");
+    let bad_parent = fx.tasks().create(CreateTask {
+        parent_task_id: Some("missing".into()),
+        ..new_task(&fx.project.id, "bad")
+    });
+
+    assert!(
+        matches!(bad_parent, Err(Error::InvalidInput(_))),
+        "{bad_parent:?}"
+    );
+    assert!(
+        matches!(at_prepare, Err(Error::Database(_))),
+        "{at_prepare:?}"
+    );
+    assert_eq!(fx.task("next").sequence_number, 2);
+}
+
+#[test]
+fn create_rejects_parent_that_is_itself_or_in_another_project() {
+    // A client ID equal to the parent ID passes the foreign key check, which SQLite runs
+    // after the row exists, and would make the task its own subtask.
+    let fx = Fx::new();
+    let other = fx.projects().create(new_project("OTH")).unwrap();
+    let foreign = fx.tasks().create(new_task(&other.id, "foreign")).unwrap();
+    let with_parent = |id: Option<&str>, parent: &str| {
+        fx.tasks().create(CreateTask {
+            id: id.map(Into::into),
+            parent_task_id: Some(parent.into()),
+            ..new_task(&fx.project.id, "child")
+        })
+    };
+
+    for (label, result) in [
+        ("itself", with_parent(Some("self"), "self")),
+        ("other project", with_parent(None, &foreign.id)),
+    ] {
+        assert!(
+            matches!(result, Err(Error::InvalidInput(_))),
+            "{label}: {result:?}"
+        );
+    }
+    assert_eq!(fx.task("next").sequence_number, 1);
+}
+
+#[test]
+fn create_and_update_reject_blank_titles() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    for title in [
+        "", "  	
+",
+    ] {
+        let created = fx.tasks().create(new_task(&fx.project.id, title));
+        let updated = fx.tasks().update(
+            &task.id,
+            UpdateTask {
+                title: Some(title.into()),
+                ..no_change()
+            },
+        );
+
+        assert!(
+            matches!(created, Err(Error::InvalidInput(_))),
+            "{created:?}"
+        );
+        assert!(
+            matches!(updated, Err(Error::InvalidInput(_))),
+            "{updated:?}"
+        );
+    }
+    assert_eq!(fx.tasks().find_by_id(&task.id).unwrap().title, "t");
+}
+
+#[test]
+fn repeated_create_with_client_id_returns_existing_task_without_new_sequence() {
+    let fx = Fx::new();
+    let input = || CreateTask {
+        id: Some("client-1".into()),
+        ..new_task(&fx.project.id, "t")
+    };
+    let first = fx.tasks().create(input()).unwrap();
+    fx.clock.advance(5);
+
+    let retried = fx.tasks().create(input()).unwrap();
+    let reused = fx.tasks().create(CreateTask {
+        id: Some("client-1".into()),
+        ..new_task(&fx.project.id, "other")
+    });
+
+    assert_eq!((first.id.as_str(), first.sequence_number), ("client-1", 1));
+    assert_eq!((retried.sequence_number, retried.created_at), (1, T0));
+    assert!(matches!(reused, Err(Error::Conflict(_))), "{reused:?}");
+    assert_eq!(fx.task("next").sequence_number, 2);
+}
+
+#[test]
+fn create_in_missing_project_returns_not_found() {
+    let fx = Fx::new();
+
+    let result = fx.tasks().create(new_task("missing", "x"));
+
+    assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
+}
+
+#[test]
+fn lookups_resolve_display_ids_and_report_missing_tasks() {
+    let fx = Fx::new();
+    let task = fx.task("target");
+
+    assert_eq!(fx.tasks().find_by_display_id("PEG", 1).unwrap().id, task.id);
+    assert!(matches!(
+        fx.tasks().find_by_display_id("PEG", 2),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        fx.tasks().find_by_display_id("XYZ", 1),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        fx.tasks().find_by_id("missing"),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn list_by_project_orders_by_status_then_priority_and_excludes_other_projects() {
+    let fx = Fx::new();
+    let todo_low = fx.task_with("todo low", |t| t.priority = Priority::Low);
+    let todo_high = fx.task_with("todo high", |t| t.priority = Priority::High);
+    let done = fx.task("done");
+    fx.tasks()
+        .update(&done.id, status(TaskStatus::Done))
+        .unwrap();
+    let other = fx.projects().create(new_project("OTH")).unwrap();
+    fx.tasks().create(new_task(&other.id, "elsewhere")).unwrap();
+
+    let listed = fx.tasks().list_by_project(&fx.project.id).unwrap();
+
+    // Status sorts by its stored text, so "done" precedes "todo".
+    assert_eq!(
+        ids(&listed),
+        [done.id.as_str(), &todo_high.id, &todo_low.id]
+    );
+}
+
+#[test]
+fn list_ready_returns_unclaimed_todo_tasks_with_finished_dependencies() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let done = fx.task("done");
+    let canceled = fx.task("canceled");
+    let blocker = fx.task_with("blocker", |t| t.priority = Priority::Low);
+    let after_finished = fx.task_with("after finished", |t| t.priority = Priority::Urgent);
+    let after_blocker = fx.task("after blocker");
+    let claimed = fx.claimed("claimed", "agent");
+    let blocked = fx.task("blocked");
+    tasks.update(&done.id, status(TaskStatus::Done)).unwrap();
+    tasks
+        .update(&canceled.id, status(TaskStatus::Canceled))
+        .unwrap();
+    tasks
+        .update(&blocked.id, status(TaskStatus::Blocked))
+        .unwrap();
+    tasks.add_dependency(&after_finished.id, &done.id).unwrap();
+    tasks
+        .add_dependency(&after_finished.id, &canceled.id)
+        .unwrap();
+    tasks
+        .add_dependency(&after_blocker.id, &blocker.id)
+        .unwrap();
+
+    let ready = tasks.list_ready(&fx.project.id).unwrap();
+
+    assert_eq!(ids(&ready), [after_finished.id.as_str(), &blocker.id]);
+    assert!(!ids(&ready).contains(&claimed.id.as_str()));
+}
+
+#[test]
+fn update_writes_only_given_fields() {
+    let fx = Fx::new();
+    let task = fx.task_with("old", |t| t.description = Some("keep".into()));
+    fx.clock.advance(5);
+
+    let updated = fx
+        .tasks()
+        .update(
+            &task.id,
+            UpdateTask {
+                title: Some("new".into()),
+                acceptance_criteria: Some(Some("ok".into())),
+                priority: Some(Priority::High),
+                is_milestone: Some(true),
+                git_branch: Some(Some("feat".into())),
+                git_worktree: Some(Some("/wt".into())),
+                ..no_change()
+            },
+        )
+        .unwrap();
+    let cleared = fx
+        .tasks()
+        .update(
+            &task.id,
+            UpdateTask {
+                description: Some(None),
+                ..no_change()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        (updated.title.as_str(), updated.description.as_deref()),
+        ("new", Some("keep"))
+    );
+    assert_eq!(
+        (
+            updated.acceptance_criteria.as_deref(),
+            updated.priority,
+            updated.is_milestone
+        ),
+        (Some("ok"), Priority::High, true)
+    );
+    assert_eq!(
+        (
+            updated.git_branch.as_deref(),
+            updated.git_worktree.as_deref()
+        ),
+        (Some("feat"), Some("/wt"))
+    );
+    assert_eq!(
+        (updated.status, updated.updated_at),
+        (TaskStatus::Todo, T0 + 5)
+    );
+    assert_eq!((cleared.title.as_str(), cleared.description), ("new", None));
+}
+
+#[test]
+fn update_rejects_missing_task_and_manual_activation() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    assert!(matches!(
+        fx.tasks().update("missing", no_change()),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        fx.tasks().update(&task.id, status(TaskStatus::Active)),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn completed_at_is_stamped_once_and_cleared_on_reopen() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    let done = fx
+        .tasks()
+        .update(&task.id, status(TaskStatus::Done))
+        .unwrap();
+    fx.clock.advance(10);
+    let done_again = fx
+        .tasks()
+        .update(&task.id, status(TaskStatus::Done))
+        .unwrap();
+    let reopened = fx
+        .tasks()
+        .update(&task.id, status(TaskStatus::Todo))
+        .unwrap();
+
+    assert_eq!(
+        (done.completed_at, done_again.completed_at),
+        (Some(T0), Some(T0))
+    );
+    assert_eq!(
+        (reopened.status, reopened.completed_at),
+        (TaskStatus::Todo, None)
+    );
+}
+
+#[test]
+fn update_without_status_preserves_a_live_claim() {
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "agent");
+
+    let renamed = fx
+        .tasks()
+        .update(
+            &claimed.id,
+            UpdateTask {
+                title: Some("renamed".into()),
+                ..no_change()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(renamed.status, TaskStatus::Active);
+    assert_eq!(
+        (
+            renamed.claimed_by,
+            renamed.lease_id,
+            renamed.lease_expires_at
+        ),
+        (claimed.claimed_by, claimed.lease_id, Some(T0 + LEASE))
+    );
+}
+
+#[test]
+fn status_change_ends_lease_and_return_to_todo_unassigns() {
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "first");
+
+    let review = fx
+        .tasks()
+        .update(&claimed.id, status(TaskStatus::InReview))
+        .unwrap();
+    let todo = fx
+        .tasks()
+        .update(&claimed.id, status(TaskStatus::Todo))
+        .unwrap();
+    let second = fx.agent("second");
+
+    assert_eq!(
+        (
+            review.claimed_by.as_ref(),
+            review.lease_id,
+            review.lease_expires_at
+        ),
+        (claimed.claimed_by.as_ref(), None, None)
+    );
+    assert_eq!(todo.claimed_by, None);
+    assert_eq!(
+        fx.tasks()
+            .claim(&claimed.id, &second.id, LEASE)
+            .unwrap()
+            .claimed_by,
+        Some(second.id)
+    );
+}
+
+#[test]
+fn update_to_the_current_status_keeps_the_lease() {
+    // Re-applying `done`, as a TUI move can, must not void the lease that an agent's
+    // retried completion presents.
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "a");
+    let lease = claimed.lease_id.as_deref().unwrap();
+    fx.tasks().complete(&claimed.id, lease).unwrap();
+
+    let redone = fx
+        .tasks()
+        .update(&claimed.id, status(TaskStatus::Done))
+        .unwrap();
+
+    assert_eq!(redone.lease_id.as_deref(), Some(lease));
+    assert_eq!(
+        fx.tasks().complete(&claimed.id, lease).unwrap().status,
+        TaskStatus::Done
+    );
+}
+
+#[test]
+fn dependencies_are_listed_in_both_directions_and_removable() {
+    let fx = Fx::new();
+    let base = fx.task("base");
+    let low = fx.task_with("low", |t| t.priority = Priority::Low);
+    let high = fx.task_with("high", |t| t.priority = Priority::High);
+    let edge = fx.tasks().add_dependency(&high.id, &base.id).unwrap();
+    fx.tasks().add_dependency(&low.id, &base.id).unwrap();
+
+    assert_eq!(
+        (
+            edge.task_id.as_str(),
+            edge.depends_on_id.as_str(),
+            edge.created_at
+        ),
+        (high.id.as_str(), base.id.as_str(), T0)
+    );
+    assert_eq!(
+        ids(&fx.tasks().list_dependents(&base.id).unwrap()),
+        [high.id.as_str(), &low.id]
+    );
+    assert_eq!(
+        ids(&fx.tasks().list_dependencies(&high.id).unwrap()),
+        [base.id.as_str()]
+    );
+    assert!(fx.tasks().remove_dependency(&high.id, &base.id).unwrap());
+    assert!(!fx.tasks().remove_dependency(&high.id, &base.id).unwrap());
+    assert!(fx.tasks().list_dependencies(&high.id).unwrap().is_empty());
+}
+
+#[test]
+fn add_dependency_rejects_invalid_edges() {
+    let fx = Fx::new();
+    let a = fx.task("a");
+    let b = fx.task("b");
+    fx.tasks().add_dependency(&b.id, &a.id).unwrap();
+
+    assert!(matches!(
+        fx.tasks().add_dependency(&a.id, &a.id),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        fx.tasks().add_dependency(&b.id, "missing"),
+        Err(Error::InvalidInput(_))
+    ));
+    // Deferred foreign keys move the same rejection from the insert to COMMIT.
+    fx.conn
+        .pragma_update(None, "defer_foreign_keys", true)
+        .unwrap();
+    assert!(matches!(
+        fx.tasks().add_dependency(&b.id, "missing"),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(ids(&fx.tasks().list_dependencies(&b.id).unwrap()), [&a.id]);
+}
+
+#[test]
+fn repeated_add_dependency_returns_the_existing_edge() {
+    let fx = Fx::new();
+    let (a, b) = (fx.task("a"), fx.task("b"));
+    let edge = fx.tasks().add_dependency(&b.id, &a.id).unwrap();
+    fx.clock.advance(5);
+
+    let retried = fx.tasks().add_dependency(&b.id, &a.id).unwrap();
+
+    assert_eq!((retried.id, retried.created_at), (edge.id, T0));
+    assert_eq!(fx.tasks().list_dependencies(&b.id).unwrap().len(), 1);
+}
+
+#[test]
+fn add_dependency_rejects_transitive_cycle_but_allows_diamond() {
+    let fx = Fx::new();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|t| fx.task(t));
+    let tasks = fx.tasks();
+    // d -> b -> a and d -> c -> a form a diamond: a shared ancestor, no cycle.
+    tasks.add_dependency(&b.id, &a.id).unwrap();
+    tasks.add_dependency(&c.id, &a.id).unwrap();
+    tasks.add_dependency(&d.id, &b.id).unwrap();
+
+    assert!(tasks.add_dependency(&d.id, &c.id).is_ok());
+    assert!(matches!(
+        tasks.add_dependency(&a.id, &d.id),
+        Err(Error::CyclicDependency)
+    ));
+}
+
+#[test]
+fn delete_cascades_dependencies_and_is_refused_for_parents() {
+    let fx = Fx::new();
+    let parent = fx.task("parent");
+    let child = fx.task_with("child", |t| t.parent_task_id = Some(parent.id.clone()));
+    let dependent = fx.task("dependent");
+    fx.tasks().add_dependency(&dependent.id, &child.id).unwrap();
+
+    assert!(matches!(
+        fx.tasks().delete(&parent.id),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(fx.tasks().delete(&child.id).unwrap());
+    assert!(!fx.tasks().delete(&child.id).unwrap());
+    assert!(
+        fx.tasks()
+            .list_dependencies(&dependent.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn list_subtasks_orders_children_by_priority() {
+    let fx = Fx::new();
+    let parent = fx.task("parent");
+    let child = |title, priority| {
+        fx.task_with(title, |t| {
+            t.parent_task_id = Some(parent.id.clone());
+            t.priority = priority;
+        })
+    };
+    let low = child("low", Priority::Low);
+    let urgent = child("urgent", Priority::Urgent);
+    fx.task("unrelated");
+
+    assert_eq!(
+        ids(&fx.tasks().list_subtasks(&parent.id).unwrap()),
+        [urgent.id.as_str(), &low.id]
+    );
+}

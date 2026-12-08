@@ -1,0 +1,164 @@
+// Shared fixtures for the integration tests in `tests/peg`. `ManualClock` replaces the
+// system clock so tests move time explicitly, and `Fx` bundles an in-memory database,
+// the clock, and a seeded `PEG` project behind repository accessors.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use peg::agent::model::{Agent, RegisterAgent};
+use peg::agent::repository::AgentRepository;
+use peg::project::model::{CreateProject, Project};
+use peg::project::repository::ProjectRepository;
+use peg::task::model::{CreateTask, Priority, Task, TaskStatus, UpdateTask};
+use peg::task::repository::TaskRepository;
+use peg::time::Clock;
+use rusqlite::Connection;
+
+/// Fixed start time for every fixture clock (2023-11-14T22:13:20Z).
+pub const T0: i64 = 1_700_000_000;
+
+/// Lease length used by tests that do not exercise lease duration itself.
+pub const LEASE: i64 = 30;
+
+/// `ManualClock` is a `Clock` that only moves when a test sets or advances it.
+/// It is `Sync` so threads in `concurrency` can share one instance.
+pub struct ManualClock(AtomicI64);
+
+impl ManualClock {
+    pub fn new() -> Self {
+        Self(AtomicI64::new(T0))
+    }
+
+    pub fn set(&self, t: i64) {
+        self.0.store(t, Ordering::SeqCst);
+    }
+
+    pub fn advance(&self, secs: i64) {
+        self.0.fetch_add(secs, Ordering::SeqCst);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// `Fx` is the per-test fixture: an in-memory database with a `PEG` project created at `T0`.
+pub struct Fx {
+    pub conn: Connection,
+    pub clock: ManualClock,
+    pub project: Project,
+}
+
+impl Fx {
+    pub fn new() -> Self {
+        Self::with_conn(peg::db::open_in_memory().unwrap())
+    }
+
+    /// Builds the fixture on an existing connection, such as a file database.
+    pub fn with_conn(conn: Connection) -> Self {
+        let clock = ManualClock::new();
+        let project = ProjectRepository::with_clock(&conn, &clock)
+            .create(new_project("PEG"))
+            .unwrap();
+        Self {
+            conn,
+            clock,
+            project,
+        }
+    }
+
+    pub fn projects(&self) -> ProjectRepository<'_> {
+        ProjectRepository::with_clock(&self.conn, &self.clock)
+    }
+
+    pub fn agents(&self) -> AgentRepository<'_> {
+        AgentRepository::with_clock(&self.conn, &self.clock)
+    }
+
+    pub fn tasks(&self) -> TaskRepository<'_> {
+        TaskRepository::with_clock(&self.conn, &self.clock)
+    }
+
+    /// Creates a medium-priority top-level task in the `PEG` project.
+    pub fn task(&self, title: &str) -> Task {
+        self.task_with(title, |_| {})
+    }
+
+    /// Creates a task after `edit` customizes the default `CreateTask`.
+    pub fn task_with(&self, title: &str, edit: impl FnOnce(&mut CreateTask)) -> Task {
+        let mut input = new_task(&self.project.id, title);
+        edit(&mut input);
+        self.tasks().create(input).unwrap()
+    }
+
+    /// Registers an agent with no capabilities.
+    pub fn agent(&self, name: &str) -> Agent {
+        self.agents().register(new_agent(name, &[])).unwrap()
+    }
+
+    /// Creates a task and claims it for a new agent with a `LEASE`-second lease.
+    pub fn claimed(&self, title: &str, agent: &str) -> Task {
+        let agent = self.agent(agent);
+        let task = self.task(title);
+        self.tasks().claim(&task.id, &agent.id, LEASE).unwrap()
+    }
+}
+
+pub fn new_project(prefix: &str) -> CreateProject {
+    CreateProject {
+        prefix: prefix.into(),
+        name: prefix.to_lowercase(),
+        description: None,
+    }
+}
+
+pub fn new_task(project_id: &str, title: &str) -> CreateTask {
+    CreateTask {
+        id: None,
+        project_id: project_id.into(),
+        parent_task_id: None,
+        title: title.into(),
+        description: None,
+        acceptance_criteria: None,
+        priority: Priority::Medium,
+        is_milestone: false,
+    }
+}
+
+pub fn new_agent(name: &str, capabilities: &[&str]) -> RegisterAgent {
+    RegisterAgent {
+        name: name.into(),
+        machine: None,
+        token_budget: None,
+        execution_limit: None,
+        capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
+    }
+}
+
+/// Returns the IDs of `tasks` in order, for comparing query results.
+pub fn ids(tasks: &[Task]) -> Vec<&str> {
+    tasks.iter().map(|t| t.id.as_str()).collect()
+}
+
+/// Returns an `UpdateTask` that changes nothing, for struct-update syntax.
+pub fn no_change() -> UpdateTask {
+    UpdateTask {
+        title: None,
+        description: None,
+        acceptance_criteria: None,
+        priority: None,
+        is_milestone: None,
+        status: None,
+        git_branch: None,
+        git_worktree: None,
+    }
+}
+
+/// Returns an `UpdateTask` that only changes the status.
+pub fn status(status: TaskStatus) -> UpdateTask {
+    UpdateTask {
+        status: Some(status),
+        ..no_change()
+    }
+}

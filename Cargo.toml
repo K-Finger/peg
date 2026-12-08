@@ -1,0 +1,30 @@
+[package]
+name = "peg"
+version = "0.1.0"
+edition = "2024"
+description = "Token-efficient agent orchestration and project management"
+
+# Tests live in `tests/peg`, compiled as a single binary. Skipping the empty unit-test and
+# doctest harnesses removes two builds and three runners from every `cargo test`.
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "peg"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+rusqlite = { version = "0.35", features = ["bundled"] }
+uuid = { version = "1", features = ["v7"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# `trace` lets the query-plan test capture every statement the repositories run.
+# `limits` lets the db tests shrink SQLite's length limit to make parameter binding fail.
+# `hooks` lets the recovery tests crash a child process at an exact SQLite VM step.
+rusqlite = { version = "0.35", features = ["bundled", "trace", "limits", "hooks"] }
+tempfile = "3"

@@ -1,0 +1,125 @@
+// Task domain model. `TaskRepository` in `repository.rs` persists and queries these types.
+// Tasks are the core work unit, owned by a project and identified by a display ID like PEG-14.
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use serde::Serialize;
+
+use crate::db::sql_enum;
+
+sql_enum! {
+    /// `TaskStatus` lists the task lifecycle states. `TaskRepository` owns the transitions:
+    /// only `claim` enters `Active`, and leaving `Active` ends the lease.
+    pub enum TaskStatus {
+        Todo => "todo",
+        Active => "active",
+        InReview => "in_review",
+        Blocked => "blocked",
+        Done => "done",
+        Canceled => "canceled",
+    }
+}
+
+/// Priority levels. Lower values are higher priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Priority {
+    Urgent = 0,
+    High = 1,
+    Medium = 2,
+    Low = 3,
+}
+
+impl Priority {
+    /// Every priority, indexed by its stored integer value.
+    pub const ALL: [Self; 4] = [Self::Urgent, Self::High, Self::Medium, Self::Low];
+
+    pub fn from_i64(v: i64) -> Option<Self> {
+        usize::try_from(v)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// Returns the compact display label used in CLI output (e.g. "P0", "P1").
+    pub fn label(self) -> &'static str {
+        ["P0", "P1", "P2", "P3"][self as usize]
+    }
+}
+
+impl ToSql for Priority {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok((*self as i64).into())
+    }
+}
+
+impl FromSql for Priority {
+    fn column_result(v: ValueRef<'_>) -> FromSqlResult<Self> {
+        let n = v.as_i64()?;
+        Self::from_i64(n).ok_or(FromSqlError::OutOfRange(n))
+    }
+}
+
+/// `Task` is the core work unit. Each task belongs to a project and has a
+/// unique sequence number within that project, forming a display ID like PEG-14.
+#[derive(Debug, Clone, Serialize)]
+pub struct Task {
+    pub id: String,
+    pub project_id: String,
+    pub sequence_number: i64,
+    pub parent_task_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub acceptance_criteria: Option<String>,
+    pub status: TaskStatus,
+    pub priority: Priority,
+    pub is_milestone: bool,
+    pub claimed_by: Option<String>,
+    pub lease_id: Option<String>,
+    pub lease_expires_at: Option<i64>,
+    pub git_branch: Option<String>,
+    pub git_worktree: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub completed_at: Option<i64>,
+}
+
+impl Task {
+    /// Returns the human-readable display ID (e.g. "PEG-14").
+    /// Requires the project prefix since `Task` stores only `project_id`.
+    pub fn display_id(&self, prefix: &str) -> String {
+        format!("{}-{}", prefix, self.sequence_number)
+    }
+}
+
+/// Fields required to create a new task.
+pub struct CreateTask {
+    /// Client-generated UUIDv7 that makes retries idempotent. `None` lets the server assign one.
+    pub id: Option<String>,
+    pub project_id: String,
+    pub parent_task_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub acceptance_criteria: Option<String>,
+    pub priority: Priority,
+    pub is_milestone: bool,
+}
+
+/// Fields that can be updated on an existing task.
+/// `None` values leave the corresponding field unchanged.
+pub struct UpdateTask {
+    pub title: Option<String>,
+    pub description: Option<Option<String>>,
+    pub acceptance_criteria: Option<Option<String>>,
+    pub priority: Option<Priority>,
+    pub is_milestone: Option<bool>,
+    pub status: Option<TaskStatus>,
+    pub git_branch: Option<Option<String>>,
+    pub git_worktree: Option<Option<String>>,
+}
+
+/// Represents a dependency edge: `task_id` depends on `depends_on_id`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskDependency {
+    pub id: String,
+    pub task_id: String,
+    pub depends_on_id: String,
+    pub created_at: i64,
+}
