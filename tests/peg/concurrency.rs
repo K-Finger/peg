@@ -113,8 +113,11 @@ fn concurrent_creates_receive_unique_gapless_sequence_numbers() {
 fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
     // Four agents loop list_ready, claim, complete while two linkers add random edges. The
     // DAG keeps changing under the agents, so claims must re-check dependencies atomically
-    // and concurrent cycle checks must serialize.
+    // and concurrent cycle checks must serialize. Linkers stop after `LINK_ATTEMPTS` and
+    // yield between writes: SQLite's lock wait is unfair, so writers in a tight loop can
+    // starve another connection past its busy timeout.
     const TASKS: usize = 60;
+    const LINK_ATTEMPTS: usize = 100;
     const AGENTS: usize = 4;
     let (_dir, path, fx) = shared_db();
     let ids: Vec<String> = (0..TASKS).map(|i| fx.task(&format!("t{i}")).id).collect();
@@ -126,7 +129,10 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
         if i >= AGENTS {
             // Linear congruential generator; a fixed seed per linker keeps runs comparable.
             let mut seed = i as u64;
-            while done.load(Ordering::Relaxed) < TASKS {
+            for _ in 0..LINK_ATTEMPTS {
+                if done.load(Ordering::Relaxed) == TASKS {
+                    break;
+                }
                 seed = seed
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
@@ -135,6 +141,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                     Ok(_) | Err(Error::CyclicDependency | Error::InvalidInput(_)) => {}
                     Err(e) => return Err(e),
                 }
+                thread::yield_now();
             }
             return Ok(completed);
         }
