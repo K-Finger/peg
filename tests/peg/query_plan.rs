@@ -140,11 +140,14 @@ const EXPECTED: &[(&str, &str, bool)] = &[
 
 #[test]
 fn every_repository_statement_reads_through_an_index() {
-    let fx = Fx::new();
+    let mut fx = Fx::new();
     fx.conn
-        .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record));
+        .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record))
+        .unwrap();
     exercise(&fx);
-    fx.conn.trace_v2(TraceEventCodes::empty(), None);
+    fx.conn
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+        .unwrap();
     let statements: Vec<String> = STATEMENTS
         .with(|s| s.take())
         .into_iter()

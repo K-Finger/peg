@@ -46,7 +46,7 @@ fn child_workload() {
     let Ok(path) = std::env::var(CHILD_DB) else {
         return;
     };
-    let conn = peg::db::open(&path).unwrap();
+    let mut conn = peg::db::open(&path).unwrap();
     let crash_at: Option<u64> = std::env::var(CHILD_CRASH_AT)
         .ok()
         .map(|v| v.parse().unwrap());
@@ -62,7 +62,8 @@ fn child_workload() {
             }
             false
         }),
-    );
+    )
+    .unwrap();
     let fx = Fx::with_conn(conn);
     let (agents, tasks) = (fx.agents(), fx.tasks());
     if std::env::var(CHILD_MODE).as_deref() == Ok("hold") {
@@ -233,8 +234,8 @@ fn crashing_at_any_point_of_a_write_never_corrupts_or_half_applies() {
 
                 assert_consistent(&conn);
                 // Every round the child reported finished is durable.
-                let rounds = lines.iter().filter(|l| l.starts_with("progress")).count();
-                let tasks: usize = conn
+                let rounds = lines.iter().filter(|l| l.starts_with("progress")).count() as i64;
+                let tasks: i64 = conn
                     .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
                     .unwrap();
                 assert!(
