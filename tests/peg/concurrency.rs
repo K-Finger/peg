@@ -2,7 +2,7 @@
 // connection to one file database, as separate processes would when agents on different
 // machines run the CLI. A `Barrier` releases the threads together to maximize interleaving.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 use std::thread;
 
@@ -139,6 +139,8 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
     } = fx;
     let conn = Mutex::new(conn);
     let done = AtomicUsize::new(0);
+    // Set when a thread fails, so the others stop waiting for work it left claimed.
+    let failed = AtomicBool::new(false);
     let barrier = Barrier::new(AGENTS + 2);
 
     let results: Vec<Result<Vec<String>>> = thread::scope(|s| {
@@ -146,7 +148,8 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
             .map(|i| {
                 let (conn, clock, project, ids, agents, done, barrier) =
                     (&conn, &clock, &project, &ids, &agents, &done, &barrier);
-                s.spawn(move || {
+                let failed = &failed;
+                let work = move || -> Result<Vec<String>> {
                     barrier.wait();
                     let mut completed = Vec::new();
                     if i >= AGENTS {
@@ -170,7 +173,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                         }
                         return Ok(completed);
                     }
-                    while done.load(Ordering::Relaxed) < TASKS {
+                    while done.load(Ordering::Relaxed) < TASKS && !failed.load(Ordering::Relaxed) {
                         let ready = locked(conn, clock, |t| {
                             t.list_ready(&project.id, DEFAULT_READY_LIMIT)
                         })?;
@@ -178,7 +181,9 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                             match locked(conn, clock, |t| t.claim(&task.id, &agents[i], LEASE)) {
                                 Ok(claimed) => {
                                     let lease = claimed.lease_id.unwrap();
-                                    locked(conn, clock, |t| t.complete(&task.id, &lease))?;
+                                    locked(conn, clock, |t| {
+                                        t.complete(&task.id, &agents[i], &lease)
+                                    })?;
                                     completed.push(task.id);
                                     done.fetch_add(1, Ordering::Relaxed);
                                     break;
@@ -190,6 +195,13 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                         thread::yield_now();
                     }
                     Ok(completed)
+                };
+                s.spawn(move || {
+                    let outcome = work();
+                    if outcome.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    outcome
                 })
             })
             .collect();

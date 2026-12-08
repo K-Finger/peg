@@ -172,7 +172,7 @@ fn delete_is_refused_while_tasks_reference_project() {
 
     assert!(matches!(
         fx.projects().delete(&fx.project.id),
-        Err(Error::InvalidInput(_))
+        Err(Error::Conflict(_))
     ));
     fx.tasks().delete(&task.id).unwrap();
     assert!(fx.projects().delete(&fx.project.id).unwrap());

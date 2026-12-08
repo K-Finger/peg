@@ -53,6 +53,7 @@ fn exercise(fx: &Fx) {
     tasks.list_by_project(p).unwrap();
     tasks.find_by_display_id("PEG", 1).unwrap();
     tasks.list_ready(p, DEFAULT_READY_LIMIT).unwrap();
+    tasks.list_awaiting_sign_off(p).unwrap();
     tasks.list_dependencies(&child.id).unwrap();
     tasks.list_dependents(&parent.id).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
@@ -60,12 +61,12 @@ fn exercise(fx: &Fx) {
     let claimed = tasks.claim(&parent.id, &agent.id, LEASE).unwrap();
     let _ = tasks.claim(&parent.id, "other", LEASE);
     let lease = claimed.lease_id.as_deref().unwrap();
-    tasks.renew(&parent.id, lease, LEASE).unwrap();
-    tasks.complete(&parent.id, lease).unwrap();
+    tasks.renew(&parent.id, &agent.id, lease, LEASE).unwrap();
+    tasks.complete(&parent.id, &agent.id, lease).unwrap();
     let next = tasks.claim_next(p, &agent.id, "n", LEASE).unwrap().unwrap();
     tasks.claim_next(p, &agent.id, "n", LEASE).unwrap();
     tasks
-        .release(&next.id, next.lease_id.as_deref().unwrap())
+        .release(&next.id, &agent.id, next.lease_id.as_deref().unwrap())
         .unwrap();
     tasks.recover_expired_leases().unwrap();
     tasks.remove_dependency(&child.id, &parent.id).unwrap();

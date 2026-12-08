@@ -41,6 +41,37 @@ fn open_reopens_existing_database_without_reapplying_schema() {
 }
 
 #[test]
+fn open_refuses_a_database_from_another_schema_version() {
+    // Clearing the stamp leaves the file as an older build would have written it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peg.db");
+    let path = path.to_str().unwrap();
+    peg::db::open(path)
+        .unwrap()
+        .pragma_update(None, "user_version", 0)
+        .unwrap();
+
+    let result = peg::db::open(path);
+
+    assert!(
+        matches!(result, Err(Error::SchemaVersion { found: 0, .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn open_and_backup_reject_a_blank_path() {
+    let fx = Fx::new();
+
+    let opened = peg::db::open(" ").map(drop);
+    let backed_up = peg::db::backup(&fx.conn, "");
+
+    for result in [opened, backed_up] {
+        assert!(matches!(result, Err(Error::InvalidInput(_))), "{result:?}");
+    }
+}
+
+#[test]
 fn open_reports_database_error_for_unusable_paths() {
     // A directory cannot be opened; a file that is not a database fails applying the schema.
     let dir = tempfile::tempdir().unwrap();

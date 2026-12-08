@@ -22,6 +22,13 @@ pub enum Error {
 
     #[error("cycle detected: adding this dependency would create a circular chain")]
     CyclicDependency,
+
+    #[error("database '{path}' has schema version {found}, expected {expected}; recreate it")]
+    SchemaVersion {
+        path: String,
+        found: i64,
+        expected: i64,
+    },
 }
 
 impl From<rusqlite::Error> for Error {
@@ -32,6 +39,28 @@ impl From<rusqlite::Error> for Error {
         match e.sqlite_error().map(|failure| failure.extended_code) {
             Some(ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => Self::InvalidInput(e.to_string()),
             _ => Self::Database(e),
+        }
+    }
+}
+
+impl Error {
+    /// Replaces the generic text of a FOREIGN KEY failure with `reason`, which names the
+    /// row that is missing or still referenced. Use it only on a result whose
+    /// `InvalidInput` can come from nothing but a FOREIGN KEY failure.
+    pub(crate) fn explain_foreign_key(self, reason: String) -> Self {
+        match self {
+            Self::InvalidInput(_) => Self::InvalidInput(reason),
+            other => other,
+        }
+    }
+
+    /// Turns the FOREIGN KEY failure of a delete into `Conflict` with `reason`, which names
+    /// what still references the row. The row can be deleted once those references are
+    /// gone, so the request is valid. The limit on `explain_foreign_key` applies here too.
+    pub(crate) fn still_referenced(self, reason: String) -> Self {
+        match self {
+            Self::InvalidInput(_) => Self::Conflict(reason),
+            other => other,
         }
     }
 }

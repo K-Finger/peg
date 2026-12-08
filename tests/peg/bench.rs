@@ -48,7 +48,7 @@ fn repository_throughput() {
         let t = tasks.find_by_display_id("PEG", i64::from(i) + 1).unwrap();
         let claimed = tasks.claim(&t.id, &agent.id, LEASE).unwrap();
         tasks
-            .complete(&t.id, claimed.lease_id.as_deref().unwrap())
+            .complete(&t.id, &agent.id, claimed.lease_id.as_deref().unwrap())
             .unwrap();
     });
     // A server interleaves every statement; more distinct statements than the prepared
@@ -71,7 +71,7 @@ fn repository_throughput() {
         tasks.update(&t.id, no_change()).unwrap();
         let claimed = tasks.claim(&t.id, &agent.id, LEASE).unwrap();
         tasks
-            .complete(&t.id, claimed.lease_id.as_deref().unwrap())
+            .complete(&t.id, &agent.id, claimed.lease_id.as_deref().unwrap())
             .unwrap();
         tasks.update(&t.id, status(TaskStatus::Done)).unwrap();
         tasks.recover_expired_leases().unwrap();

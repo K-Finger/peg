@@ -2,7 +2,7 @@
 // CLI commands use `ProjectRepository` directly, and `TaskRepository::create` calls
 // `ProjectRepository::next_sequence` to number new tasks.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::db::{self, impl_from_row, patch};
 use crate::error::{Error, Result};
@@ -118,20 +118,24 @@ impl<'a> ProjectRepository<'a> {
 
     /// Atomically increments `next_sequence` and returns the previous value.
     pub fn next_sequence(&self, id: &str) -> Result<i64> {
-        self.conn
-            .prepare_cached(
-                "UPDATE projects SET next_sequence = next_sequence + 1, updated_at = ?1
-                 WHERE id = ?2 RETURNING next_sequence - 1",
-            )?
-            .query_row(params![self.clock.now(), id], |row| row.get(0))
-            .optional()?
-            .ok_or_else(|| not_found(id))
+        db::first_row(
+            self.conn,
+            "UPDATE projects SET next_sequence = next_sequence + 1, updated_at = ?1
+             WHERE id = ?2 RETURNING next_sequence - 1",
+            params![self.clock.now(), id],
+            |row| row.get(0),
+        )?
+        .ok_or_else(|| not_found(id))
     }
 
     /// Deletes a project by ID. Returns true if a row was removed.
-    /// Fails with `InvalidInput` while tasks still reference the project.
+    /// Fails with `Conflict` while tasks, labels, or events still reference the project.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        Ok(db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id])? > 0)
+        let deleted =
+            db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id]).map_err(|e| {
+                e.still_referenced(format!("project '{id}' still has tasks, labels, or events"))
+            })?;
+        Ok(deleted > 0)
     }
 }
 

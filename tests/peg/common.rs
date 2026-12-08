@@ -136,6 +136,11 @@ pub fn new_agent(name: &str, capabilities: &[&str]) -> RegisterAgent {
     }
 }
 
+/// Returns the ID of the agent that claimed `task`, for the lease calls that require it.
+pub fn holder(task: &Task) -> &str {
+    task.claimed_by.as_deref().unwrap()
+}
+
 /// Returns the IDs of `tasks` in order, for comparing query results.
 pub fn ids(tasks: &[Task]) -> Vec<&str> {
     tasks.iter().map(|t| t.id.as_str()).collect()

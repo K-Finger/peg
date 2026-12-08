@@ -8,9 +8,9 @@ use std::cell::Cell;
 
 use peg::error::Error;
 use peg::task::model::{Priority, TaskStatus};
-use peg::task::repository::DEFAULT_READY_LIMIT;
+use peg::task::repository::{DEFAULT_READY_LIMIT, MAX_LEASE_SECS};
 
-use crate::common::{Fx, LEASE, T0, status};
+use crate::common::{Fx, LEASE, T0, holder, status};
 
 #[test]
 fn claim_issues_lease_measured_on_server_clock() {
@@ -30,12 +30,12 @@ fn claim_issues_lease_measured_on_server_clock() {
 }
 
 #[test]
-fn claim_rejects_non_positive_or_overflowing_lease_duration() {
+fn claim_rejects_non_positive_or_too_long_lease_duration() {
     let fx = Fx::new();
     let agent = fx.agent("a");
     let task = fx.task("t");
 
-    for duration in [0, -1, i64::MAX] {
+    for duration in [0, -1, MAX_LEASE_SECS + 1, i64::MAX] {
         let result = fx.tasks().claim(&task.id, &agent.id, duration);
         assert!(
             matches!(result, Err(Error::InvalidInput(_))),
@@ -46,6 +46,20 @@ fn claim_rejects_non_positive_or_overflowing_lease_duration() {
         fx.tasks().find_by_id(&task.id).unwrap().status,
         TaskStatus::Todo
     );
+}
+
+#[test]
+fn claim_accepts_the_longest_allowed_lease() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let task = fx.task("t");
+
+    let claimed = fx
+        .tasks()
+        .claim(&task.id, &agent.id, MAX_LEASE_SECS)
+        .unwrap();
+
+    assert_eq!(claimed.lease_expires_at, Some(T0 + MAX_LEASE_SECS));
 }
 
 #[test]
@@ -119,6 +133,27 @@ fn claim_rejects_task_whose_dependency_was_added_after_ready_listing() {
 }
 
 #[test]
+fn claim_conflict_names_why_the_task_is_not_claimable() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let milestone = fx.task_with("m", |t| t.is_milestone = true);
+    let blocked = fx.task("blocked");
+    fx.tasks()
+        .add_dependency(&blocked.id, &milestone.id)
+        .unwrap();
+    let held = fx.claimed("held", "b");
+
+    for (task, reason) in [
+        (&milestone, "milestone"),
+        (&blocked, "prerequisites"),
+        (&held, "already claimed"),
+    ] {
+        let error = fx.tasks().claim(&task.id, &agent.id, LEASE).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn lease_is_completable_until_expiry_and_recoverable_from_expiry() {
     let fx = Fx::new();
     let early = fx.claimed("early", "a");
@@ -127,12 +162,12 @@ fn lease_is_completable_until_expiry_and_recoverable_from_expiry() {
     fx.clock.set(T0 + LEASE - 1);
     let completed = fx
         .tasks()
-        .complete(&early.id, early.lease_id.as_ref().unwrap())
+        .complete(&early.id, holder(&early), early.lease_id.as_ref().unwrap())
         .unwrap();
     fx.clock.set(T0 + LEASE);
     let rejected = fx
         .tasks()
-        .complete(&late.id, late.lease_id.as_ref().unwrap());
+        .complete(&late.id, holder(&late), late.lease_id.as_ref().unwrap());
     let recovered = fx.tasks().recover_expired_leases().unwrap();
 
     assert_eq!(
@@ -163,12 +198,12 @@ fn partitioned_agent_cannot_complete_after_its_lease_moves_to_another_agent() {
     fx.tasks().recover_expired_leases().unwrap();
     let fresh = fx.tasks().claim(&stale.id, &b.id, LEASE).unwrap();
 
-    let late_completion = fx
-        .tasks()
-        .complete(&stale.id, stale.lease_id.as_ref().unwrap());
+    let late_completion =
+        fx.tasks()
+            .complete(&stale.id, holder(&stale), stale.lease_id.as_ref().unwrap());
     let completed = fx
         .tasks()
-        .complete(&fresh.id, fresh.lease_id.as_ref().unwrap())
+        .complete(&fresh.id, holder(&fresh), fresh.lease_id.as_ref().unwrap())
         .unwrap();
 
     assert!(
@@ -186,11 +221,12 @@ fn partitioned_agent_cannot_complete_after_its_lease_moves_to_another_agent() {
 fn retried_completion_after_lost_response_returns_the_first_result() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
+    let agent = holder(&claimed);
     let lease = claimed.lease_id.as_ref().unwrap();
-    let first = fx.tasks().complete(&claimed.id, lease).unwrap();
+    let first = fx.tasks().complete(&claimed.id, agent, lease).unwrap();
     fx.clock.advance(LEASE * 10);
 
-    let retried = fx.tasks().complete(&claimed.id, lease).unwrap();
+    let retried = fx.tasks().complete(&claimed.id, agent, lease).unwrap();
 
     assert_eq!(
         (retried.status, retried.completed_at, retried.updated_at),
@@ -206,9 +242,11 @@ fn completion_is_rejected_after_a_human_cancels_the_task() {
         .update(&claimed.id, status(TaskStatus::Canceled))
         .unwrap();
 
-    let result = fx
-        .tasks()
-        .complete(&claimed.id, claimed.lease_id.as_ref().unwrap());
+    let result = fx.tasks().complete(
+        &claimed.id,
+        holder(&claimed),
+        claimed.lease_id.as_ref().unwrap(),
+    );
 
     assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
     assert_eq!(
@@ -227,7 +265,11 @@ fn server_clock_stepping_backward_keeps_lease_alive() {
     assert_eq!(fx.tasks().recover_expired_leases().unwrap(), 0);
     assert!(
         fx.tasks()
-            .complete(&claimed.id, claimed.lease_id.as_ref().unwrap())
+            .complete(
+                &claimed.id,
+                holder(&claimed),
+                claimed.lease_id.as_ref().unwrap()
+            )
             .is_ok()
     );
 }
@@ -261,10 +303,11 @@ fn recovery_releases_only_expired_leases() {
 fn renewal_extends_a_live_lease_from_now_and_keeps_its_id() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
+    let agent = holder(&claimed);
     let lease = claimed.lease_id.as_deref().unwrap();
     fx.clock.advance(LEASE - 1);
 
-    let renewed = fx.tasks().renew(&claimed.id, lease, LEASE).unwrap();
+    let renewed = fx.tasks().renew(&claimed.id, agent, lease, LEASE).unwrap();
     // Past the original expiry, the renewed lease still blocks recovery and completes.
     fx.clock.advance(LEASE - 1);
 
@@ -275,7 +318,10 @@ fn renewal_extends_a_live_lease_from_now_and_keeps_its_id() {
     );
     assert_eq!(fx.tasks().recover_expired_leases().unwrap(), 0);
     assert_eq!(
-        fx.tasks().complete(&claimed.id, lease).unwrap().status,
+        fx.tasks()
+            .complete(&claimed.id, agent, lease)
+            .unwrap()
+            .status,
         TaskStatus::Done
     );
 }
@@ -284,18 +330,19 @@ fn renewal_extends_a_live_lease_from_now_and_keeps_its_id() {
 fn renewal_is_rejected_for_expired_foreign_or_invalid_leases() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
+    let agent = holder(&claimed);
     let lease = claimed.lease_id.as_deref().unwrap();
 
     assert!(matches!(
-        fx.tasks().renew(&claimed.id, "other", LEASE),
+        fx.tasks().renew(&claimed.id, agent, "other", LEASE),
         Err(Error::Conflict(_))
     ));
     assert!(matches!(
-        fx.tasks().renew("missing", lease, LEASE),
+        fx.tasks().renew("missing", agent, lease, LEASE),
         Err(Error::NotFound(_))
     ));
     for duration in [0, i64::MAX] {
-        let result = fx.tasks().renew(&claimed.id, lease, duration);
+        let result = fx.tasks().renew(&claimed.id, agent, lease, duration);
         assert!(
             matches!(result, Err(Error::InvalidInput(_))),
             "{duration}: {result:?}"
@@ -304,7 +351,7 @@ fn renewal_is_rejected_for_expired_foreign_or_invalid_leases() {
     // An expired lease cannot be revived, even before recovery reclaims it.
     fx.clock.advance(LEASE);
     assert!(matches!(
-        fx.tasks().renew(&claimed.id, lease, LEASE),
+        fx.tasks().renew(&claimed.id, agent, lease, LEASE),
         Err(Error::Conflict(_))
     ));
     assert_eq!(
@@ -317,11 +364,12 @@ fn renewal_is_rejected_for_expired_foreign_or_invalid_leases() {
 fn release_returns_the_task_to_todo_for_any_agent_and_retries_succeed() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
+    let agent = holder(&claimed);
     let lease = claimed.lease_id.as_deref().unwrap();
     fx.clock.advance(1);
 
-    let released = fx.tasks().release(&claimed.id, lease).unwrap();
-    let retried = fx.tasks().release(&claimed.id, lease).unwrap();
+    let released = fx.tasks().release(&claimed.id, agent, lease).unwrap();
+    let retried = fx.tasks().release(&claimed.id, agent, lease).unwrap();
 
     assert_eq!(
         (
@@ -341,7 +389,7 @@ fn release_returns_the_task_to_todo_for_any_agent_and_retries_succeed() {
     fx.tasks().claim(&claimed.id, &other.id, LEASE).unwrap();
     // The old holder's late retry must not release the new holder's lease.
     assert!(matches!(
-        fx.tasks().release(&claimed.id, lease),
+        fx.tasks().release(&claimed.id, agent, lease),
         Err(Error::Conflict(_))
     ));
 }
@@ -351,27 +399,56 @@ fn release_accepts_an_expired_lease_until_recovery_but_not_a_completed_one() {
     let fx = Fx::new();
     let expired = fx.claimed("expired", "a");
     let finished = fx.claimed("finished", "b");
+    let finisher = holder(&finished);
     let finished_lease = finished.lease_id.as_deref().unwrap();
-    fx.tasks().complete(&finished.id, finished_lease).unwrap();
+    fx.tasks()
+        .complete(&finished.id, finisher, finished_lease)
+        .unwrap();
     fx.clock.advance(LEASE);
 
     let released = fx
         .tasks()
-        .release(&expired.id, expired.lease_id.as_deref().unwrap())
+        .release(
+            &expired.id,
+            holder(&expired),
+            expired.lease_id.as_deref().unwrap(),
+        )
         .unwrap();
 
     assert_eq!(released.status, TaskStatus::Todo);
     assert!(matches!(
-        fx.tasks().release(&finished.id, finished_lease),
+        fx.tasks().release(&finished.id, finisher, finished_lease),
         Err(Error::Conflict(_))
     ));
     assert!(matches!(
-        fx.tasks().release("missing", finished_lease),
+        fx.tasks().release("missing", finisher, finished_lease),
         Err(Error::NotFound(_))
     ));
     assert_eq!(
         fx.tasks().find_by_id(&finished.id).unwrap().status,
         TaskStatus::Done
+    );
+}
+
+#[test]
+fn lease_calls_are_rejected_for_an_agent_that_does_not_hold_the_task() {
+    // Another agent presents the holder's lease ID, as colliding client IDs would.
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "a");
+    let lease = claimed.lease_id.as_deref().unwrap();
+    let other = fx.agent("b");
+
+    let renewed = fx.tasks().renew(&claimed.id, &other.id, lease, LEASE);
+    let released = fx.tasks().release(&claimed.id, &other.id, lease);
+    let completed = fx.tasks().complete(&claimed.id, &other.id, lease);
+
+    for result in [renewed, released, completed] {
+        assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+    }
+    let task = fx.tasks().find_by_id(&claimed.id).unwrap();
+    assert_eq!(
+        (task.status, task.claimed_by, task.lease_expires_at),
+        (TaskStatus::Active, claimed.claimed_by, Some(T0 + LEASE))
     );
 }
 
@@ -402,7 +479,11 @@ fn claim_next_takes_tasks_in_ready_order_and_returns_none_when_nothing_is_ready(
     let while_blocked = next();
     let prereq_claim = fx.tasks().find_by_id(&prereq.id).unwrap();
     fx.tasks()
-        .complete(&prereq.id, prereq_claim.lease_id.as_deref().unwrap())
+        .complete(
+            &prereq.id,
+            &agent.id,
+            prereq_claim.lease_id.as_deref().unwrap(),
+        )
         .unwrap();
 
     assert_eq!(
@@ -452,6 +533,15 @@ fn claim_next_rejects_invalid_input_and_unknown_agent_without_claiming() {
         fx.tasks().find_by_id(&task.id).unwrap().status,
         TaskStatus::Todo
     );
+}
+
+#[test]
+fn claim_next_rejects_an_unknown_agent_when_no_task_is_ready() {
+    let fx = Fx::new();
+
+    let result = fx.tasks().claim_next(&fx.project.id, "ghost", "l", LEASE);
+
+    assert!(matches!(result, Err(Error::InvalidInput(_))), "{result:?}");
 }
 
 #[test]
@@ -533,6 +623,36 @@ fn milestones_hold_dependent_work_until_a_human_signs_them_off() {
     let direct = fx.tasks().claim(&milestone.id, &agent.id, LEASE);
     fx.tasks()
         .update(&milestone.id, status(TaskStatus::Done))
+        .unwrap();
+
+    assert!(ready.is_empty(), "{ready:?}");
+    assert!(next.is_none(), "{next:?}");
+    assert!(matches!(direct, Err(Error::Conflict(_))), "{direct:?}");
+    let released = fx
+        .tasks()
+        .claim_next(p, &agent.id, "l2", LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(released.id, after.id);
+}
+
+#[test]
+fn canceled_milestone_keeps_blocking_until_its_dependency_is_removed() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let milestone = fx.task_with("v0.1 approved", |t| t.is_milestone = true);
+    let after = fx.task("after release");
+    fx.tasks().add_dependency(&after.id, &milestone.id).unwrap();
+    let p = &fx.project.id;
+    fx.tasks()
+        .update(&milestone.id, status(TaskStatus::Canceled))
+        .unwrap();
+
+    let ready = fx.tasks().list_ready(p, DEFAULT_READY_LIMIT).unwrap();
+    let next = fx.tasks().claim_next(p, &agent.id, "l1", LEASE).unwrap();
+    let direct = fx.tasks().claim(&after.id, &agent.id, LEASE);
+    fx.tasks()
+        .remove_dependency(&after.id, &milestone.id)
         .unwrap();
 
     assert!(ready.is_empty(), "{ready:?}");

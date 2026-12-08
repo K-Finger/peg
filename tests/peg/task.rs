@@ -5,7 +5,7 @@ use peg::error::Error;
 use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
-use crate::common::{Fx, LEASE, T0, ids, new_project, new_task, no_change, status};
+use crate::common::{Fx, LEASE, T0, holder, ids, new_project, new_task, no_change, status};
 
 #[test]
 fn create_assigns_sequence_numbers_and_defaults() {
@@ -147,10 +147,18 @@ fn repeated_create_with_client_id_returns_existing_task_without_new_sequence() {
         id: Some("client-1".into()),
         ..new_task(&fx.project.id, "other")
     });
+    let reflagged = fx.tasks().create(CreateTask {
+        is_milestone: true,
+        ..input()
+    });
 
     assert_eq!((first.id.as_str(), first.sequence_number), ("client-1", 1));
     assert_eq!((retried.sequence_number, retried.created_at), (1, T0));
     assert!(matches!(reused, Err(Error::Conflict(_))), "{reused:?}");
+    assert!(
+        matches!(reflagged, Err(Error::Conflict(_))),
+        "{reflagged:?}"
+    );
     assert_eq!(fx.task("next").sequence_number, 2);
 }
 
@@ -251,6 +259,30 @@ fn list_ready_returns_at_most_limit_tasks_in_ready_order() {
     assert_eq!(page.len(), 2);
     assert_eq!(page[0].id, urgent.id);
     assert_eq!(all.last().unwrap().id, low.id);
+}
+
+#[test]
+fn list_awaiting_sign_off_returns_todo_milestones_with_finished_prerequisites() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let prereq = fx.task("release notes");
+    let waiting = fx.task_with("v0.1 approved", |t| {
+        t.is_milestone = true;
+        t.priority = Priority::High;
+    });
+    let unblocked = fx.task_with("design approved", |t| t.is_milestone = true);
+    let signed_off = fx.task_with("kickoff approved", |t| t.is_milestone = true);
+    tasks.add_dependency(&waiting.id, &prereq.id).unwrap();
+    tasks
+        .update(&signed_off.id, status(TaskStatus::Done))
+        .unwrap();
+
+    let before = tasks.list_awaiting_sign_off(&fx.project.id).unwrap();
+    tasks.update(&prereq.id, status(TaskStatus::Done)).unwrap();
+    let after = tasks.list_awaiting_sign_off(&fx.project.id).unwrap();
+
+    assert_eq!(ids(&before), [unblocked.id.as_str()]);
+    assert_eq!(ids(&after), [waiting.id.as_str(), &unblocked.id]);
 }
 
 #[test]
@@ -421,8 +453,9 @@ fn update_to_the_current_status_keeps_the_lease() {
     // retried completion presents.
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
+    let agent = holder(&claimed);
     let lease = claimed.lease_id.as_deref().unwrap();
-    fx.tasks().complete(&claimed.id, lease).unwrap();
+    fx.tasks().complete(&claimed.id, agent, lease).unwrap();
 
     let redone = fx
         .tasks()
@@ -431,8 +464,80 @@ fn update_to_the_current_status_keeps_the_lease() {
 
     assert_eq!(redone.lease_id.as_deref(), Some(lease));
     assert_eq!(
-        fx.tasks().complete(&claimed.id, lease).unwrap().status,
+        fx.tasks()
+            .complete(&claimed.id, agent, lease)
+            .unwrap()
+            .status,
         TaskStatus::Done
+    );
+}
+
+#[test]
+fn milestone_sign_off_is_rejected_until_its_prerequisites_finish() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let prerequisite = fx.task("release notes");
+    let milestone = fx.task_with("v0.1 approved", |t| t.is_milestone = true);
+    tasks
+        .add_dependency(&milestone.id, &prerequisite.id)
+        .unwrap();
+
+    let early = tasks.update(&milestone.id, status(TaskStatus::Done));
+    let renamed = tasks
+        .update(
+            &milestone.id,
+            UpdateTask {
+                title: Some("v0.1 signed off".into()),
+                ..no_change()
+            },
+        )
+        .unwrap();
+    tasks
+        .update(&prerequisite.id, status(TaskStatus::Done))
+        .unwrap();
+    let signed_off = tasks
+        .update(&milestone.id, status(TaskStatus::Done))
+        .unwrap();
+
+    assert!(matches!(early, Err(Error::Conflict(_))), "{early:?}");
+    assert_eq!(renamed.status, TaskStatus::Todo);
+    assert_eq!(signed_off.status, TaskStatus::Done);
+}
+
+#[test]
+fn active_task_cannot_become_a_milestone_until_its_status_changes() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let claimed = fx.claimed("t", "agent");
+    let lease = claimed.lease_id.as_deref().unwrap();
+
+    let while_active = tasks.update(
+        &claimed.id,
+        UpdateTask {
+            is_milestone: Some(true),
+            ..no_change()
+        },
+    );
+    let moved = tasks
+        .update(
+            &claimed.id,
+            UpdateTask {
+                is_milestone: Some(true),
+                status: Some(TaskStatus::Todo),
+                ..no_change()
+            },
+        )
+        .unwrap();
+    let completion = tasks.complete(&claimed.id, holder(&claimed), lease);
+
+    assert!(
+        matches!(while_active, Err(Error::Conflict(_))),
+        "{while_active:?}"
+    );
+    assert_eq!((moved.is_milestone, moved.status), (true, TaskStatus::Todo));
+    assert!(
+        matches!(completion, Err(Error::Conflict(_))),
+        "{completion:?}"
     );
 }
 
@@ -532,7 +637,7 @@ fn delete_cascades_dependencies_and_is_refused_for_parents() {
 
     assert!(matches!(
         fx.tasks().delete(&parent.id),
-        Err(Error::InvalidInput(_))
+        Err(Error::Conflict(_))
     ));
     assert!(fx.tasks().delete(&child.id).unwrap());
     assert!(!fx.tasks().delete(&child.id).unwrap());
@@ -542,6 +647,37 @@ fn delete_cascades_dependencies_and_is_refused_for_parents() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn delete_is_refused_for_an_active_task() {
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "a");
+
+    let refused = fx.tasks().delete(&claimed.id);
+    fx.tasks()
+        .update(&claimed.id, status(TaskStatus::Todo))
+        .unwrap();
+    let deleted = fx.tasks().delete(&claimed.id).unwrap();
+
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert!(deleted);
+}
+
+#[test]
+fn delete_is_refused_for_a_milestone_with_dependents() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let milestone = fx.task_with("v0.1 approved", |t| t.is_milestone = true);
+    let after = fx.task("after release");
+    tasks.add_dependency(&after.id, &milestone.id).unwrap();
+
+    let refused = tasks.delete(&milestone.id);
+    tasks.remove_dependency(&after.id, &milestone.id).unwrap();
+    let deleted = tasks.delete(&milestone.id).unwrap();
+
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert!(deleted);
 }
 
 #[test]

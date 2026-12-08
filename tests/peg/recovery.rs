@@ -73,7 +73,7 @@ fn child_workload() {
             let claimed = tasks.claim(&task.id, &agent.id, LEASE).unwrap();
             if title == "done" {
                 tasks
-                    .complete(&task.id, claimed.lease_id.as_deref().unwrap())
+                    .complete(&task.id, &agent.id, claimed.lease_id.as_deref().unwrap())
                     .unwrap();
             }
         }
@@ -92,7 +92,7 @@ fn child_workload() {
         let claimed = tasks.claim(&task.id, &agent.id, LEASE).unwrap();
         if i % 2 == 0 {
             tasks
-                .complete(&task.id, claimed.lease_id.as_deref().unwrap())
+                .complete(&task.id, &agent.id, claimed.lease_id.as_deref().unwrap())
                 .unwrap();
         }
         if let Some(prev) = &prev {
@@ -270,10 +270,11 @@ fn committed_claims_survive_a_crash_and_expire_on_the_restarted_server() {
     );
     // The crashed agent's lease outlives the crash and expires on the server clock.
     let stale_lease = leased.lease_id.clone().unwrap();
+    let stale_agent = leased.claimed_by.as_deref().unwrap();
     fx.clock.advance(LEASE);
     assert_eq!(fx.tasks().recover_expired_leases().unwrap(), 1);
     assert!(matches!(
-        fx.tasks().complete(&leased.id, &stale_lease),
+        fx.tasks().complete(&leased.id, stale_agent, &stale_lease),
         Err(Error::Conflict(_))
     ));
     let rescuer = fx.agent("rescuer");
@@ -413,10 +414,15 @@ fn backup_under_write_load_is_consistent_and_restorable() {
                 writer.tasks().claim(&task.id, &agent.id, LEASE).unwrap();
             }
         });
-        for backup in &backups {
-            peg::db::backup(&fx.conn, backup).unwrap();
-        }
+        let outcomes: Vec<_> = backups
+            .iter()
+            .map(|backup| peg::db::backup(&fx.conn, backup))
+            .collect();
+        // Stop the writer before a failed backup panics, or the scope never joins it.
         stop.store(true, Ordering::Relaxed);
+        for outcome in outcomes {
+            outcome.unwrap();
+        }
     });
 
     for backup in &backups {

@@ -242,11 +242,31 @@ fn delete_cascades_capabilities_and_is_refused_only_while_agent_holds_a_lease() 
     assert!(matches!(fx.agents().delete(&busy), Err(Error::Conflict(_))));
     // Finished work must not pin its agent forever.
     fx.tasks()
-        .complete(&claimed.id, claimed.lease_id.as_deref().unwrap())
+        .complete(&claimed.id, &busy, claimed.lease_id.as_deref().unwrap())
         .unwrap();
     assert!(fx.agents().delete(&busy).unwrap());
     let task = fx.tasks().find_by_id(&claimed.id).unwrap();
     assert_eq!((task.status, task.claimed_by), (TaskStatus::Done, None));
+}
+
+#[test]
+fn delete_keeps_an_agents_events_and_clears_their_agent_reference() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    fx.conn
+        .execute(
+            "INSERT INTO events (project_id, agent_id, event_type, created_at)
+             VALUES (?1, ?2, 'agent_registered', 0)",
+            [&fx.project.id, &agent.id],
+        )
+        .unwrap();
+
+    assert!(fx.agents().delete(&agent.id).unwrap());
+    let event_agent: Option<String> = fx
+        .conn
+        .query_row("SELECT agent_id FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(event_agent, None);
 }
 
 #[test]

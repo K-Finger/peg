@@ -1,5 +1,5 @@
 -- peg schema
--- SQLite 3.35+ required (RETURNING, STRICT tables support)
+-- SQLite 3.35+ required (RETURNING)
 --
 -- Conventions:
 --   - Primary keys are UUIDv7 stored as TEXT (36 chars). Time-ordered prefix
@@ -15,6 +15,7 @@
 
 -- `db::open` runs this whole file on every connection. Pragmas other than journal_mode
 -- are per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
+-- Bump SCHEMA_VERSION in src/db.rs with every change to the tables or indexes below.
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS projects (
 -- Registered agents across machines. Each agent has a unique name and reports
 -- heartbeats. The server marks agents offline when heartbeats stop arriving.
 -- Agent capabilities are normalized into the capabilities and
--- agent_capabilities tables for type safety and query filtering.
+-- agent_capabilities tables for query filtering.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agents (
     id                TEXT    PRIMARY KEY,          -- UUIDv7
@@ -69,9 +70,9 @@ CREATE INDEX IF NOT EXISTS idx_agents_heartbeat ON agents (status, last_heartbea
 -------------------------------------------------------------------------------
 -- capabilities
 --
--- Valid capability values. Acts as a type-safe enum backed by data, not
--- schema constraints. Adding a new capability is an INSERT, not a migration.
--- Examples: "rust", "python", "code-review", "deploy".
+-- Capability names that agents have registered. Registration adds any name it
+-- does not know yet, so this table lists the names in use and does not restrict
+-- them. Examples: "rust", "python", "code-review", "deploy".
 -- Uses name as PK — small lookup table, no need for synthetic IDs.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS capabilities (
@@ -83,7 +84,7 @@ CREATE TABLE IF NOT EXISTS capabilities (
 -- agent_capabilities
 --
 -- Many-to-many join between agents and capabilities.
--- FK to capabilities enforces that agents can only claim valid values.
+-- FK to capabilities keeps every link pointing at a listed name.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agent_capabilities (
     agent_id        TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
@@ -119,16 +120,20 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 -- `lease_expires_at` is the epoch second when the lease becomes invalid.
 --
 -- Claiming a task is a single atomic UPDATE. If no rows are affected the
--- claim failed because the task was already claimed or not in todo status.
+-- claim failed because the task was already claimed, not in todo status, a
+-- milestone, or waiting on an unfinished prerequisite.
 --
 --   UPDATE tasks SET status = 'active', claimed_by = ?, lease_id = ?, lease_expires_at = ?
---   WHERE id = ? AND status = 'todo' AND claimed_by IS NULL;
+--   WHERE id = ? AND status = 'todo' AND claimed_by IS NULL AND is_milestone = 0
+--     AND <prerequisites finished>;
 --
 -- Completing a task requires a valid lease. The UPDATE checks that the
--- lease_id matches and the lease has not expired.
+-- calling agent holds the task, the lease_id matches and the lease has not
+-- expired.
 --
 --   UPDATE tasks SET status = 'done', completed_at = ?
---   WHERE id = ? AND status = 'active' AND lease_id = ? AND lease_expires_at > ?;
+--   WHERE id = ? AND status = 'active' AND claimed_by = ? AND lease_id = ?
+--     AND lease_expires_at > ?;
 --
 -- A lease is valid while now < lease_expires_at. Recovery reclaims it once
 -- lease_expires_at <= now, so no instant exists where a lease is neither
@@ -287,10 +292,10 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 -- task_id is nullable for project-level events (e.g. project created).
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
-    id          INTEGER PRIMARY KEY,               -- autoincrement, monotonic SSE cursor
+    id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused
     project_id  TEXT    NOT NULL REFERENCES projects (id),
     task_id     TEXT    REFERENCES tasks (id) ON DELETE SET NULL,
-    agent_id    TEXT    REFERENCES agents (id),
+    agent_id    TEXT    REFERENCES agents (id) ON DELETE SET NULL,
     event_type  TEXT    NOT NULL
                 CHECK (event_type IN (
                     'task_created', 'task_updated', 'task_claimed',
@@ -334,10 +339,12 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- 2. Ready tasks (peg task ready)
 --    SELECT t.* FROM tasks t
 --    WHERE t.project_id = ? AND t.status = 'todo' AND t.claimed_by IS NULL
+--      AND t.is_milestone = 0
 --      AND NOT EXISTS (
 --        SELECT 1 FROM task_dependencies td
 --        JOIN tasks dep ON dep.id = td.depends_on_id
 --        WHERE td.task_id = t.id AND dep.status != 'done'
+--          AND (dep.status != 'canceled' OR dep.is_milestone = 1)
 --      )
 --    ORDER BY t.priority, t.created_at
 --    Covered by: idx_tasks_board (outer, equality on project_id and status gives index order), UNIQUE(task_id, depends_on_id) (subquery), tasks PK (dep lookup)
@@ -350,8 +357,10 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 4. Atomic claim (peg task claim PEG-14)
 --    UPDATE tasks SET status = 'active', claimed_by = ?, lease_id = ?, lease_expires_at = ?
---    WHERE id = ? AND status = 'todo' AND claimed_by IS NULL AND <dependencies satisfied>
---    Uses PK lookup; the WHERE conditions prevent double-claiming and claiming a blocked task.
+--    WHERE id = ? AND status = 'todo' AND claimed_by IS NULL AND is_milestone = 0
+--      AND <prerequisites finished, as in query 2>
+--    Uses PK lookup; the WHERE conditions prevent double-claiming and claiming a blocked task
+--    or a milestone.
 --
 -- 5. Lease expiry recovery (server background job)
 --    UPDATE tasks SET status = 'todo', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL
@@ -431,7 +440,6 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- Future extensions:
 --   - Task templates: add a `template_id` FK column to tasks.
 --   - Recurring tasks: add a `recurrence_rule` TEXT column (iCal RRULE).
---   - Approval gates: add an `approval_required` boolean and `approved_by` column.
 --   - Time tracking: add `started_at` timestamp and compute duration from events.
 --   - Webhooks: add a `webhooks` table with URL, event filter, and retry state.
 --   - Authentication: add a `tokens` table with hashed API keys and scopes.

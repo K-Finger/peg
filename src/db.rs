@@ -7,11 +7,17 @@
 // SQLite's busy wait is unfair: connections writing in tight loops can starve another
 // connection past its busy timeout, which then fails with `SQLITE_BUSY`.
 
-use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Params, Row, Transaction, TransactionBehavior};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::validate;
 
 const SCHEMA: &str = include_str!("../schema.sql");
+
+/// Version of `schema.sql`, stored in every database file as `PRAGMA user_version`. Bump
+/// it with each schema change: `CREATE TABLE IF NOT EXISTS` leaves the tables of an older
+/// file on their old definitions, so `open` refuses a file stamped with another version.
+const SCHEMA_VERSION: i64 = 1;
 
 /// Prepared statements kept per connection. The repositories issue about 30 distinct
 /// statements, and rusqlite's default of 16 would re-prepare most of them on a busy server.
@@ -19,8 +25,12 @@ const STATEMENT_CACHE_CAPACITY: usize = 64;
 
 /// Opens a SQLite database at `path` and initializes the schema.
 /// Reopening an existing database is safe because the schema uses `IF NOT EXISTS`.
+/// Fails with `SchemaVersion` for a database created under another schema version, and
+/// with `InvalidInput` for a blank path, which SQLite would open as a temporary database
+/// that is discarded on close.
 pub fn open(path: &str) -> Result<Connection> {
-    initialize(Connection::open(path)?)
+    validate::non_blank("database path", path)?;
+    initialize(Connection::open(path)?, path)
 }
 
 /// Opens an in-memory SQLite database with the full schema applied.
@@ -29,15 +39,33 @@ pub fn open_in_memory() -> Result<Connection> {
 }
 
 /// Writes a consistent snapshot of the database to a new file at `path`, safe while other
-/// connections write. Fails if `path` exists or `conn` has an open transaction.
+/// connections write. Fails if `path` is blank or exists, or `conn` has an open transaction.
 pub fn backup(conn: &Connection, path: &str) -> Result<()> {
+    validate::non_blank("backup path", path)?;
     conn.execute("VACUUM INTO ?1", [path])?;
     Ok(())
 }
 
-/// Applies per-connection pragmas and creates missing tables and indexes.
-fn initialize(conn: Connection) -> Result<Connection> {
+/// Checks the schema version, then applies per-connection pragmas and creates missing
+/// tables and indexes. A database without tables is new: it is stamped with
+/// `SCHEMA_VERSION` before any table exists, so a concurrent first open never finds
+/// tables without a version.
+fn initialize(conn: Connection, path: &str) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    let (found, is_new): (i64, bool) = conn.query_row(
+        "SELECT user_version, NOT EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if is_new {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if found != SCHEMA_VERSION {
+        return Err(Error::SchemaVersion {
+            path: path.into(),
+            found,
+            expected: SCHEMA_VERSION,
+        });
+    }
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }
@@ -128,7 +156,7 @@ pub(crate) fn query_one<T: FromRow>(
     sql: &str,
     params: impl Params,
 ) -> Result<T> {
-    Ok(conn.prepare_cached(sql)?.query_row(params, T::from_row)?)
+    query_opt(conn, sql, params)?.ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
 }
 
 /// Runs a cached statement and returns the first row, or `None` when no row matches.
@@ -137,10 +165,29 @@ pub(crate) fn query_opt<T: FromRow>(
     sql: &str,
     params: impl Params,
 ) -> Result<Option<T>> {
-    Ok(conn
-        .prepare_cached(sql)?
-        .query_row(params, T::from_row)
-        .optional()?)
+    first_row(conn, sql, params, T::from_row)
+}
+
+/// Runs a cached statement and maps its first row with `map`, or returns `None` when no
+/// row matches.
+///
+/// Steps the statement to its end before returning. An autocommit write with `RETURNING`
+/// commits on its last step, so stopping at the first row would hand back a row whose
+/// commit can still fail unreported.
+pub(crate) fn first_row<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+    map: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Option<T>> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query(params)?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let first = map(row)?;
+    while rows.next()?.is_some() {}
+    Ok(Some(first))
 }
 
 /// Runs `f` inside a `BEGIN IMMEDIATE` transaction and commits when it succeeds.
