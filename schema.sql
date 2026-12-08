@@ -135,7 +135,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 -- completable nor recoverable. All lease timestamps come from the server clock.
 --
 -- parent_task_id is null for top-level tasks. is_milestone marks a task as
--- a planning checkpoint.
+-- a human sign-off checkpoint: agents never claim it, so tasks that depend on
+-- it wait until a human marks it done.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS tasks (
     id                  TEXT    PRIMARY KEY,            -- UUIDv7

@@ -45,11 +45,12 @@ impl_from_row!(TaskDependency {
 /// Ready tasks an agent-facing caller should request per `list_ready` call.
 pub const DEFAULT_READY_LIMIT: u32 = 10;
 
-/// Expands to a SQL predicate that holds when every prerequisite of the task aliased `t`
-/// is done or canceled. `list_ready` and `claim` share it so a claim re-checks readiness.
-macro_rules! deps_satisfied {
+/// Expands to a SQL predicate that holds when an agent may claim the task aliased `t`: it
+/// is todo, unclaimed, not a milestone, and every prerequisite is done or canceled.
+/// `list_ready`, `claim`, and `claim_next` share it so a claim re-checks readiness.
+macro_rules! ready {
     () => {
-        "NOT EXISTS (
+        "t.status = 'todo' AND t.claimed_by IS NULL AND t.is_milestone = 0 AND NOT EXISTS (
             SELECT 1 FROM task_dependencies td
             JOIN tasks dep ON dep.id = td.depends_on_id
             WHERE td.task_id = t.id AND dep.status NOT IN ('done', 'canceled')
@@ -149,14 +150,15 @@ impl<'a> TaskRepository<'a> {
 
     /// Returns up to `limit` unclaimed todo tasks whose dependencies are all done or
     /// canceled, ordered by priority then creation time. A parent task is ready regardless
-    /// of its subtasks; dependencies order them when that matters.
+    /// of its subtasks; dependencies order them when that matters. Milestones are never
+    /// ready: a human signs one off by setting it done with `update`.
     pub fn list_ready(&self, project_id: &str, limit: u32) -> Result<Vec<Task>> {
         db::query_all(
             self.conn,
             concat!(
                 "SELECT t.* FROM tasks t
-                 WHERE t.project_id = ?1 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
-                deps_satisfied!(),
+                 WHERE t.project_id = ?1 AND ",
+                ready!(),
                 " ORDER BY t.priority, t.created_at LIMIT ?2"
             ),
             params![project_id, limit],
@@ -230,14 +232,14 @@ impl<'a> TaskRepository<'a> {
             concat!(
                 "UPDATE tasks AS t
                  SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
-                 WHERE t.id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
-                deps_satisfied!(),
+                 WHERE t.id = ?5 AND ",
+                ready!(),
                 " RETURNING *"
             ),
             params![agent_id, db::new_id(), expires_at, now, task_id],
             task_id,
             |t| t.status == TaskStatus::Active && t.claimed_by.as_deref() == Some(agent_id) && t.lease_expires_at > Some(now),
-            "is not claimable (claimed, not todo, or waiting on dependencies)",
+            "is not claimable (claimed, not todo, waiting on dependencies, or a milestone)",
         )
     }
 
@@ -279,8 +281,8 @@ impl<'a> TaskRepository<'a> {
                      SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
                      WHERE id = (
                         SELECT t.id FROM tasks t
-                        WHERE t.project_id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
-                    deps_satisfied!(),
+                        WHERE t.project_id = ?5 AND ",
+                    ready!(),
                     " ORDER BY t.priority, t.created_at LIMIT 1
                      ) RETURNING *"
                 ),

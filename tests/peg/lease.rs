@@ -518,3 +518,30 @@ fn claim_next_with_an_expired_lease_id_claims_a_new_task() {
         TaskStatus::Active
     );
 }
+
+#[test]
+fn milestones_hold_dependent_work_until_a_human_signs_them_off() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let milestone = fx.task_with("v0.1 approved", |t| t.is_milestone = true);
+    let after = fx.task("after release");
+    fx.tasks().add_dependency(&after.id, &milestone.id).unwrap();
+    let p = &fx.project.id;
+
+    let ready = fx.tasks().list_ready(p, DEFAULT_READY_LIMIT).unwrap();
+    let next = fx.tasks().claim_next(p, &agent.id, "l1", LEASE).unwrap();
+    let direct = fx.tasks().claim(&milestone.id, &agent.id, LEASE);
+    fx.tasks()
+        .update(&milestone.id, status(TaskStatus::Done))
+        .unwrap();
+
+    assert!(ready.is_empty(), "{ready:?}");
+    assert!(next.is_none(), "{next:?}");
+    assert!(matches!(direct, Err(Error::Conflict(_))), "{direct:?}");
+    let released = fx
+        .tasks()
+        .claim_next(p, &agent.id, "l2", LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(released.id, after.id);
+}

@@ -99,6 +99,8 @@ pub struct CreateTask {
     pub description: Option<String>,
     pub acceptance_criteria: Option<String>,
     pub priority: Priority,
+    /// Marks a human sign-off checkpoint. Agents never claim a milestone, so tasks that
+    /// depend on it wait until a human sets it done.
     pub is_milestone: bool,
 }
 
