@@ -10,12 +10,11 @@ use peg::error::{Error, Result};
 use peg::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
 use rusqlite::Connection;
 
-use crate::common::{Fx, LEASE, ManualClock, new_task};
+use crate::common::{Fx, LEASE, ManualClock, lease_of, new_task, temp_db};
 
 /// Seeds a file database with `Fx`'s `PEG` project and returns the directory, path, and fixture.
 fn shared_db() -> (tempfile::TempDir, String, Fx) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("peg.db").to_str().unwrap().to_owned();
+    let (dir, path) = temp_db();
     let fx = Fx::with_conn(peg::db::open(&path).unwrap());
     (dir, path, fx)
 }
@@ -180,10 +179,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                         for task in ready {
                             match locked(conn, clock, |t| t.claim(&task.id, &agents[i], LEASE)) {
                                 Ok(claimed) => {
-                                    let lease = claimed.lease_id.unwrap();
-                                    locked(conn, clock, |t| {
-                                        t.complete(&task.id, &agents[i], &lease)
-                                    })?;
+                                    locked(conn, clock, |t| t.complete(lease_of(&claimed)))?;
                                     completed.push(task.id);
                                     done.fetch_add(1, Ordering::Relaxed);
                                     break;

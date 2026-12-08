@@ -7,7 +7,8 @@
 // SQLite's busy wait is unfair: connections writing in tight loops can starve another
 // connection past its busy timeout, which then fails with `SQLITE_BUSY`.
 
-use rusqlite::{Connection, Params, Row, Transaction, TransactionBehavior};
+use rusqlite::types::FromSql;
+use rusqlite::{Connection, Params, Row, Statement, Transaction, TransactionBehavior};
 
 use crate::error::{Error, Result};
 use crate::validate;
@@ -17,9 +18,9 @@ const SCHEMA: &str = include_str!("../schema.sql");
 /// Version of `schema.sql`, stored in every database file as `PRAGMA user_version`. Bump
 /// it with each schema change: `CREATE TABLE IF NOT EXISTS` leaves the tables of an older
 /// file on their old definitions, so `open` refuses a file stamped with another version.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
-/// Prepared statements kept per connection. The repositories issue about 30 distinct
+/// Prepared statements kept per connection. The repositories issue about 40 distinct
 /// statements, and rusqlite's default of 16 would re-prepare most of them on a busy server.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
@@ -76,17 +77,41 @@ pub(crate) trait FromRow: Sized {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
 }
 
-/// Implements `FromRow` for a struct whose field names match its column names.
+/// Implements `FromRow` for a struct whose field names match its column names. List the
+/// fields in table order: `next_column` then finds each one where it looks first.
 macro_rules! impl_from_row {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $crate::db::FromRow for $ty {
             fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-                Ok(Self { $($field: row.get(stringify!($field))?),+ })
+                let mut position = 0;
+                Ok(Self {
+                    $($field: $crate::db::next_column(row, &mut position, stringify!($field))?),+
+                })
             }
         }
     };
 }
 pub(crate) use impl_from_row;
+
+/// Reads the column called `name` from `row` and moves `position` to the next column.
+///
+/// `position` is where the column sits when a query selects `*` and the struct lists its
+/// fields in table order, so the usual read compares one column name. Reading by name
+/// alone searches every column for every field, which was most of the cost of mapping a
+/// row. A column that sits anywhere else is still found by name.
+pub(crate) fn next_column<T: FromSql>(
+    row: &Row<'_>,
+    position: &mut usize,
+    name: &str,
+) -> rusqlite::Result<T> {
+    let expected = *position;
+    *position += 1;
+    let statement: &Statement<'_> = row.as_ref();
+    match statement.column_name(expected) {
+        Ok(found) if found.eq_ignore_ascii_case(name) => row.get(expected),
+        _ => row.get(name),
+    }
+}
 
 /// Declares a text-backed enum with `as_str`, `FromStr`, and SQLite conversions.
 /// Unknown strings fail to parse instead of silently mapping to a default variant.

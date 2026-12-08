@@ -99,8 +99,7 @@ impl<'a> AgentRepository<'a> {
 
     /// Finds an agent by its primary key.
     pub fn find_by_id(&self, id: &str) -> Result<Agent> {
-        db::query_opt(self.conn, "SELECT * FROM agents WHERE id = ?1", [id])?
-            .ok_or_else(|| not_found(id))
+        self.lookup(id)?.ok_or_else(|| not_found(id))
     }
 
     /// Finds an agent by its unique name.
@@ -141,11 +140,7 @@ impl<'a> AgentRepository<'a> {
     /// older than the server clock. Returns the number of agents marked offline.
     /// Fails with `InvalidInput` unless `threshold_secs` is positive.
     pub fn mark_stale_offline(&self, threshold_secs: i64) -> Result<u64> {
-        if threshold_secs <= 0 {
-            return Err(Error::InvalidInput(format!(
-                "stale threshold must be positive, got {threshold_secs}"
-            )));
-        }
+        validate::positive("stale threshold", Some(threshold_secs))?;
         let cutoff = self.clock.now().saturating_sub(threshold_secs);
         let count = db::execute(
             self.conn,
@@ -167,15 +162,19 @@ impl<'a> AgentRepository<'a> {
                  )",
                 [id],
             )?;
-            match (deleted, self.find_by_id(id)) {
+            match (deleted, self.lookup(id)?) {
                 (1, _) => Ok(true),
-                (_, Err(Error::NotFound(_))) => Ok(false),
-                (_, Err(e)) => Err(e),
-                (_, Ok(_)) => Err(Error::Conflict(format!(
+                (_, None) => Ok(false),
+                (_, Some(_)) => Err(Error::Conflict(format!(
                     "agent '{id}' holds a lease on an active task"
                 ))),
             }
         })
+    }
+
+    /// Looks an agent up by its primary key, or returns `None` when no agent has that ID.
+    fn lookup(&self, id: &str) -> Result<Option<Agent>> {
+        db::query_opt(self.conn, "SELECT * FROM agents WHERE id = ?1", [id])
     }
 }
 

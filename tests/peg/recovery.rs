@@ -16,7 +16,7 @@ use peg::error::Error;
 use peg::task::model::{CreateTask, TaskStatus};
 use rusqlite::Connection;
 
-use crate::common::{Fx, LEASE, new_agent, new_task};
+use crate::common::{Fx, LEASE, lease_of, new_agent, new_task, temp_db};
 
 const CHILD_DB: &str = "PEG_RECOVERY_DB";
 const CHILD_MODE: &str = "PEG_RECOVERY_MODE";
@@ -72,9 +72,7 @@ fn child_workload() {
             let task = fx.task(title);
             let claimed = tasks.claim(&task.id, &agent.id, LEASE).unwrap();
             if title == "done" {
-                tasks
-                    .complete(&task.id, &agent.id, claimed.lease_id.as_deref().unwrap())
-                    .unwrap();
+                tasks.complete(lease_of(&claimed)).unwrap();
             }
         }
         fx.task("waiting");
@@ -91,9 +89,7 @@ fn child_workload() {
         let task = fx.task(&format!("t{i}"));
         let claimed = tasks.claim(&task.id, &agent.id, LEASE).unwrap();
         if i % 2 == 0 {
-            tasks
-                .complete(&task.id, &agent.id, claimed.lease_id.as_deref().unwrap())
-                .unwrap();
+            tasks.complete(lease_of(&claimed)).unwrap();
         }
         if let Some(prev) = &prev {
             tasks.add_dependency(&task.id, prev).unwrap();
@@ -192,12 +188,6 @@ fn assert_consistent(conn: &Connection) {
     assert_eq!(bad_rows, 0, "lease or completion columns contradict status");
 }
 
-fn temp_db() -> (tempfile::TempDir, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("peg.db").to_str().unwrap().to_owned();
-    (dir, path)
-}
-
 #[test]
 #[ignore = "opt-in recovery suite"]
 fn crashing_at_any_point_of_a_write_never_corrupts_or_half_applies() {
@@ -269,17 +259,16 @@ fn committed_claims_survive_a_crash_and_expire_on_the_restarted_server() {
         (TaskStatus::Done, TaskStatus::Active, TaskStatus::Todo)
     );
     // The crashed agent's lease outlives the crash and expires on the server clock.
-    let stale_lease = leased.lease_id.clone().unwrap();
-    let stale_agent = leased.claimed_by.as_deref().unwrap();
+    let stale_lease = lease_of(&leased);
     fx.clock.advance(LEASE);
     assert_eq!(fx.tasks().recover_expired_leases().unwrap(), 1);
     assert!(matches!(
-        fx.tasks().complete(&leased.id, stale_agent, &stale_lease),
+        fx.tasks().complete(stale_lease),
         Err(Error::Conflict(_))
     ));
     let rescuer = fx.agent("rescuer");
     let reclaimed = fx.tasks().claim(&leased.id, &rescuer.id, LEASE).unwrap();
-    assert_ne!(reclaimed.lease_id, Some(stale_lease));
+    assert_ne!(reclaimed.lease_id.as_deref(), Some(stale_lease.lease_id));
 }
 
 #[test]

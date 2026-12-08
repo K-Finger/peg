@@ -8,7 +8,7 @@ use peg::agent::model::{Agent, RegisterAgent};
 use peg::agent::repository::AgentRepository;
 use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
-use peg::task::model::{CreateTask, Priority, Task, TaskStatus, UpdateTask};
+use peg::task::model::{CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
 use rusqlite::Connection;
@@ -136,9 +136,17 @@ pub fn new_agent(name: &str, capabilities: &[&str]) -> RegisterAgent {
     }
 }
 
-/// Returns the ID of the agent that claimed `task`, for the lease calls that require it.
-pub fn holder(task: &Task) -> &str {
-    task.claimed_by.as_deref().unwrap()
+/// Returns the lease recorded on `task`, for the lease calls that take one.
+pub fn lease_of(task: &Task) -> Lease<'_> {
+    task.lease().unwrap()
+}
+
+/// Returns a temporary directory and the path of a database file in it that does not
+/// exist yet. Dropping the directory removes it and the file.
+pub fn temp_db() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peg.db").to_str().unwrap().to_owned();
+    (dir, path)
 }
 
 /// Returns the IDs of `tasks` in order, for comparing query results.

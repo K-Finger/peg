@@ -119,21 +119,13 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 --
 -- `lease_expires_at` is the epoch second when the lease becomes invalid.
 --
--- Claiming a task is a single atomic UPDATE. If no rows are affected the
--- claim failed because the task was already claimed, not in todo status, a
--- milestone, or waiting on an unfinished prerequisite.
+-- Claiming a task is a single atomic UPDATE (TaskRepository::claim). If no
+-- rows are affected the claim failed because the task was already claimed,
+-- not in todo status, a milestone, or waiting on an unfinished prerequisite.
 --
---   UPDATE tasks SET status = 'active', claimed_by = ?, lease_id = ?, lease_expires_at = ?
---   WHERE id = ? AND status = 'todo' AND claimed_by IS NULL AND is_milestone = 0
---     AND <prerequisites finished>;
---
--- Completing a task requires a valid lease. The UPDATE checks that the
--- calling agent holds the task, the lease_id matches and the lease has not
--- expired.
---
---   UPDATE tasks SET status = 'done', completed_at = ?
---   WHERE id = ? AND status = 'active' AND claimed_by = ? AND lease_id = ?
---     AND lease_expires_at > ?;
+-- Completing a task requires a valid lease (TaskRepository::complete). The
+-- UPDATE checks that the calling agent holds the task, the lease_id matches
+-- and the lease has not expired.
 --
 -- A lease is valid while now < lease_expires_at. Recovery reclaims it once
 -- lease_expires_at <= now, so no instant exists where a lease is neither
@@ -173,13 +165,22 @@ CREATE TABLE IF NOT EXISTS tasks (
 -- Covers `peg task list`, `peg board`, and the TUI kanban columns.
 CREATE INDEX IF NOT EXISTS idx_tasks_board ON tasks (project_id, status, priority, created_at);
 
+-- Milestone sign-off list: a project's todo milestones in priority order.
+-- Partial index: milestones are few, so the list never walks every todo task
+-- and other tasks never touch this index.
+CREATE INDEX IF NOT EXISTS idx_tasks_milestones ON tasks (project_id, status, priority, created_at)
+    WHERE is_milestone = 1;
+
 -- Subtask listing and the FOREIGN KEY check on parent_task_id when a task is
 -- deleted. Without it every task delete scans the whole table.
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks (parent_task_id, priority, created_at)
     WHERE parent_task_id IS NOT NULL;
 
 -- Agent workload and the FOREIGN KEY check on claimed_by when an agent is deleted.
-CREATE INDEX IF NOT EXISTS idx_tasks_claimed_by ON tasks (claimed_by)
+-- status follows claimed_by so "the tasks this agent holds now" reads only its
+-- active tasks. A done task keeps claimed_by, so without status that lookup
+-- walks every task the agent ever finished.
+CREATE INDEX IF NOT EXISTS idx_tasks_claimed_by ON tasks (claimed_by, status)
     WHERE claimed_by IS NOT NULL;
 
 -- Lease expiry scan: find active tasks with expired leases for recovery.
@@ -332,48 +333,38 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- Popular queries and their index coverage
 -------------------------------------------------------------------------------
 --
+-- The repositories own the SQL. Where a repository function runs a query, its
+-- entry names the function and the statement lives there, checked for index
+-- use by tests/peg/query_plan.rs. Entries that still show SQL have no function
+-- yet and record what their index is for.
+--
 -- 1. Board view (peg board / TUI kanban)
---    SELECT * FROM tasks WHERE project_id = ? ORDER BY status, priority, created_at
+--    TaskRepository::list_by_project
 --    Covered by: idx_tasks_board
 --
 -- 2. Ready tasks (peg task ready)
---    SELECT t.* FROM tasks t
---    WHERE t.project_id = ? AND t.status = 'todo' AND t.claimed_by IS NULL
---      AND t.is_milestone = 0
---      AND NOT EXISTS (
---        SELECT 1 FROM task_dependencies td
---        JOIN tasks dep ON dep.id = td.depends_on_id
---        WHERE td.task_id = t.id AND dep.status != 'done'
---          AND (dep.status != 'canceled' OR dep.is_milestone = 1)
---      )
---    ORDER BY t.priority, t.created_at
+--    TaskRepository::list_ready
 --    Covered by: idx_tasks_board (outer, equality on project_id and status gives index order), UNIQUE(task_id, depends_on_id) (subquery), tasks PK (dep lookup)
 --
 -- 3. Task lookup by display ID (peg task show PEG-14)
---    SELECT t.* FROM tasks t
---    JOIN projects p ON p.id = t.project_id
---    WHERE p.prefix = 'PEG' AND t.sequence_number = 14
+--    TaskRepository::find_by_display_id
 --    Covered by: projects.prefix UNIQUE + tasks(project_id, sequence_number) UNIQUE
 --
 -- 4. Atomic claim (peg task claim PEG-14)
---    UPDATE tasks SET status = 'active', claimed_by = ?, lease_id = ?, lease_expires_at = ?
---    WHERE id = ? AND status = 'todo' AND claimed_by IS NULL AND is_milestone = 0
---      AND <prerequisites finished, as in query 2>
+--    TaskRepository::claim
 --    Uses PK lookup; the WHERE conditions prevent double-claiming and claiming a blocked task
 --    or a milestone.
 --
 -- 5. Lease expiry recovery (server background job)
---    UPDATE tasks SET status = 'todo', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL
---    WHERE status = 'active' AND lease_expires_at <= ?
+--    TaskRepository::recover_expired_leases
 --    Covered by: idx_tasks_lease_expiry
 --
 -- 6. Stale agent detection (server background job)
---    UPDATE agents SET status = 'offline'
---    WHERE status = 'online' AND last_heartbeat_at < ?
+--    AgentRepository::mark_stale_offline
 --    Covered by: idx_agents_heartbeat
 --
 -- 7. Dependency unblocking (after task completion)
---    SELECT task_id FROM task_dependencies WHERE depends_on_id = ?
+--    TaskRepository::list_dependents
 --    Covered by: idx_deps_reverse
 --
 -- 8. Task activity history (peg task show PEG-14, activity section)
@@ -384,12 +375,13 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --    SELECT * FROM events WHERE project_id = ? AND id > ? ORDER BY id
 --    Covered by: idx_events_stream
 --
--- 10. Agent workload (how many tasks does agent X have?)
---     SELECT * FROM tasks WHERE claimed_by = ?
---     Covered by: idx_tasks_claimed_by
+-- 10. Agent workload (which tasks does agent X hold now?)
+--     SELECT * FROM tasks WHERE claimed_by = ? AND status = 'active'
+--     Covered by: idx_tasks_claimed_by. TaskRepository::claim_next finds the lease
+--     it is retrying this way, and AgentRepository::delete checks for a held lease.
 --
 -- 11. Subtask listing (expand a parent task)
---     SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY priority, created_at
+--     TaskRepository::list_subtasks
 --     Covered by: idx_tasks_parent
 --
 -- 12. Filter by label
@@ -397,6 +389,10 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --     JOIN task_labels tl ON tl.task_id = t.id
 --     WHERE tl.label_id = ?
 --     Covered by: idx_task_labels_label
+--
+-- 13. Milestones awaiting sign-off (human review queue)
+--     TaskRepository::list_awaiting_sign_off
+--     Covered by: idx_tasks_milestones
 
 
 -------------------------------------------------------------------------------
@@ -421,8 +417,8 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- never generated client-side, and monotonic IDs are the natural SSE cursor.
 -- Avoids TEXT comparison overhead on the highest-volume table.
 --
--- Partial indexes: idx_tasks_lease_expiry, idx_tasks_claimed_by, idx_events_agent,
--- and idx_tasks_parent use WHERE clauses to index only relevant rows.
+-- Partial indexes: idx_tasks_lease_expiry, idx_tasks_claimed_by, idx_tasks_milestones,
+-- idx_events_agent, and idx_tasks_parent use WHERE clauses to index only relevant rows.
 -- Reduces index size and write amplification for status transitions.
 --
 -- Atomic claiming: Single UPDATE with WHERE guards eliminates the need for

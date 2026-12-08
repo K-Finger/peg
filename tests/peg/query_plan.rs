@@ -1,24 +1,44 @@
 // Verifies that every SQL statement issued by `ProjectRepository`, `AgentRepository`, and
-// `TaskRepository` reaches rows through an index. The test traces each statement while
+// `TaskRepository` reaches rows through an index. One test traces each statement while
 // exercising every repository method, then inspects `EXPLAIN QUERY PLAN` for full scans.
+// The other makes the same calls on a database filled for the worst case and counts the
+// VM steps each statement takes, SQLite's nearest thing to `EXPLAIN ANALYZE`. A plan can
+// name an index and still walk thousands of rows through it; only the count shows that.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use peg::project::model::UpdateProject;
 use peg::task::model::TaskStatus;
 use peg::task::repository::DEFAULT_READY_LIMIT;
+use rusqlite::StatementStatus;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
-use crate::common::{Fx, LEASE, new_agent, new_project, no_change, status};
+use crate::common::{Fx, LEASE, lease_of, new_agent, new_project, no_change, status};
 
 thread_local! {
     static STATEMENTS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// For each statement, the VM steps its counter last showed and the most one run took.
+    static STEPS: RefCell<BTreeMap<String, (i32, i32)>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn record(event: TraceEvent<'_>) {
     if let TraceEvent::Stmt(_, sql) = event {
         STATEMENTS.with(|s| s.borrow_mut().insert(sql.to_owned()));
+    }
+}
+
+/// Records the VM steps of the run that just finished. SQLite counts steps for the life
+/// of a prepared statement, so one run is the difference from the previous reading.
+fn count_steps(event: TraceEvent<'_>) {
+    if let TraceEvent::Profile(stmt, _) = event {
+        let total = stmt.get_status(StatementStatus::VmStep);
+        STEPS.with(|s| {
+            let mut steps = s.borrow_mut();
+            let (seen, worst) = steps.entry(stmt.sql().into_owned()).or_default();
+            *worst = (*worst).max(total - *seen);
+            *seen = total;
+        });
     }
 }
 
@@ -60,14 +80,13 @@ fn exercise(fx: &Fx) {
     tasks.update(&child.id, no_change()).unwrap();
     let claimed = tasks.claim(&parent.id, &agent.id, LEASE).unwrap();
     let _ = tasks.claim(&parent.id, "other", LEASE);
-    let lease = claimed.lease_id.as_deref().unwrap();
-    tasks.renew(&parent.id, &agent.id, lease, LEASE).unwrap();
-    tasks.complete(&parent.id, &agent.id, lease).unwrap();
+    let lease = lease_of(&claimed);
+    tasks.renew(lease, LEASE).unwrap();
+    tasks.complete(lease).unwrap();
     let next = tasks.claim_next(p, &agent.id, "n", LEASE).unwrap().unwrap();
     tasks.claim_next(p, &agent.id, "n", LEASE).unwrap();
-    tasks
-        .release(&next.id, &agent.id, next.lease_id.as_deref().unwrap())
-        .unwrap();
+    agents.delete(&agent.id).unwrap_err();
+    tasks.release(lease_of(&next)).unwrap();
     tasks.recover_expired_leases().unwrap();
     tasks.remove_dependency(&child.id, &parent.id).unwrap();
     tasks.update(&parent.id, status(TaskStatus::Todo)).unwrap();
@@ -114,6 +133,16 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "t.is_milestone = 1",
+        "idx_tasks_milestones (project_id=? AND status=?)",
+        true,
+    ),
+    (
+        "claimed_by = ?1 AND lease_id = ?2",
+        "idx_tasks_claimed_by (claimed_by=? AND status=?)",
+        false,
+    ),
+    (
         "WHERE parent_task_id = ?1",
         "idx_tasks_parent (parent_task_id=?)",
         true,
@@ -139,6 +168,11 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         false,
     ),
     ("DELETE FROM agents", "idx_events_agent (agent_id=?)", false),
+    (
+        "DELETE FROM agents",
+        "idx_tasks_claimed_by (claimed_by=? AND status=?)",
+        false,
+    ),
 ];
 
 #[test]
@@ -184,4 +218,101 @@ fn every_repository_statement_reads_through_an_index() {
             "{sql} should be index-ordered: {plan:#?}"
         );
     }
+}
+
+/// Rows of each kind in the worst-case database. A statement that walks them takes
+/// several VM steps per row, far past `STEP_BUDGET`.
+const BULK: i64 = 3_000;
+
+/// Most VM steps one statement may take on the worst-case database. A statement that
+/// reaches its rows through the right index takes a few hundred at most.
+const STEP_BUDGET: i32 = 1_500;
+
+/// The whole-project list, which returns every task in the project.
+const PROJECT_LIST: &str = "WHERE project_id = ?1 ORDER BY status";
+
+/// Statements whose work grows with the data by design, exempt from `STEP_BUDGET`. The
+/// ready scans in `list_ready` and `claim_next` read each todo task that sorts before
+/// the ones they return and look up its prerequisites, so they pay for every blocked
+/// task ahead of the first ready one.
+const UNBOUNDED: &[&str] = &[
+    PROJECT_LIST,
+    "t.project_id = ?1 AND t.status = 'todo' AND t.claimed_by IS NULL",
+    "t.project_id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL",
+];
+
+/// Fills the database so a statement on the wrong index, or on none, has thousands of
+/// rows to walk: an agent with a long history of done tasks chained by dependencies, as
+/// many todo tasks blocked behind an unsigned milestone, an event per done task, and a
+/// second project of the same size. `exercise` registers the same agent again, so its
+/// claims run as the agent with the history.
+fn fill_worst_case(fx: &Fx) {
+    let agent = fx.agents().register(new_agent("a", &["rust"])).unwrap().id;
+    let gate = fx.task_with("gate", |t| t.is_milestone = true).id;
+    let other = fx.projects().create(new_project("BULK")).unwrap().id;
+    let project = &fx.project.id;
+    fx.conn
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE numbers AS
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {BULK})
+                SELECT i FROM n;
+             INSERT INTO tasks (id, project_id, sequence_number, title, status, priority,
+                                claimed_by, lease_id, created_at, updated_at, completed_at)
+                SELECT 'done-' || i, '{project}', 1000000 + i, 'done', 'done', 0,
+                       '{agent}', 'lease-' || i, 0, 0, 0 FROM numbers;
+             INSERT INTO tasks (id, project_id, sequence_number, title, priority, created_at, updated_at)
+                SELECT 'blocked-' || i, '{project}', 2000000 + i, 'blocked', 0, 0, 0 FROM numbers;
+             INSERT INTO tasks (id, project_id, sequence_number, title, priority, created_at, updated_at)
+                SELECT 'other-' || i, '{other}', i, 'other', 0, 0, 0 FROM numbers;
+             INSERT INTO task_dependencies (id, task_id, depends_on_id, created_at)
+                SELECT 'chain-' || i, 'done-' || i, 'done-' || (i - 1), 0 FROM numbers WHERE i > 1;
+             INSERT INTO task_dependencies (id, task_id, depends_on_id, created_at)
+                SELECT 'gate-' || i, 'blocked-' || i, '{gate}', 0 FROM numbers;
+             INSERT INTO events (project_id, task_id, agent_id, event_type, created_at)
+                SELECT '{project}', 'done-' || i, '{agent}', 'task_completed', 0 FROM numbers;"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn no_statement_walks_the_bulk_of_a_full_database() {
+    let mut fx = Fx::new();
+    fill_worst_case(&fx);
+    // Filling ran some of the statements. A newly prepared one counts its steps from zero.
+    fx.conn.flush_prepared_statement_cache();
+    fx.conn
+        .trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count_steps))
+        .unwrap();
+    exercise(&fx);
+    // A new task that depends on the last task of the done chain. Its cycle check must
+    // not walk the chain.
+    let appended = fx.task("appended");
+    fx.tasks()
+        .add_dependency(&appended.id, &format!("done-{BULK}"))
+        .unwrap();
+    fx.conn
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+        .unwrap();
+    let steps = STEPS.with(|s| s.take());
+
+    // The project list walks every task. If it stays in budget, the database is too
+    // small or the counter is not counting, and the check below proves nothing.
+    let project_list = steps
+        .iter()
+        .find(|(sql, _)| sql.contains(PROJECT_LIST))
+        .map(|(_, (_, worst))| *worst);
+    assert!(
+        project_list > Some(STEP_BUDGET),
+        "the project list should exceed the step budget, took {project_list:?}"
+    );
+    let over: Vec<_> = steps
+        .iter()
+        .filter(|(sql, (_, worst))| {
+            *worst > STEP_BUDGET && !UNBOUNDED.iter().any(|by_design| sql.contains(by_design))
+        })
+        .collect();
+    assert!(
+        over.is_empty(),
+        "statements over {STEP_BUDGET} VM steps: {over:#?}"
+    );
 }

@@ -5,7 +5,7 @@ use peg::error::Error;
 use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
-use crate::common::{Fx, LEASE, T0, holder, ids, new_project, new_task, no_change, status};
+use crate::common::{Fx, LEASE, T0, ids, lease_of, new_project, new_task, no_change, status};
 
 #[test]
 fn create_assigns_sequence_numbers_and_defaults() {
@@ -453,23 +453,16 @@ fn update_to_the_current_status_keeps_the_lease() {
     // retried completion presents.
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
-    let agent = holder(&claimed);
-    let lease = claimed.lease_id.as_deref().unwrap();
-    fx.tasks().complete(&claimed.id, agent, lease).unwrap();
+    let lease = lease_of(&claimed);
+    fx.tasks().complete(lease).unwrap();
 
     let redone = fx
         .tasks()
         .update(&claimed.id, status(TaskStatus::Done))
         .unwrap();
 
-    assert_eq!(redone.lease_id.as_deref(), Some(lease));
-    assert_eq!(
-        fx.tasks()
-            .complete(&claimed.id, agent, lease)
-            .unwrap()
-            .status,
-        TaskStatus::Done
-    );
+    assert_eq!(redone.lease_id.as_deref(), Some(lease.lease_id));
+    assert_eq!(fx.tasks().complete(lease).unwrap().status, TaskStatus::Done);
 }
 
 #[test]
@@ -509,7 +502,7 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
     let fx = Fx::new();
     let tasks = fx.tasks();
     let claimed = fx.claimed("t", "agent");
-    let lease = claimed.lease_id.as_deref().unwrap();
+    let lease = lease_of(&claimed);
 
     let while_active = tasks.update(
         &claimed.id,
@@ -528,7 +521,7 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
             },
         )
         .unwrap();
-    let completion = tasks.complete(&claimed.id, holder(&claimed), lease);
+    let completion = tasks.complete(lease);
 
     assert!(
         matches!(while_active, Err(Error::Conflict(_))),

@@ -87,6 +87,26 @@ impl Task {
     pub fn display_id(&self, prefix: &str) -> String {
         format!("{}-{}", prefix, self.sequence_number)
     }
+
+    /// Returns the lease recorded on this task, or `None` when it has no agent or no
+    /// lease ID. A done task keeps the lease that completed it.
+    pub fn lease(&self) -> Option<Lease<'_>> {
+        Some(Lease {
+            task_id: &self.id,
+            agent_id: self.claimed_by.as_deref()?,
+            lease_id: self.lease_id.as_deref()?,
+        })
+    }
+}
+
+/// `Lease` names one agent's hold on a task: the task, the agent, and the lease ID that
+/// `claim` or `claim_next` issued. `renew`, `release`, and `complete` take it whole, so
+/// the three IDs cannot be passed in the wrong order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lease<'a> {
+    pub task_id: &'a str,
+    pub agent_id: &'a str,
+    pub lease_id: &'a str,
 }
 
 /// Fields required to create a new task.

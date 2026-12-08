@@ -13,19 +13,17 @@ use peg::task::repository::TaskRepository;
 use rusqlite::Connection;
 use rusqlite::limits::Limit;
 
-use crate::common::{Fx, ManualClock, new_agent, new_project, new_task, no_change};
+use crate::common::{Fx, ManualClock, new_agent, new_project, new_task, no_change, temp_db};
 
 #[test]
 fn open_reopens_existing_database_without_reapplying_schema() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("peg.db");
-    let path = path.to_str().unwrap();
+    let (_dir, path) = temp_db();
 
-    let id = ProjectRepository::new(&peg::db::open(path).unwrap())
+    let id = ProjectRepository::new(&peg::db::open(&path).unwrap())
         .create(new_project("PEG"))
         .unwrap()
         .id;
-    let reopened = peg::db::open(path).unwrap();
+    let reopened = peg::db::open(&path).unwrap();
     let synchronous: i64 = reopened
         .pragma_query_value(None, "synchronous", |r| r.get(0))
         .unwrap();
@@ -43,15 +41,13 @@ fn open_reopens_existing_database_without_reapplying_schema() {
 #[test]
 fn open_refuses_a_database_from_another_schema_version() {
     // Clearing the stamp leaves the file as an older build would have written it.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("peg.db");
-    let path = path.to_str().unwrap();
-    peg::db::open(path)
+    let (_dir, path) = temp_db();
+    peg::db::open(&path)
         .unwrap()
         .pragma_update(None, "user_version", 0)
         .unwrap();
 
-    let result = peg::db::open(path);
+    let result = peg::db::open(&path);
 
     assert!(
         matches!(result, Err(Error::SchemaVersion { found: 0, .. })),
@@ -337,14 +333,12 @@ fn statements_failing_after_prepare_surface_as_database_errors() {
 
 #[test]
 fn backup_copies_committed_rows_and_refuses_to_overwrite() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("backup.db");
-    let path = path.to_str().unwrap();
+    let (_dir, path) = temp_db();
     let fx = Fx::new();
     let task = fx.task("t");
 
-    peg::db::backup(&fx.conn, path).unwrap();
-    let restored = peg::db::open(path).unwrap();
+    peg::db::backup(&fx.conn, &path).unwrap();
+    let restored = peg::db::open(&path).unwrap();
 
     assert_eq!(
         TaskRepository::new(&restored)
@@ -354,7 +348,7 @@ fn backup_copies_committed_rows_and_refuses_to_overwrite() {
         "t"
     );
     assert!(matches!(
-        peg::db::backup(&fx.conn, path),
+        peg::db::backup(&fx.conn, &path),
         Err(Error::Database(_))
     ));
 }

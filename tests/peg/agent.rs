@@ -5,7 +5,7 @@ use peg::agent::model::{AgentStatus, RegisterAgent};
 use peg::error::Error;
 use peg::task::model::TaskStatus;
 
-use crate::common::{Fx, T0, new_agent};
+use crate::common::{Fx, T0, lease_of, new_agent};
 
 #[test]
 fn register_persists_agent_with_deduplicated_capabilities() {
@@ -241,9 +241,7 @@ fn delete_cascades_capabilities_and_is_refused_only_while_agent_holds_a_lease() 
     assert!(fx.agents().list_capabilities(&idle.id).unwrap().is_empty());
     assert!(matches!(fx.agents().delete(&busy), Err(Error::Conflict(_))));
     // Finished work must not pin its agent forever.
-    fx.tasks()
-        .complete(&claimed.id, &busy, claimed.lease_id.as_deref().unwrap())
-        .unwrap();
+    fx.tasks().complete(lease_of(&claimed)).unwrap();
     assert!(fx.agents().delete(&busy).unwrap());
     let task = fx.tasks().find_by_id(&claimed.id).unwrap();
     assert_eq!((task.status, task.claimed_by), (TaskStatus::Done, None));
