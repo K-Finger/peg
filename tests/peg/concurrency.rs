@@ -1,9 +1,9 @@
-// Tests for `TaskRepository` under concurrent writers. Each thread opens its own connection
-// to one file database, as separate server workers would when serving agents on different
-// machines. A `Barrier` releases the threads together to maximize interleaving.
+// Tests for `TaskRepository` under concurrent writers. Most tests give each thread its own
+// connection to one file database, as separate processes would when agents on different
+// machines run the CLI. A `Barrier` releases the threads together to maximize interleaving.
 
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex};
 use std::thread;
 
 use peg::error::{Error, Result};
@@ -109,58 +109,91 @@ fn concurrent_creates_receive_unique_gapless_sequence_numbers() {
     assert_eq!(sequences, (1..=20).collect::<Vec<_>>());
 }
 
+/// Runs `op` on a `TaskRepository` over the shared connection while holding its lock.
+fn locked<T>(
+    conn: &Mutex<Connection>,
+    clock: &ManualClock,
+    op: impl FnOnce(&TaskRepository) -> Result<T>,
+) -> Result<T> {
+    let conn = conn.lock().unwrap();
+    op(&TaskRepository::with_clock(&conn, clock))
+}
+
 #[test]
 fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
     // Four agents loop list_ready, claim, complete while two linkers add random edges. The
-    // DAG keeps changing under the agents, so claims must re-check dependencies atomically
-    // and concurrent cycle checks must serialize. Linkers stop after `LINK_ATTEMPTS` and
-    // yield between writes: SQLite's lock wait is unfair, so writers in a tight loop can
-    // starve another connection past its busy timeout.
+    // DAG changes between an agent's list and its claim, so claims must re-check
+    // dependencies and cycle checks must see every committed edge. All threads share one
+    // connection, the single-writer setup `db` recommends for a server; the tests above
+    // cover races between separate connections.
     const TASKS: usize = 60;
     const LINK_ATTEMPTS: usize = 100;
     const AGENTS: usize = 4;
-    let (_dir, path, fx) = shared_db();
+    let fx = Fx::new();
     let ids: Vec<String> = (0..TASKS).map(|i| fx.task(&format!("t{i}")).id).collect();
     let agents: Vec<String> = (0..AGENTS).map(|i| fx.agent(&format!("a{i}")).id).collect();
+    let Fx {
+        conn,
+        clock,
+        project,
+    } = fx;
+    let conn = Mutex::new(conn);
     let done = AtomicUsize::new(0);
+    let barrier = Barrier::new(AGENTS + 2);
 
-    let results = race(&path, &fx.clock, AGENTS + 2, |i, tasks| {
-        let mut completed = Vec::new();
-        if i >= AGENTS {
-            // Linear congruential generator; a fixed seed per linker keeps runs comparable.
-            let mut seed = i as u64;
-            for _ in 0..LINK_ATTEMPTS {
-                if done.load(Ordering::Relaxed) == TASKS {
-                    break;
-                }
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let (a, b) = ((seed >> 33) as usize % TASKS, (seed >> 13) as usize % TASKS);
-                match tasks.add_dependency(&ids[a], &ids[b]) {
-                    Ok(_) | Err(Error::CyclicDependency | Error::InvalidInput(_)) => {}
-                    Err(e) => return Err(e),
-                }
-                thread::yield_now();
-            }
-            return Ok(completed);
-        }
-        while done.load(Ordering::Relaxed) < TASKS {
-            for task in tasks.list_ready(&fx.project.id, DEFAULT_READY_LIMIT)? {
-                match tasks.claim(&task.id, &agents[i], LEASE) {
-                    Ok(claimed) => {
-                        tasks.complete(&task.id, claimed.lease_id.as_deref().unwrap())?;
-                        completed.push(task.id);
-                        done.fetch_add(1, Ordering::Relaxed);
-                        break;
+    let results: Vec<Result<Vec<String>>> = thread::scope(|s| {
+        let handles: Vec<_> = (0..AGENTS + 2)
+            .map(|i| {
+                let (conn, clock, project, ids, agents, done, barrier) =
+                    (&conn, &clock, &project, &ids, &agents, &done, &barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    let mut completed = Vec::new();
+                    if i >= AGENTS {
+                        // Linear congruential generator; a fixed seed per linker keeps
+                        // runs comparable.
+                        let mut seed = i as u64;
+                        for _ in 0..LINK_ATTEMPTS {
+                            if done.load(Ordering::Relaxed) == TASKS {
+                                break;
+                            }
+                            seed = seed
+                                .wrapping_mul(6364136223846793005)
+                                .wrapping_add(1442695040888963407);
+                            let (a, b) =
+                                ((seed >> 33) as usize % TASKS, (seed >> 13) as usize % TASKS);
+                            match locked(conn, clock, |t| t.add_dependency(&ids[a], &ids[b])) {
+                                Ok(_) | Err(Error::CyclicDependency | Error::InvalidInput(_)) => {}
+                                Err(e) => return Err(e),
+                            }
+                            thread::yield_now();
+                        }
+                        return Ok(completed);
                     }
-                    Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            thread::yield_now();
-        }
-        Ok(completed)
+                    while done.load(Ordering::Relaxed) < TASKS {
+                        let ready = locked(conn, clock, |t| {
+                            t.list_ready(&project.id, DEFAULT_READY_LIMIT)
+                        })?;
+                        for task in ready {
+                            match locked(conn, clock, |t| t.claim(&task.id, &agents[i], LEASE)) {
+                                Ok(claimed) => {
+                                    let lease = claimed.lease_id.unwrap();
+                                    locked(conn, clock, |t| t.complete(&task.id, &lease))?;
+                                    completed.push(task.id);
+                                    done.fetch_add(1, Ordering::Relaxed);
+                                    break;
+                                }
+                                Err(Error::Conflict(_)) => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        thread::yield_now();
+                    }
+                    Ok(completed)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
     let mut completed: Vec<String> = results.into_iter().flat_map(Result::unwrap).collect();
@@ -171,8 +204,9 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
         completed, expected,
         "each task must be completed exactly once"
     );
-    let cycles: i64 = fx
-        .conn
+    let cycles: i64 = conn
+        .lock()
+        .unwrap()
         .query_row(
             "WITH RECURSIVE reach(src, id) AS (
                 SELECT task_id, depends_on_id FROM task_dependencies
