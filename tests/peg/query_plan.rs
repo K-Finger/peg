@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use peg::project::model::UpdateProject;
 use peg::task::model::TaskStatus;
+use peg::task::repository::DEFAULT_READY_LIMIT;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
 use crate::common::{Fx, LEASE, new_agent, new_project, no_change, status};
@@ -51,7 +52,7 @@ fn exercise(fx: &Fx) {
     tasks.add_dependency(&child.id, &parent.id).unwrap();
     tasks.list_by_project(p).unwrap();
     tasks.find_by_display_id("PEG", 1).unwrap();
-    tasks.list_ready(p).unwrap();
+    tasks.list_ready(p, DEFAULT_READY_LIMIT).unwrap();
     tasks.list_dependencies(&child.id).unwrap();
     tasks.list_dependents(&parent.id).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
@@ -61,7 +62,8 @@ fn exercise(fx: &Fx) {
     let lease = claimed.lease_id.as_deref().unwrap();
     tasks.renew(&parent.id, lease, LEASE).unwrap();
     tasks.complete(&parent.id, lease).unwrap();
-    let next = tasks.claim_next(p, &agent.id, LEASE).unwrap().unwrap();
+    let next = tasks.claim_next(p, &agent.id, "n", LEASE).unwrap().unwrap();
+    tasks.claim_next(p, &agent.id, "n", LEASE).unwrap();
     tasks
         .release(&next.id, next.lease_id.as_deref().unwrap())
         .unwrap();

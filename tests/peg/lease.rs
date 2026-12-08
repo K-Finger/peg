@@ -4,8 +4,11 @@
 // moves to another agent, the exact expiry second, and server clock jumps. `ManualClock`
 // stands in for the server clock.
 
+use std::cell::Cell;
+
 use peg::error::Error;
 use peg::task::model::{Priority, TaskStatus};
+use peg::task::repository::DEFAULT_READY_LIMIT;
 
 use crate::common::{Fx, LEASE, T0, status};
 
@@ -102,7 +105,10 @@ fn claim_rejects_task_whose_dependency_was_added_after_ready_listing() {
     let fx = Fx::new();
     let agent = fx.agent("a");
     let task = fx.task("t");
-    let ready = fx.tasks().list_ready(&fx.project.id).unwrap();
+    let ready = fx
+        .tasks()
+        .list_ready(&fx.project.id, DEFAULT_READY_LIMIT)
+        .unwrap();
     fx.tasks()
         .add_dependency(&task.id, &fx.task("new prerequisite").id)
         .unwrap();
@@ -378,9 +384,16 @@ fn claim_next_takes_tasks_in_ready_order_and_returns_none_when_nothing_is_ready(
     let blocked = fx.task_with("blocked", |t| t.priority = Priority::Urgent);
     let high = fx.task_with("high", |t| t.priority = Priority::High);
     fx.tasks().add_dependency(&blocked.id, &prereq.id).unwrap();
+    let calls = Cell::new(0);
     let next = || {
+        calls.set(calls.get() + 1);
         fx.tasks()
-            .claim_next(&fx.project.id, &agent.id, LEASE)
+            .claim_next(
+                &fx.project.id,
+                &agent.id,
+                &format!("lease-{}", calls.get()),
+                LEASE,
+            )
             .unwrap()
             .map(|t| t.id)
     };
@@ -399,7 +412,7 @@ fn claim_next_takes_tasks_in_ready_order_and_returns_none_when_nothing_is_ready(
     assert_eq!(while_blocked, None);
     let unblocked = fx
         .tasks()
-        .claim_next(&fx.project.id, &agent.id, LEASE)
+        .claim_next(&fx.project.id, &agent.id, "unblocked", LEASE)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -413,24 +426,95 @@ fn claim_next_takes_tasks_in_ready_order_and_returns_none_when_nothing_is_ready(
 }
 
 #[test]
-fn claim_next_rejects_invalid_duration_and_unknown_agent_without_claiming() {
+fn claim_next_rejects_invalid_input_and_unknown_agent_without_claiming() {
     let fx = Fx::new();
     let agent = fx.agent("a");
     let task = fx.task("t");
+    let p = &fx.project.id;
 
-    let bad_duration = fx.tasks().claim_next(&fx.project.id, &agent.id, 0);
-    let unknown_agent = fx.tasks().claim_next(&fx.project.id, "ghost", LEASE);
-
-    assert!(
-        matches!(bad_duration, Err(Error::InvalidInput(_))),
-        "{bad_duration:?}"
-    );
-    assert!(
-        matches!(unknown_agent, Err(Error::InvalidInput(_))),
-        "{unknown_agent:?}"
-    );
+    for (label, result) in [
+        ("zero duration", fx.tasks().claim_next(p, &agent.id, "l", 0)),
+        (
+            "blank lease",
+            fx.tasks().claim_next(p, &agent.id, " ", LEASE),
+        ),
+        (
+            "unknown agent",
+            fx.tasks().claim_next(p, "ghost", "l", LEASE),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(Error::InvalidInput(_))),
+            "{label}: {result:?}"
+        );
+    }
     assert_eq!(
         fx.tasks().find_by_id(&task.id).unwrap().status,
         TaskStatus::Todo
+    );
+}
+
+#[test]
+fn retried_claim_next_returns_the_task_its_lease_already_holds() {
+    // The first response was lost; the agent retries with the same lease ID.
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let first = fx.task_with("first", |t| t.priority = Priority::High);
+    let second = fx.task("second");
+    let p = &fx.project.id;
+    let original = fx
+        .tasks()
+        .claim_next(p, &agent.id, "lease-1", LEASE)
+        .unwrap()
+        .unwrap();
+    fx.clock.advance(1);
+
+    let retried = fx
+        .tasks()
+        .claim_next(p, &agent.id, "lease-1", LEASE)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(original.id, first.id);
+    assert_eq!(
+        (retried.id, retried.lease_id, retried.lease_expires_at),
+        (first.id, Some("lease-1".into()), Some(T0 + LEASE))
+    );
+    assert_eq!(
+        fx.tasks().find_by_id(&second.id).unwrap().status,
+        TaskStatus::Todo
+    );
+    // Another agent presenting the same lease ID gets its own task.
+    let other = fx.agent("b");
+    let others = fx
+        .tasks()
+        .claim_next(p, &other.id, "lease-1", LEASE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(others.id, second.id);
+}
+
+#[test]
+fn claim_next_with_an_expired_lease_id_claims_a_new_task() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    let first = fx.task_with("first", |t| t.priority = Priority::High);
+    let second = fx.task("second");
+    let p = &fx.project.id;
+    fx.tasks()
+        .claim_next(p, &agent.id, "lease-1", LEASE)
+        .unwrap();
+    fx.clock.advance(LEASE);
+
+    let reclaimed = fx
+        .tasks()
+        .claim_next(p, &agent.id, "lease-1", LEASE)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(reclaimed.id, second.id);
+    assert_eq!(
+        fx.tasks().find_by_id(&first.id).unwrap().status,
+        TaskStatus::Active
     );
 }

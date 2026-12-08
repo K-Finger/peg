@@ -26,6 +26,10 @@ fn open_reopens_existing_database_without_reapplying_schema() {
         .unwrap()
         .id;
     let reopened = peg::db::open(path).unwrap();
+    let synchronous: i64 = reopened
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 2, "commits must fsync (synchronous = FULL)");
 
     assert_eq!(
         ProjectRepository::new(&reopened)
@@ -251,6 +255,7 @@ fn storage_failures_surface_as_database_errors() {
         ),
         ("agent delete", agents.delete("a").map(drop)),
         ("claim", tasks.claim("t", "a", 30).map(drop)),
+        ("claim_next", tasks.claim_next("p", "a", "l", 30).map(drop)),
     ]);
 }
 

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use peg::error::{Error, Result};
-use peg::task::repository::TaskRepository;
+use peg::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
 use rusqlite::Connection;
 
 use crate::common::{Fx, LEASE, ManualClock, new_task};
@@ -146,7 +146,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
             return Ok(completed);
         }
         while done.load(Ordering::Relaxed) < TASKS {
-            for task in tasks.list_ready(&fx.project.id)? {
+            for task in tasks.list_ready(&fx.project.id, DEFAULT_READY_LIMIT)? {
                 match tasks.claim(&task.id, &agents[i], LEASE) {
                     Ok(claimed) => {
                         tasks.complete(&task.id, claimed.lease_id.as_deref().unwrap())?;
@@ -194,7 +194,7 @@ fn concurrent_claim_next_gives_each_agent_a_different_task() {
     let agents: Vec<String> = (0..8).map(|i| fx.agent(&format!("agent-{i}")).id).collect();
 
     let results = race(&path, &fx.clock, agents.len(), |i, repo| {
-        repo.claim_next(&fx.project.id, &agents[i], LEASE)
+        repo.claim_next(&fx.project.id, &agents[i], &format!("lease-{i}"), LEASE)
     });
 
     let mut claimed: Vec<String> = results
@@ -205,4 +205,31 @@ fn concurrent_claim_next_gives_each_agent_a_different_task() {
     let mut expected = tasks.clone();
     expected.sort_unstable();
     assert_eq!(claimed, expected);
+}
+
+#[test]
+fn concurrent_retries_of_one_claim_next_claim_a_single_task() {
+    let (_dir, path, fx) = shared_db();
+    for i in 0..4 {
+        fx.task(&format!("t{i}"));
+    }
+    let agent = fx.agent("a");
+
+    let results = race(&path, &fx.clock, 6, |_, repo| {
+        repo.claim_next(&fx.project.id, &agent.id, "lease-1", LEASE)
+    });
+
+    let claimed: Vec<String> = results
+        .into_iter()
+        .map(|r| r.unwrap().unwrap().id)
+        .collect();
+    assert!(claimed.windows(2).all(|w| w[0] == w[1]), "{claimed:?}");
+    let active = fx
+        .tasks()
+        .list_by_project(&fx.project.id)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.status == peg::task::model::TaskStatus::Active)
+        .count();
+    assert_eq!(active, 1);
 }

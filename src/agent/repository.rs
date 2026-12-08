@@ -46,9 +46,11 @@ impl<'a> AgentRepository<'a> {
     /// Registering an existing name from the same machine is treated as a retry or restart
     /// of that agent: it keeps the agent's ID, replaces its limits and capabilities, and
     /// records a heartbeat. Fails with `Conflict` when the name belongs to another machine,
-    /// and with `InvalidInput` for a blank name or capability or a non-positive limit.
+    /// and with `InvalidInput` for a blank name, machine, or capability or a non-positive
+    /// limit. The machine is required so two agents cannot share a name by omitting it.
     pub fn register(&self, input: RegisterAgent) -> Result<Agent> {
         validate::non_blank("agent name", &input.name)?;
+        validate::non_blank("machine", &input.machine)?;
         for cap in &input.capabilities {
             validate::non_blank("capability", cap)?;
         }
@@ -64,7 +66,7 @@ impl<'a> AgentRepository<'a> {
                     execution_limit = excluded.execution_limit,
                     status = 'online',
                     last_heartbeat_at = excluded.last_heartbeat_at
-                 WHERE agents.machine IS excluded.machine
+                 WHERE agents.machine = excluded.machine
                  RETURNING *",
                 params![db::new_id(), input.name, input.machine, input.token_budget, input.execution_limit, self.clock.now()],
             )?

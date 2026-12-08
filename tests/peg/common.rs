@@ -129,7 +129,7 @@ pub fn new_task(project_id: &str, title: &str) -> CreateTask {
 pub fn new_agent(name: &str, capabilities: &[&str]) -> RegisterAgent {
     RegisterAgent {
         name: name.into(),
-        machine: None,
+        machine: "host".into(),
         token_budget: None,
         execution_limit: None,
         capabilities: capabilities.iter().map(|c| c.to_string()).collect(),

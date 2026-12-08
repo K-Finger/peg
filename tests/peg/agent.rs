@@ -11,7 +11,7 @@ use crate::common::{Fx, T0, new_agent};
 fn register_persists_agent_with_deduplicated_capabilities() {
     let fx = Fx::new();
     let input = RegisterAgent {
-        machine: Some("devbox".into()),
+        machine: "devbox".into(),
         token_budget: Some(100_000),
         execution_limit: Some(600),
         ..new_agent("claude@devbox", &["rust", "deploy", "rust"])
@@ -21,7 +21,7 @@ fn register_persists_agent_with_deduplicated_capabilities() {
     let found = fx.agents().find_by_name("claude@devbox").unwrap();
 
     assert_eq!(found.id, agent.id);
-    assert_eq!(found.machine.as_deref(), Some("devbox"));
+    assert_eq!(found.machine, "devbox");
     assert_eq!(
         (found.token_budget, found.execution_limit),
         (Some(100_000), Some(600))
@@ -78,12 +78,15 @@ fn register_rejects_name_held_by_another_machine_without_changes() {
         .unwrap();
 
     let result = fx.agents().register(RegisterAgent {
-        machine: Some("intruder".into()),
+        machine: "intruder".into(),
         ..new_agent("worker", &["python"])
     });
 
     assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
-    assert_eq!(fx.agents().find_by_id(&original.id).unwrap().machine, None);
+    assert_eq!(
+        fx.agents().find_by_id(&original.id).unwrap().machine,
+        "host"
+    );
     assert_eq!(
         fx.agents().list_capabilities(&original.id).unwrap(),
         ["rust"]
@@ -247,10 +250,17 @@ fn delete_cascades_capabilities_and_is_refused_only_while_agent_holds_a_lease() 
 }
 
 #[test]
-fn register_rejects_blank_names_and_capabilities_and_non_positive_limits() {
+fn register_rejects_blank_names_machines_and_capabilities_and_non_positive_limits() {
     let fx = Fx::new();
     let cases = [
         ("blank name", new_agent(" ", &[])),
+        (
+            "blank machine",
+            RegisterAgent {
+                machine: "".into(),
+                ..new_agent("a", &[])
+            },
+        ),
         ("blank capability", new_agent("a", &["rust", ""])),
         (
             "zero token budget",

@@ -18,7 +18,7 @@
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
-PRAGMA synchronous = NORMAL;         -- safe with WAL, avoids fsync on every commit
+PRAGMA synchronous = FULL;           -- fsync the WAL on every commit; see below
 PRAGMA cache_size = -8000;           -- 8MB page cache (negative = KB)
 PRAGMA wal_autocheckpoint = 1000;    -- checkpoint every 1000 pages
 
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS agents (
     id                TEXT    PRIMARY KEY,          -- UUIDv7
     name              TEXT    NOT NULL UNIQUE,
-    machine           TEXT,                         -- hostname or identifier of the agent's machine
+    machine           TEXT    NOT NULL,             -- hostname or identifier of the agent's machine
     token_budget      INTEGER,                      -- max tokens per task, nullable = unlimited
     execution_limit   INTEGER,                      -- max seconds per task, nullable = unlimited
     status            TEXT    NOT NULL DEFAULT 'online'
@@ -395,6 +395,12 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- WAL mode: Required for concurrent read/write access from the server,
 -- TUI, and CLI clients. Without WAL, readers block writers.
+--
+-- synchronous = FULL: Every commit fsyncs the WAL before it returns. NORMAL
+-- survives application crashes but can lose the last commits on power loss or
+-- an OS crash. A lost claim lets a second agent claim the same task, so both do
+-- the work and the first agent's completion is rejected. Claims and completions
+-- are a few writes per second at most, so durability is worth the fsync.
 --
 -- UUIDv7 as TEXT PK: Time-ordered prefix preserves B-tree insert locality
 -- (new rows append near the end). 36-byte TEXT is larger than INTEGER but

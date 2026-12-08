@@ -42,6 +42,9 @@ impl_from_row!(TaskDependency {
     created_at
 });
 
+/// Ready tasks an agent-facing caller should request per `list_ready` call.
+pub const DEFAULT_READY_LIMIT: u32 = 10;
+
 /// Expands to a SQL predicate that holds when every prerequisite of the task aliased `t`
 /// is done or canceled. `list_ready` and `claim` share it so a claim re-checks readiness.
 macro_rules! deps_satisfied {
@@ -144,18 +147,19 @@ impl<'a> TaskRepository<'a> {
         .ok_or_else(|| Error::NotFound(format!("task '{prefix}-{sequence}'")))
     }
 
-    /// Returns unclaimed todo tasks whose dependencies are all done or canceled,
-    /// ordered by priority then creation time.
-    pub fn list_ready(&self, project_id: &str) -> Result<Vec<Task>> {
+    /// Returns up to `limit` unclaimed todo tasks whose dependencies are all done or
+    /// canceled, ordered by priority then creation time. A parent task is ready regardless
+    /// of its subtasks; dependencies order them when that matters.
+    pub fn list_ready(&self, project_id: &str, limit: u32) -> Result<Vec<Task>> {
         db::query_all(
             self.conn,
             concat!(
                 "SELECT t.* FROM tasks t
                  WHERE t.project_id = ?1 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
                 deps_satisfied!(),
-                " ORDER BY t.priority, t.created_at"
+                " ORDER BY t.priority, t.created_at LIMIT ?2"
             ),
-            [project_id],
+            params![project_id, limit],
         )
     }
 
@@ -238,34 +242,51 @@ impl<'a> TaskRepository<'a> {
     }
 
     /// Atomically claims the project's next ready task, the first one `list_ready` returns,
-    /// and returns it with a fresh lease, or `None` when no task is ready.
+    /// under the agent-generated `lease_id`, or returns `None` when no task is ready.
     ///
-    /// Choosing and claiming in one statement means agents calling this concurrently never
-    /// contend for the same task. A lost response leaves the task claimed until its lease
-    /// expires and recovery returns it to todo. Fails with `InvalidInput` unless
-    /// `lease_duration_secs` is positive or when the agent does not exist.
+    /// Agents calling this concurrently never contend for the same task. A retry with the
+    /// same `lease_id` after a lost response returns the task that lease already holds
+    /// instead of claiming another, so an agent generates a fresh UUID for each new claim.
+    /// Fails with `InvalidInput` for a blank `lease_id`, a non-positive
+    /// `lease_duration_secs`, or an unknown agent.
     pub fn claim_next(
         &self,
         project_id: &str,
         agent_id: &str,
+        lease_id: &str,
         lease_duration_secs: i64,
     ) -> Result<Option<Task>> {
+        validate::non_blank("lease id", lease_id)?;
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
-        db::query_opt(
-            self.conn,
-            concat!(
-                "UPDATE tasks
-                 SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
-                 WHERE id = (
-                    SELECT t.id FROM tasks t
-                    WHERE t.project_id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
-                deps_satisfied!(),
-                " ORDER BY t.priority, t.created_at LIMIT 1
-                 ) RETURNING *"
-            ),
-            params![agent_id, db::new_id(), expires_at, now, project_id],
-        )
+        // The lookup and the claim share a write transaction, so concurrent retries of one
+        // call cannot both claim a task.
+        db::immediate(self.conn, || {
+            let held = db::query_opt(
+                self.conn,
+                "SELECT * FROM tasks
+                 WHERE claimed_by = ?1 AND lease_id = ?2 AND project_id = ?3
+                   AND status = 'active' AND lease_expires_at > ?4",
+                params![agent_id, lease_id, project_id, now],
+            )?;
+            if held.is_some() {
+                return Ok(held);
+            }
+            db::query_opt(
+                self.conn,
+                concat!(
+                    "UPDATE tasks
+                     SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
+                     WHERE id = (
+                        SELECT t.id FROM tasks t
+                        WHERE t.project_id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL AND ",
+                    deps_satisfied!(),
+                    " ORDER BY t.priority, t.created_at LIMIT 1
+                     ) RETURNING *"
+                ),
+                params![agent_id, lease_id, expires_at, now, project_id],
+            )
+        })
     }
 
     /// Extends a live lease to `lease_duration_secs` from now on the server clock and keeps
@@ -335,8 +356,8 @@ impl<'a> TaskRepository<'a> {
         Ok(count as u64)
     }
 
-    /// Adds a dependency edge: `task_id` depends on `depends_on_id`.
-    /// Adding an existing edge returns it unchanged. Rejects self-dependencies with
+    /// Adds a dependency edge: `task_id` depends on `depends_on_id`. The tasks may belong to
+    /// different projects. Adding an existing edge returns it unchanged. Rejects self-dependencies with
     /// `InvalidInput`, cycles with `CyclicDependency`, and missing tasks with `InvalidInput`. The cycle check
     /// and insert share one write transaction so concurrent inserts cannot form a cycle.
     pub fn add_dependency(&self, task_id: &str, depends_on_id: &str) -> Result<TaskDependency> {

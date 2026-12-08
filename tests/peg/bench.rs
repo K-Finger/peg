@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use peg::task::model::TaskStatus;
+use peg::task::repository::DEFAULT_READY_LIMIT;
 
 use crate::common::{Fx, LEASE, new_agent, no_change, status};
 
@@ -38,8 +39,10 @@ fn repository_throughput() {
     time("heartbeat", 20_000, |_| {
         agents.heartbeat(&agent.id).unwrap()
     });
-    time("list_ready (5k todo)", 200, |_| {
-        tasks.list_ready(&fx.project.id).unwrap();
+    time("list_ready (10 of 5k todo)", 200, |_| {
+        tasks
+            .list_ready(&fx.project.id, DEFAULT_READY_LIMIT)
+            .unwrap();
     });
     time("claim + complete", 2_000, |i| {
         let t = tasks.find_by_display_id("PEG", i64::from(i) + 1).unwrap();

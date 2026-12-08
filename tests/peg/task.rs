@@ -3,6 +3,7 @@
 
 use peg::error::Error;
 use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
+use peg::task::repository::DEFAULT_READY_LIMIT;
 
 use crate::common::{Fx, LEASE, T0, ids, new_project, new_task, no_change, status};
 
@@ -229,10 +230,27 @@ fn list_ready_returns_unclaimed_todo_tasks_with_finished_dependencies() {
         .add_dependency(&after_blocker.id, &blocker.id)
         .unwrap();
 
-    let ready = tasks.list_ready(&fx.project.id).unwrap();
+    let ready = tasks
+        .list_ready(&fx.project.id, DEFAULT_READY_LIMIT)
+        .unwrap();
 
     assert_eq!(ids(&ready), [after_finished.id.as_str(), &blocker.id]);
     assert!(!ids(&ready).contains(&claimed.id.as_str()));
+}
+
+#[test]
+fn list_ready_returns_at_most_limit_tasks_in_ready_order() {
+    let fx = Fx::new();
+    let low = fx.task_with("low", |t| t.priority = Priority::Low);
+    let urgent = fx.task_with("urgent", |t| t.priority = Priority::Urgent);
+    fx.task("medium");
+
+    let page = fx.tasks().list_ready(&fx.project.id, 2).unwrap();
+    let all = fx.tasks().list_ready(&fx.project.id, 10).unwrap();
+
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].id, urgent.id);
+    assert_eq!(all.last().unwrap().id, low.id);
 }
 
 #[test]

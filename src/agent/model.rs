@@ -20,7 +20,7 @@ sql_enum! {
 pub struct Agent {
     pub id: String,
     pub name: String,
-    pub machine: Option<String>,
+    pub machine: String,
     pub token_budget: Option<i64>,
     pub execution_limit: Option<i64>,
     pub status: AgentStatus,
@@ -31,7 +31,7 @@ pub struct Agent {
 /// Fields required to register a new agent.
 pub struct RegisterAgent {
     pub name: String,
-    pub machine: Option<String>,
+    pub machine: String,
     pub token_budget: Option<i64>,
     pub execution_limit: Option<i64>,
     pub capabilities: Vec<String>,

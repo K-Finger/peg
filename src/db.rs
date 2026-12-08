@@ -2,6 +2,10 @@
 // Every peg process (server, CLI, TUI) opens a connection through `open()` or `open_in_memory()`.
 // The repositories in `project`, `task`, and `agent` map rows through `FromRow` and run
 // statements through `query_all`, `query_opt`, and `immediate`.
+//
+// A server should send every write through one connection and serve reads from others.
+// SQLite's busy wait is unfair: connections writing in tight loops can starve another
+// connection past its busy timeout, which then fails with `SQLITE_BUSY`.
 
 use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior};
 
