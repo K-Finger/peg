@@ -12,10 +12,11 @@ use super::key::TaskKey;
 use super::{CliError, GlobalArgs};
 use crate::agent::model::Agent;
 use crate::db;
-use crate::error::{self, Error};
+use crate::error::{self, Error, Subject};
 use crate::project::model::Project;
 use crate::store::Store;
 use crate::task::model::{Actor, Task};
+use crate::task::repository::TaskRepository;
 
 /// Database path under the home directory when `--db` is unset. One database per user
 /// lets a board span every project.
@@ -195,6 +196,23 @@ impl Names {
         } else {
             self.key(task)
         }
+    }
+
+    /// Returns the prefix of project `id`, or `id` when the project is unknown.
+    pub fn prefix<'n>(&'n self, id: &'n str) -> &'n str {
+        self.prefixes.get(id).map_or(id, String::as_str)
+    }
+
+    /// Rewrites `e` to name tasks by key, agents by name, and projects by prefix, as output
+    /// does. A task `tasks` cannot load keeps its ID.
+    pub fn explain(&self, e: Error, tasks: &TaskRepository) -> Error {
+        e.rename_subjects(|subject| match subject {
+            Subject::Task(id) => tasks
+                .find_by_id(id)
+                .map_or_else(|_| id.clone(), |task| self.key(&task)),
+            Subject::Agent(id) => self.agent(id).to_owned(),
+            Subject::Project(id) => self.prefix(id).to_owned(),
+        })
     }
 
     /// Returns the name of agent `id`, or `id` when the agent is unknown.

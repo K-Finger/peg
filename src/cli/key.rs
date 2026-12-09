@@ -80,10 +80,13 @@ impl TaskKey {
                 default_project
                     .map(|p| (p.clone(), *sequence))
                     .ok_or_else(|| {
-                        Error::InvalidInput(format!(
-                            "task '{sequence}' has no project prefix; use PREFIX-{sequence} \
+                        Error::InvalidInput(
+                            format!(
+                                "task '{sequence}' has no project prefix; use PREFIX-{sequence} \
                          or set --project / PEG_PROJECT"
-                        ))
+                            )
+                            .into(),
+                        )
                     })
             }
         }

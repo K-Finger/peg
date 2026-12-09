@@ -74,6 +74,9 @@ fn exercise(fx: &Fx) {
     tasks.list_awaiting_sign_off(p).unwrap();
     tasks.list_dependencies(&child.id).unwrap();
     tasks.list_dependents(&parent.id).unwrap();
+    tasks.prerequisites_of(&[&child.id]).unwrap();
+    tasks.dependents_of(&[&parent.id]).unwrap();
+    tasks.find_by_ids(&[&child.id, &parent.id]).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
     tasks.history(&child.id, 10).unwrap();
     tasks.update(&child.id, UpdateTask::default()).unwrap();
@@ -109,8 +112,16 @@ fn plan(fx: &Fx, sql: &str) -> Vec<String> {
 }
 
 /// Tables small enough to list in full: one row per project or registered agent. `u` and
-/// `upstream` are the recursive CTE in `add_dependency`, and `CONSTANT` is a constant row.
-const SCANNABLE: &[&str] = &["CONSTANT", "u", "upstream", "projects", "agents"];
+/// `upstream` are the recursive CTE in `add_dependency`, `CONSTANT` is a constant row, and
+/// `json_each` walks the list of IDs a batch lookup binds, not a table.
+const SCANNABLE: &[&str] = &[
+    "CONSTANT",
+    "u",
+    "upstream",
+    "projects",
+    "agents",
+    "json_each",
+];
 
 /// Hot statements, the plan line each must contain, and whether its `ORDER BY` must come
 /// from index order instead of a temp B-tree sort. A missing fragment means the SQL

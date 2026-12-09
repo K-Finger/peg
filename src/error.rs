@@ -1,6 +1,7 @@
 // `error.rs` defines `Error` and `Result`, returned by `db`, the repositories, and CLI
 // commands. It classifies SQLite FOREIGN KEY failures so every repository reports dangling
-// references the same way.
+// references the same way, and keeps the row an error is about apart from its message so the
+// CLI can name that row the way users know it.
 
 use rusqlite::ffi;
 use thiserror::Error;
@@ -12,17 +13,17 @@ pub enum Error {
     Database(rusqlite::Error),
 
     #[error("not found: {0}")]
-    NotFound(String),
+    NotFound(Detail),
 
     #[error("conflict: {0}")]
-    Conflict(Conflict),
+    Conflict(Detail),
 
     /// An agent other than the caller holds the task's lease. Callers name both for users.
     #[error("conflict: task '{task_id}' is held by agent '{agent_id}'")]
     HeldBy { task_id: String, agent_id: String },
 
     #[error("invalid input: {0}")]
-    InvalidInput(String),
+    InvalidInput(Detail),
 
     /// A statement referenced a missing row or deleted a still-referenced row. Repositories
     /// rewrite it with `explain_foreign_key` or `still_referenced` to name the row.
@@ -38,39 +39,103 @@ pub enum Error {
     TransactionAborted(Box<Error>),
 }
 
-/// `Conflict` is why a write was refused, with the task it concerns when there is one, so
-/// the CLI can name the task by key instead of by ID.
+/// `Subject` is the row an error is about, by database ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Conflict {
-    pub task_id: Option<String>,
-    pub reason: String,
+pub enum Subject {
+    Task(String),
+    Agent(String),
+    Project(String),
 }
 
-impl Conflict {
-    /// Returns a conflict about `task_id`, displayed as `task '<id>' <reason>`.
-    pub(crate) fn task(task_id: &str, reason: impl Into<String>) -> Self {
-        Self {
-            task_id: Some(task_id.to_owned()),
-            reason: reason.into(),
+impl Subject {
+    /// Returns the word that introduces the row in a message, such as `task`.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Task(_) => "task",
+            Self::Agent(_) => "agent",
+            Self::Project(_) => "project",
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::Task(id) | Self::Agent(id) | Self::Project(id) => id,
         }
     }
 }
 
-impl std::fmt::Display for Conflict {
+/// `Detail` is what went wrong, and the row it concerns when there is one. It displays as
+/// `task '<id>' <reason>`, or just the reason without a subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub subject: Option<Subject>,
+    pub reason: String,
+}
+
+impl Detail {
+    pub(crate) fn task(id: &str, reason: impl Into<String>) -> Self {
+        Self::about(Subject::Task(id.to_owned()), reason)
+    }
+
+    pub(crate) fn agent(id: &str, reason: impl Into<String>) -> Self {
+        Self::about(Subject::Agent(id.to_owned()), reason)
+    }
+
+    pub(crate) fn project(id: &str, reason: impl Into<String>) -> Self {
+        Self::about(Subject::Project(id.to_owned()), reason)
+    }
+
+    fn about(subject: Subject, reason: impl Into<String>) -> Self {
+        Self {
+            subject: Some(subject),
+            reason: reason.into(),
+        }
+    }
+
+    /// Replaces the subject's ID with `name(subject)` in the message, unquoted, leaving no
+    /// subject behind.
+    fn rename(self, name: &impl Fn(&Subject) -> String) -> Self {
+        let Some(subject) = &self.subject else {
+            return self;
+        };
+        let named = format!("{} {}", subject.kind(), name(subject));
+        Self::from(join(named, &self.reason))
+    }
+}
+
+/// Joins a subject and a reason with a space, or returns the subject alone.
+fn join(subject: String, reason: &str) -> String {
+    if reason.is_empty() {
+        subject
+    } else {
+        format!("{subject} {reason}")
+    }
+}
+
+impl std::fmt::Display for Detail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.task_id {
-            Some(id) => write!(f, "task '{id}' {}", self.reason),
+        match &self.subject {
+            Some(subject) => {
+                let quoted = format!("{} '{}'", subject.kind(), subject.id());
+                f.write_str(&join(quoted, &self.reason))
+            }
             None => f.write_str(&self.reason),
         }
     }
 }
 
-impl From<String> for Conflict {
+impl From<String> for Detail {
     fn from(reason: String) -> Self {
         Self {
-            task_id: None,
+            subject: None,
             reason,
         }
+    }
+}
+
+impl From<&str> for Detail {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
     }
 }
 
@@ -88,19 +153,38 @@ impl From<rusqlite::Error> for Error {
 impl Error {
     /// Replaces a FOREIGN KEY failure with `InvalidInput` naming the missing row. Every other
     /// error passes through unchanged.
-    pub(crate) fn explain_foreign_key(self, reason: String) -> Self {
+    pub(crate) fn explain_foreign_key(self, detail: Detail) -> Self {
         match self {
-            Self::ForeignKey(_) => Self::InvalidInput(reason),
+            Self::ForeignKey(_) => Self::InvalidInput(detail),
             other => other,
         }
     }
 
-    /// Converts a delete's FOREIGN KEY failure into `Conflict` with `reason`, naming what
+    /// Converts a delete's FOREIGN KEY failure into `Conflict` with `detail`, naming what
     /// still references the row. It is a conflict, not bad input, because the delete
     /// succeeds once those references are gone. Every other error passes through unchanged.
-    pub(crate) fn still_referenced(self, reason: String) -> Self {
+    pub(crate) fn still_referenced(self, detail: Detail) -> Self {
         match self {
-            Self::ForeignKey(_) => Self::Conflict(reason.into()),
+            Self::ForeignKey(_) => Self::Conflict(detail),
+            other => other,
+        }
+    }
+
+    /// Names every row this error mentions by `name(subject)` instead of its database ID,
+    /// such as a task's key or an agent's name. `HeldBy` becomes a `Conflict` naming both.
+    pub fn rename_subjects(self, name: impl Fn(&Subject) -> String) -> Self {
+        match self {
+            Self::NotFound(detail) => Self::NotFound(detail.rename(&name)),
+            Self::Conflict(detail) => Self::Conflict(detail.rename(&name)),
+            Self::InvalidInput(detail) => Self::InvalidInput(detail.rename(&name)),
+            Self::HeldBy { task_id, agent_id } => Self::Conflict(Detail::from(format!(
+                "task {} is held by {}",
+                name(&Subject::Task(task_id)),
+                name(&Subject::Agent(agent_id))
+            ))),
+            Self::TransactionAborted(inner) => {
+                Self::TransactionAborted(Box::new(inner.rename_subjects(name)))
+            }
             other => other,
         }
     }

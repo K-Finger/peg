@@ -7,16 +7,11 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row};
-use crate::error::{Conflict, Error, Result};
+use crate::error::{Detail, Error, Result};
 
 use super::model::{EventType, Task, TaskDependency};
 use super::repository::TaskRepository;
 use super::rules::{self, DEPENDENCY_RULES, Edge};
-
-/// Message for a dependency that names a missing task.
-fn missing_task(task_id: &str, depends_on_id: &str) -> String {
-    format!("task '{task_id}' or '{depends_on_id}' does not exist")
-}
 
 impl_from_row!(TaskDependency {
     id,
@@ -40,17 +35,22 @@ impl TaskRepository<'_> {
             if let Some(edge) = self.find_dependency(task_id, depends_on_id)? {
                 return Ok(edge);
             }
-            let (Some(dependent), Some(prerequisite)) =
-                (self.lookup(task_id)?, self.lookup(depends_on_id)?)
+            let (dependent, prerequisite) = (self.lookup(task_id)?, self.lookup(depends_on_id)?);
+            let (Some(dependent), Some(prerequisite)) = (dependent.as_ref(), prerequisite.as_ref())
             else {
-                return Err(Error::InvalidInput(missing_task(task_id, depends_on_id)));
+                let missing = if dependent.is_none() {
+                    task_id
+                } else {
+                    depends_on_id
+                };
+                return Err(Error::InvalidInput(Detail::task(missing, "does not exist")));
             };
             let edge = Edge {
-                dependent: &dependent,
-                prerequisite: &prerequisite,
+                dependent,
+                prerequisite,
             };
             if let Some(rule) = rules::broken_rule(&DEPENDENCY_RULES, &edge) {
-                return Err(Error::Conflict(Conflict::task(task_id, rule.reason)));
+                return Err(Error::Conflict(Detail::task(task_id, rule.reason)));
             }
             // Walks prerequisites up from `depends_on_id`; reaching `task_id` means a cycle.
             // The walk can only reach `task_id` through a task that depends on it, so it skips
@@ -74,7 +74,7 @@ impl TaskRepository<'_> {
                 params![db::new_id(), task_id, depends_on_id, self.clock.now()],
             )?;
             let detail = json!({ "depends_on": depends_on_id });
-            self.record(self.actor, &dependent, EventType::DependencyAdded, detail)?;
+            self.record(self.actor, dependent, EventType::DependencyAdded, detail)?;
             Ok(added)
         })
     }

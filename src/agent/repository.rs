@@ -5,7 +5,7 @@
 use rusqlite::{Connection, params};
 
 use crate::db::{self, impl_from_row};
-use crate::error::{Error, Result};
+use crate::error::{Detail, Error, Result};
 use crate::time::{self, Clock};
 use crate::validate;
 
@@ -105,7 +105,7 @@ impl<'a> AgentRepository<'a> {
     /// Finds an agent by its unique name.
     pub fn find_by_name(&self, name: &str) -> Result<Agent> {
         db::query_opt(self.conn, "SELECT * FROM agents WHERE name = ?1", [name])?
-            .ok_or_else(|| Error::NotFound(format!("agent with name '{name}'")))
+            .ok_or_else(|| Error::NotFound(format!("agent with name '{name}'").into()))
     }
 
     /// Returns all registered agents, ordered by name.
@@ -165,9 +165,10 @@ impl<'a> AgentRepository<'a> {
             match (deleted, self.lookup(id)?) {
                 (1, _) => Ok(true),
                 (_, None) => Ok(false),
-                (_, Some(_)) => Err(Error::Conflict(
-                    format!("agent '{id}' holds a lease on an active task").into(),
-                )),
+                (_, Some(_)) => Err(Error::Conflict(Detail::agent(
+                    id,
+                    "holds a lease on an active task",
+                ))),
             }
         })
     }
@@ -179,5 +180,5 @@ impl<'a> AgentRepository<'a> {
 }
 
 fn not_found(id: &str) -> Error {
-    Error::NotFound(format!("agent '{id}'"))
+    Error::NotFound(Detail::agent(id, ""))
 }

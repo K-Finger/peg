@@ -111,7 +111,7 @@ macro_rules! sql_enum {
                 match s {
                     $($text => Ok(Self::$variant),)+
                     _ => Err($crate::error::Error::InvalidInput(
-                        format!(concat!("unknown ", stringify!($name), " '{}'"), s),
+                        format!(concat!("unknown ", stringify!($name), " '{}'"), s).into(),
                     )),
                 }
             }

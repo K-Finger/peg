@@ -5,7 +5,7 @@
 use rusqlite::{Connection, params};
 
 use crate::db::{self, impl_from_row, patch};
-use crate::error::{Error, Result};
+use crate::error::{Detail, Error, Result};
 use crate::time::{self, Clock};
 use crate::validate;
 
@@ -79,7 +79,7 @@ impl<'a> ProjectRepository<'a> {
             "SELECT * FROM projects WHERE prefix = ?1",
             [prefix],
         )?
-        .ok_or_else(|| Error::NotFound(format!("project with prefix '{prefix}'")))
+        .ok_or_else(|| Error::NotFound(format!("project with prefix '{prefix}'").into()))
     }
 
     /// Finds a project by its primary key.
@@ -129,11 +129,11 @@ impl<'a> ProjectRepository<'a> {
     /// with `Conflict` while tasks or labels still reference it.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let deleted = db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id])
-            .map_err(|e| e.still_referenced(format!("project '{id}' still has tasks or labels")))?;
+            .map_err(|e| e.still_referenced(Detail::project(id, "still has tasks or labels")))?;
         Ok(deleted > 0)
     }
 }
 
 fn not_found(id: &str) -> Error {
-    Error::NotFound(format!("project '{id}'"))
+    Error::NotFound(Detail::project(id, ""))
 }
