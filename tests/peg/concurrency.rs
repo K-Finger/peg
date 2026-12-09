@@ -35,7 +35,7 @@ fn race<T: Send>(
                 s.spawn(move || {
                     let conn: Connection = peg::db::open(path).unwrap();
                     barrier.wait();
-                    op(i, TaskRepository::with_clock(&conn, clock, Actor::System))
+                    op(i, TaskRepository::with_clock(&conn, clock, &Actor::System))
                 })
             })
             .collect();
@@ -116,7 +116,7 @@ fn locked<T>(
     op: impl FnOnce(&TaskRepository) -> Result<T>,
 ) -> Result<T> {
     let conn = conn.lock().unwrap();
-    op(&TaskRepository::with_clock(&conn, clock, Actor::System))
+    op(&TaskRepository::with_clock(&conn, clock, &Actor::System))
 }
 
 #[test]
@@ -134,6 +134,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
         conn,
         clock,
         project,
+        ..
     } = fx;
     let conn = Mutex::new(conn);
     let done = AtomicUsize::new(0);
@@ -163,7 +164,13 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                             let (a, b) =
                                 ((seed >> 33) as usize % TASKS, (seed >> 13) as usize % TASKS);
                             match locked(conn, clock, |t| t.add_dependency(&ids[a], &ids[b])) {
-                                Ok(_) | Err(Error::CyclicDependency | Error::InvalidInput(_)) => {}
+                                // `Conflict` refuses an edge onto a task already started.
+                                Ok(_)
+                                | Err(
+                                    Error::CyclicDependency
+                                    | Error::InvalidInput(_)
+                                    | Error::Conflict(_),
+                                ) => {}
                                 Err(e) => return Err(e),
                             }
                             thread::yield_now();

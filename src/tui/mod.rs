@@ -7,7 +7,7 @@ pub mod task_list;
 mod widgets;
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
@@ -178,18 +178,22 @@ fn event_loop<E: From<io::Error>>(
     mut board: Board,
     mut reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,
 ) -> Result<(), E> {
+    // A deadline, not the poll timeout, paces reloads: every event restarts a poll's wait,
+    // so steady input would otherwise keep the board from ever reloading.
+    let mut next_reload = Instant::now() + RELOAD_INTERVAL;
     while !board.should_quit() {
         terminal.draw(|frame| board.draw(frame))?;
-        if !event::poll(RELOAD_INTERVAL)? {
-            if let Some(data) = reload()? {
-                board.update(data);
-            }
-            continue;
-        }
-        if let Event::Key(key) = event::read()?
+        if event::poll(next_reload.saturating_duration_since(Instant::now()))?
+            && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
             board.handle_key(key);
+        }
+        if Instant::now() >= next_reload {
+            if let Some(data) = reload()? {
+                board.update(data);
+            }
+            next_reload = Instant::now() + RELOAD_INTERVAL;
         }
     }
     Ok(())

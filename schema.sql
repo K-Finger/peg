@@ -12,7 +12,6 @@
 
 -- `db::open` runs this file on every connection. Pragmas other than journal_mode are
 -- per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
--- Bump SCHEMA_VERSION in src/db.rs with every table or index change below.
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
@@ -163,6 +162,10 @@ CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks (parent_task_id, priority, 
 -- task the agent ever finished.
 CREATE INDEX IF NOT EXISTS idx_tasks_claimed_by ON tasks (claimed_by, status)
     WHERE claimed_by IS NOT NULL;
+
+-- claim_next's retry lookup by client-supplied lease ID, whatever the task's status now.
+CREATE INDEX IF NOT EXISTS idx_tasks_lease_id ON tasks (lease_id)
+    WHERE lease_id IS NOT NULL;
 
 -- Lease expiry scan for recovery. Partial: only active tasks with a lease.
 CREATE INDEX IF NOT EXISTS idx_tasks_lease_expiry ON tasks (lease_expires_at)

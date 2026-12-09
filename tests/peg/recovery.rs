@@ -355,7 +355,7 @@ fn corrupted_pages_fail_reads_with_errors_instead_of_panicking() {
         Err(e) => return assert!(matches!(e, Error::Database(_)), "{e:?}"),
     };
     let fx_tasks =
-        peg::task::repository::TaskRepository::new(&conn, peg::task::model::Actor::System);
+        peg::task::repository::TaskRepository::new(&conn, &peg::task::model::Actor::System);
     let projects = peg::project::repository::ProjectRepository::new(&conn);
     let outcomes = [
         projects.list().map(drop),

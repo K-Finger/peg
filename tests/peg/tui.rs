@@ -431,6 +431,22 @@ fn update_keeps_the_selected_task_and_details_cursor() {
 }
 
 #[test]
+fn moving_the_details_cursor_after_a_shrinking_reload_does_not_panic() {
+    let long = TaskDetail {
+        dependencies: (10..30).map(|n| row(n, TaskStatus::Ready)).collect(),
+        ..detail(row(1, TaskStatus::Ready))
+    };
+    let mut b = Board::new(vec![long]);
+    render_board(&mut b, 100, 40);
+    press(&mut b, "2G");
+
+    b.update(vec![detail(row(1, TaskStatus::Ready))]);
+    press(&mut b, "k");
+
+    assert_eq!(selected_key(&b), Some("#1"));
+}
+
+#[test]
 fn q_quits() {
     let mut b = board(vec![row(1, TaskStatus::Ready)]);
     assert!(!b.should_quit());

@@ -124,7 +124,7 @@ fn register_rolls_back_agent_when_capability_insert_fails() {
         let result = fx.agents().register(new_agent("worker", &["rust"]));
 
         assert!(
-            matches!(result, Err(Error::Database(_) | Error::InvalidInput(_))),
+            matches!(result, Err(Error::Database(_) | Error::ForeignKey(_))),
             "{label}: {result:?}"
         );
         assert!(

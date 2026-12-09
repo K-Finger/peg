@@ -9,6 +9,12 @@ use crate::error::{Error, Result};
 
 use super::model::{EventType, Task, TaskDependency};
 use super::repository::TaskRepository;
+use super::rules::{self, DEPENDENCY_RULES, Edge};
+
+/// Message for a dependency that names a missing task.
+fn missing_task(task_id: &str, depends_on_id: &str) -> String {
+    format!("task '{task_id}' or '{depends_on_id}' does not exist")
+}
 
 impl_from_row!(TaskDependency {
     id,
@@ -20,13 +26,30 @@ impl_from_row!(TaskDependency {
 impl TaskRepository<'_> {
     /// Records that `task_id` depends on `depends_on_id`, possibly across projects. Adding an
     /// existing edge returns it unchanged. Fails with `InvalidInput` for a self-dependency or a
-    /// missing task, and `CyclicDependency` when the edge would close a cycle.
+    /// missing task, `Conflict` naming the first broken `DEPENDENCY_RULES` entry, and
+    /// `CyclicDependency` when the edge would close a cycle.
     pub fn add_dependency(&self, task_id: &str, depends_on_id: &str) -> Result<TaskDependency> {
         if task_id == depends_on_id {
             return Err(Error::InvalidInput("a task cannot depend on itself".into()));
         }
-        // One write transaction keeps concurrent inserts from forming a cycle.
+        // One write transaction keeps both tasks from changing and concurrent inserts from
+        // forming a cycle.
         db::immediate(self.conn, || {
+            if let Some(edge) = self.find_dependency(task_id, depends_on_id)? {
+                return Ok(edge);
+            }
+            let (Some(dependent), Some(prerequisite)) =
+                (self.lookup(task_id)?, self.lookup(depends_on_id)?)
+            else {
+                return Err(Error::InvalidInput(missing_task(task_id, depends_on_id)));
+            };
+            let edge = Edge {
+                dependent: &dependent,
+                prerequisite: &prerequisite,
+            };
+            if let Some(rule) = rules::broken_rule(&DEPENDENCY_RULES, &edge) {
+                return Err(Error::Conflict(format!("task '{task_id}' {}", rule.reason)));
+            }
             // Walks prerequisites up from `depends_on_id`; reaching `task_id` means a cycle.
             // The walk can only reach `task_id` through a task that depends on it, so it skips
             // a new task that has no dependents yet.
@@ -42,48 +65,43 @@ impl TaskRepository<'_> {
             if cycle {
                 return Err(Error::CyclicDependency);
             }
-            let id = db::new_id();
-            let edge: TaskDependency = db::query_one(
+            let added = db::query_one(
                 self.conn,
                 "INSERT INTO task_dependencies (id, task_id, depends_on_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (task_id, depends_on_id) DO UPDATE SET task_id = excluded.task_id
-                 RETURNING *",
-                params![id, task_id, depends_on_id, self.clock.now()],
+                 VALUES (?1, ?2, ?3, ?4) RETURNING *",
+                params![db::new_id(), task_id, depends_on_id, self.clock.now()],
             )?;
-            // An existing edge keeps its own ID, so only a new edge is recorded.
-            if edge.id == id {
-                self.record_dependency(task_id, depends_on_id, EventType::DependencyAdded)?;
-            }
-            Ok(edge)
+            let detail = json!({ "depends_on": depends_on_id });
+            self.record(self.actor, &dependent, EventType::DependencyAdded, detail)?;
+            Ok(added)
         })
-        .map_err(|e| {
-            e.explain_foreign_key(format!("task '{task_id}' or '{depends_on_id}' does not exist"))
-        })
+    }
+
+    /// Returns the edge from `task_id` to `depends_on_id`, or `None`.
+    fn find_dependency(
+        &self,
+        task_id: &str,
+        depends_on_id: &str,
+    ) -> Result<Option<TaskDependency>> {
+        db::query_opt(
+            self.conn,
+            "SELECT * FROM task_dependencies WHERE task_id = ?1 AND depends_on_id = ?2",
+            [task_id, depends_on_id],
+        )
     }
 
     /// Removes the edge from `task_id` to `depends_on_id`, returning whether one existed.
     pub fn remove_dependency(&self, task_id: &str, depends_on_id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
             let sql = "DELETE FROM task_dependencies WHERE task_id = ?1 AND depends_on_id = ?2";
-            let removed = db::execute(self.conn, sql, [task_id, depends_on_id])? > 0;
-            if removed {
-                self.record_dependency(task_id, depends_on_id, EventType::DependencyRemoved)?;
+            if db::execute(self.conn, sql, [task_id, depends_on_id])? == 0 {
+                return Ok(false);
             }
-            Ok(removed)
+            let dependent = self.find_by_id(task_id)?;
+            let detail = json!({ "depends_on": depends_on_id });
+            self.record(self.actor, &dependent, EventType::DependencyRemoved, detail)?;
+            Ok(true)
         })
-    }
-
-    /// Records a change to `task_id`'s edge to `depends_on_id` in `task_id`'s history.
-    fn record_dependency(
-        &self,
-        task_id: &str,
-        depends_on_id: &str,
-        event_type: EventType,
-    ) -> Result<()> {
-        let task = self.find_by_id(task_id)?;
-        let detail = json!({ "depends_on": depends_on_id });
-        self.record(&self.actor, &task, event_type, detail)
     }
 
     /// Returns the tasks `task_id` depends on.

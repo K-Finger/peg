@@ -3,13 +3,13 @@
 
 use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
-
 use serde_json::Value;
 
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
 use crate::error::{self, Error};
+use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{
     CreateTask, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask,
 };
@@ -172,19 +172,20 @@ fn clearable(value: Option<String>) -> Option<Option<String>> {
 
 pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     let session = Session::open(global)?;
-    let tasks = session.tasks();
-    let mut names = Names::load(&session.conn)?;
+    let store = session.store();
+    let tasks = store.tasks();
+    let service = store.task_service();
+    let mut names = Names::load(store)?;
     match cmd {
         TaskCommand::Create(args) => {
             let project = session.project()?;
-            // Resolve every prerequisite first so a bad key creates nothing.
             let prerequisites = args
                 .depends_on
                 .iter()
                 .map(|key| session.task(key))
                 .collect::<Result<Vec<_>, _>>()?;
-            let writer = session.tasks();
-            let task = writer.create(CreateTask {
+            let prerequisite_ids: Vec<&str> = prerequisites.iter().map(|t| t.id.as_str()).collect();
+            let input = CreateTask {
                 id: None,
                 project_id: project.id,
                 parent_task_id: None,
@@ -193,31 +194,29 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 acceptance_criteria: args.criteria,
                 priority: args.priority,
                 is_milestone: args.milestone,
-            })?;
-            for prerequisite in &prerequisites {
-                writer.add_dependency(&task.id, &prerequisite.id)?;
-            }
-            let view = TaskSummary::new(&names, &tasks, &task)?;
+            };
+            let task = service.create(input, &prerequisite_ids)?;
+            let view = TaskSummary::with_status(&names, &task, task.board_status(&prerequisites));
             session.emit(&view, || view.key.clone())
         }
         TaskCommand::List => {
             let list = tasks.list_by_project(&session.project()?.id)?;
-            print_list(&session, &names, &list)
+            print_list(&session, &service, &names, &list)
         }
         TaskCommand::Ready => {
             let ready = tasks.list_ready(&session.project()?.id, DEFAULT_READY_LIMIT)?;
-            print_list(&session, &names, &ready)
+            print_list(&session, &service, &names, &ready)
         }
         TaskCommand::Show(r) => {
             let task = session.task(&r.key)?;
-            print_detail(&session, &names, &task, TaskDetail::text)
+            print_detail(&session, &service, &names, &task, TaskDetail::text)
         }
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
-            session.tasks().add_dependency(&task.id, &prerequisite.id)?;
+            tasks.add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            print_detail(&session, &names, &task, |_| {
+            print_detail(&session, &service, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
             })
         }
@@ -226,20 +225,25 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             let me = session.agent()?;
             names.remember(&me);
             let task = tasks.claim(&task.id, &me.id, args.lease)?;
-            print_detail(&session, &names, &task, |view| {
+            print_detail(&session, &service, &names, &task, |view| {
                 let key = &view.summary.key;
                 format!("{key} claimed by {} for {}s", me.name, args.lease)
             })
         }
         TaskCommand::Done(r) => {
-            let task = finish(&session, &mut names, session.task(&r.key)?)?;
-            print_detail(&session, &names, &task, |view| {
+            let task = session.task(&r.key)?;
+            let actor = session.known_agent()?;
+            let actor = actor.as_ref().map(|agent| agent.id.as_str());
+            let task = service
+                .finish(&task.id, actor)
+                .map_err(|e| name_holder(e, &names, &task))?;
+            print_detail(&session, &service, &names, &task, |view| {
                 format!("{} done", view.summary.key)
             })
         }
         TaskCommand::Edit(args) => {
             let task = session.task(&args.key)?;
-            let task = session.tasks().update(
+            let task = tasks.update(
                 &task.id,
                 UpdateTask {
                     title: args.title,
@@ -250,36 +254,41 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                     ..Default::default()
                 },
             )?;
-            print_detail(&session, &names, &task, |view| view.summary.line())
+            print_detail(&session, &service, &names, &task, |view| {
+                view.summary.line()
+            })
         }
         TaskCommand::Status(args) => {
+            // A human may move any task, which ends an agent's lease; only `done` asks
+            // for the holder.
             let task = session.task(&args.key)?;
             let update = UpdateTask {
                 status: Some(args.status),
                 ..Default::default()
             };
-            let task = session.tasks().update(&task.id, update)?;
-            print_detail(&session, &names, &task, |view| view.summary.line())
+            let task = tasks.update(&task.id, update)?;
+            print_detail(&session, &service, &names, &task, |view| {
+                view.summary.line()
+            })
         }
         TaskCommand::Undepend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            if !session
-                .tasks()
-                .remove_dependency(&task.id, &prerequisite.id)?
-            {
+            if !tasks.remove_dependency(&task.id, &prerequisite.id)? {
                 let msg = format!("{waiter} does not depend on {waited}");
                 return Err(Error::NotFound(msg).into());
             }
-            print_detail(&session, &names, &task, |_| {
+            print_detail(&session, &service, &names, &task, |_| {
                 format!("{waiter} no longer waits for {waited}")
             })
         }
         TaskCommand::Delete(r) => {
             let task = session.task(&r.key)?;
             let key = names.key(&task);
-            session.tasks().delete(&task.id)?;
+            if !tasks.delete(&task.id)? {
+                return Err(Error::NotFound(format!("task {key}")).into());
+            }
             session.emit(&serde_json::json!({ "deleted": key }), || {
                 format!("{key} deleted")
             })
@@ -302,31 +311,27 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     }
 }
 
-/// Marks `task` done. Only the holding `--agent` may finish an active task; any other task
-/// is set done directly, which is how a human closes work or signs off a milestone.
-fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliError> {
-    if task.status != TaskStatus::Active {
-        let done = UpdateTask {
-            status: Some(TaskStatus::Done),
-            ..Default::default()
-        };
-        return Ok(session.tasks().update(&task.id, done)?);
+/// Rewrites a `HeldBy` error from finishing `task` to name the task key and holding agent.
+fn name_holder(e: Error, names: &Names, task: &Task) -> Error {
+    match e {
+        Error::HeldBy { agent_id, .. } => Error::Conflict(format!(
+            "{} is held by {}",
+            names.key(task),
+            names.agent(&agent_id)
+        )),
+        other => other,
     }
-    let me = session.agent()?;
-    names.remember(&me);
-    let Some(lease) = task.lease().filter(|lease| lease.agent_id == me.id) else {
-        let holder = names.assignee(&task);
-        let holder = holder.as_deref().unwrap_or("another agent");
-        return Err(Error::Conflict(format!("{} is held by {holder}", names.key(&task))).into());
-    };
-    Ok(session.tasks().complete(lease)?)
 }
 
-fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
-    let repo = session.tasks();
+fn print_list(
+    session: &Session,
+    service: &TaskService,
+    names: &Names,
+    tasks: &[Task],
+) -> Result<(), CliError> {
     let views = tasks
         .iter()
-        .map(|t| TaskSummary::new(names, &repo, t))
+        .map(|t| TaskSummary::new(names, service, t))
         .collect::<error::Result<Vec<_>>>()?;
     session.emit(&views, || {
         views
@@ -340,17 +345,13 @@ fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), Cl
 /// Prints `task`'s details as JSON with `--json`, else as `text` renders them.
 fn print_detail(
     session: &Session,
+    tasks: &TaskService,
     names: &Names,
     task: &Task,
     text: impl FnOnce(&TaskDetail) -> String,
 ) -> Result<(), CliError> {
-    let view = TaskDetail::load(names, &session.tasks(), task)?;
+    let view = TaskDetail::load(names, tasks, tasks.context(task.clone())?)?;
     session.emit(&view, || text(&view))
-}
-
-/// Returns the status users see for `task`.
-fn shown_status(tasks: &TaskRepository, task: &Task) -> error::Result<TaskStatus> {
-    Ok(task.board_status(&tasks.list_dependencies(&task.id)?))
 }
 
 /// `TaskSummary` is one task in a list.
@@ -367,15 +368,19 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
-    fn new(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
-        Ok(Self {
+    fn new(names: &Names, tasks: &TaskService, task: &Task) -> error::Result<Self> {
+        Ok(Self::with_status(names, task, tasks.board_status(task)?))
+    }
+
+    fn with_status(names: &Names, task: &Task, status: TaskStatus) -> Self {
+        Self {
             key: names.key(task),
             title: task.title.clone(),
-            status: shown_status(tasks, task)?,
+            status,
             priority: task.priority.label(),
             assignee: names.assignee(task),
             milestone: task.is_milestone,
-        })
+        }
     }
 
     /// Formats a list line: `PEG-24   ready     P1  ACP event listener  (claude@devbox)`
@@ -423,26 +428,27 @@ struct TaskDetail {
 }
 
 impl TaskDetail {
-    fn load(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
-        let links = |list: Vec<Task>| -> error::Result<Vec<TaskLink>> {
+    fn load(names: &Names, tasks: &TaskService, context: TaskContext) -> error::Result<Self> {
+        let links = |list: &[Task]| -> error::Result<Vec<TaskLink>> {
             list.iter()
                 .map(|t| {
                     Ok(TaskLink {
                         key: names.key(t),
-                        status: shown_status(tasks, t)?,
+                        status: tasks.board_status(t)?,
                     })
                 })
                 .collect()
         };
+        let task = context.task;
         Ok(Self {
-            summary: TaskSummary::new(names, tasks, task)?,
-            description: task.description.clone(),
-            acceptance_criteria: task.acceptance_criteria.clone(),
-            depends_on: links(tasks.list_dependencies(&task.id)?)?,
-            blocks: links(tasks.list_dependents(&task.id)?)?,
+            summary: TaskSummary::with_status(names, &task, context.status),
+            depends_on: links(&context.prerequisites)?,
+            blocks: links(&context.dependents)?,
             lease_expires_at: task
                 .lease_expires_at
                 .filter(|_| task.status == TaskStatus::Active),
+            description: task.description,
+            acceptance_criteria: task.acceptance_criteria,
         })
     }
 

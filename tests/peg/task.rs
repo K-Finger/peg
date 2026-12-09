@@ -312,15 +312,7 @@ fn mixed_tasks(fx: &Fx) -> HashMap<&'static str, String> {
         );
     }
     ids.insert("claimed", fx.claimed("claimed", "agent").id);
-    for (title, to) in [
-        ("done", TaskStatus::Done),
-        ("canceled", TaskStatus::Canceled),
-        ("rejected milestone", TaskStatus::Canceled),
-        ("reviewing", TaskStatus::InReview),
-        ("parked", TaskStatus::Blocked),
-    ] {
-        tasks.update(&ids[title], status(to)).unwrap();
-    }
+    // Edges come first: a canceled milestone accepts no new dependents.
     for (title, prerequisite) in [
         ("after done", "done"),
         ("after canceled", "canceled"),
@@ -332,6 +324,15 @@ fn mixed_tasks(fx: &Fx) -> HashMap<&'static str, String> {
         tasks
             .add_dependency(&ids[title], &ids[prerequisite])
             .unwrap();
+    }
+    for (title, to) in [
+        ("done", TaskStatus::Done),
+        ("canceled", TaskStatus::Canceled),
+        ("rejected milestone", TaskStatus::Canceled),
+        ("reviewing", TaskStatus::InReview),
+        ("parked", TaskStatus::Blocked),
+    ] {
+        tasks.update(&ids[title], status(to)).unwrap();
     }
     ids
 }
@@ -726,6 +727,13 @@ fn delete_cascades_dependencies_and_is_refused_for_parents() {
         fx.tasks().delete(&parent.id),
         Err(Error::Conflict(_))
     ));
+    assert!(
+        matches!(fx.tasks().delete(&child.id), Err(Error::Conflict(_))),
+        "deleting an unfinished prerequisite would unblock its dependent"
+    );
+    fx.tasks()
+        .update(&child.id, status(TaskStatus::Canceled))
+        .unwrap();
     assert!(fx.tasks().delete(&child.id).unwrap());
     assert!(!fx.tasks().delete(&child.id).unwrap());
     assert!(

@@ -101,16 +101,20 @@ fn retried_claim_after_lost_response_returns_the_original_lease() {
 }
 
 #[test]
-fn retried_claim_after_own_lease_expired_does_not_extend_it() {
+fn retried_claim_after_own_lease_expired_starts_a_new_lease() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
     fx.clock.advance(LEASE);
 
-    let result = fx
+    let reclaimed = fx
         .tasks()
-        .claim(&claimed.id, claimed.claimed_by.as_ref().unwrap(), LEASE);
+        .claim(&claimed.id, claimed.claimed_by.as_ref().unwrap(), LEASE)
+        .unwrap();
 
-    assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+    assert_ne!(reclaimed.lease_id, claimed.lease_id);
+    assert_eq!(reclaimed.lease_expires_at, Some(T0 + 2 * LEASE));
+    let stale = fx.tasks().complete(lease_of(&claimed));
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
 }
 
 #[test]
@@ -551,27 +555,51 @@ fn retried_claim_next_returns_the_task_its_lease_already_holds() {
 }
 
 #[test]
-fn claim_next_with_an_expired_lease_id_claims_a_new_task() {
+fn claim_next_with_an_expired_lease_id_is_refused_and_a_fresh_one_reclaims() {
     let fx = Fx::new();
     let agent = fx.agent("a");
     let first = fx.task_with("first", |t| t.priority = Priority::High);
-    let second = fx.task("second");
+    fx.task("second");
     let p = &fx.project.id;
     fx.tasks()
         .claim_next(p, &agent.id, "lease-1", LEASE)
         .unwrap();
     fx.clock.advance(LEASE);
 
-    let reclaimed = fx
+    let reused = fx.tasks().claim_next(p, &agent.id, "lease-1", LEASE);
+    let fresh = fx
+        .tasks()
+        .claim_next(p, &agent.id, "lease-2", LEASE)
+        .unwrap()
+        .unwrap();
+
+    assert!(matches!(reused, Err(Error::Conflict(_))), "{reused:?}");
+    assert_eq!(
+        fresh.id, first.id,
+        "recovery returns the expired task to the queue"
+    );
+}
+
+#[test]
+fn claim_next_retried_after_its_lease_completed_claims_nothing_new() {
+    let fx = Fx::new();
+    let agent = fx.agent("a");
+    fx.task("first");
+    let second = fx.task("second");
+    let p = &fx.project.id;
+    let first = fx
         .tasks()
         .claim_next(p, &agent.id, "lease-1", LEASE)
         .unwrap()
         .unwrap();
+    fx.tasks().complete(lease_of(&first)).unwrap();
 
-    assert_eq!(reclaimed.id, second.id);
+    let late = fx.tasks().claim_next(p, &agent.id, "lease-1", LEASE);
+
+    assert!(matches!(late, Err(Error::Conflict(_))), "{late:?}");
     assert_eq!(
-        fx.tasks().find_by_id(&first.id).unwrap().status,
-        TaskStatus::Active
+        fx.tasks().find_by_id(&second.id).unwrap().status,
+        TaskStatus::Ready
     );
 }
 

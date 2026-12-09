@@ -8,26 +8,21 @@
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, Params, Row, Statement, Transaction, TransactionBehavior};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::validate;
 
 const SCHEMA: &str = include_str!("../schema.sql");
-
-/// `SCHEMA_VERSION` is stored in each database file as `PRAGMA user_version`. Bump it with
-/// every schema change: `CREATE TABLE IF NOT EXISTS` leaves an older file's tables unchanged,
-/// so `open` rejects a file stamped with another version.
-const SCHEMA_VERSION: i64 = 4;
 
 /// The repositories issue about 40 distinct statements. Rusqlite's default cache of 16
 /// would re-prepare most of them on a busy server.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
 /// Opens the SQLite database at `path` and applies the schema. Reopening is safe.
-/// Fails with `SchemaVersion` for a database from another schema version, and with
-/// `InvalidInput` for a blank path, which SQLite would open as a discarded temporary database.
+/// Fails with `InvalidInput` for a blank path, which SQLite would open as a discarded
+/// temporary database.
 pub fn open(path: &str) -> Result<Connection> {
     validate::non_blank("database path", path)?;
-    initialize(Connection::open(path)?, path)
+    initialize(Connection::open(path)?)
 }
 
 /// Opens an in-memory SQLite database with the full schema applied.
@@ -43,25 +38,10 @@ pub fn backup(conn: &Connection, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks the schema version, then applies pragmas and creates missing tables and indexes.
-/// A database without tables gets `SCHEMA_VERSION` before its first table, so a concurrent
-/// first open never finds unversioned tables.
-fn initialize(conn: Connection, path: &str) -> Result<Connection> {
+/// Applies pragmas and creates missing tables and indexes. `IF NOT EXISTS` leaves an existing
+/// table unchanged, so a database from an older schema must be recreated.
+fn initialize(conn: Connection) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
-    let (found, is_new): (i64, bool) = conn.query_row(
-        "SELECT user_version, NOT EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if is_new {
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if found != SCHEMA_VERSION {
-        return Err(Error::SchemaVersion {
-            path: path.into(),
-            found,
-            expected: SCHEMA_VERSION,
-        });
-    }
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }
@@ -209,11 +189,46 @@ pub(crate) fn first_row<T>(
 
 /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
 /// Taking the write lock up front serializes check-then-write sequences across connections.
+/// Inside an open transaction, such as a service composing several repository writes, `f`
+/// runs in a savepoint instead, so a failure undoes only its own writes.
 pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return savepoint(conn, f);
+    }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let value = f()?;
     tx.commit()?;
     Ok(value)
+}
+
+/// Runs `f` in a deferred read transaction so its queries share one snapshot, then ends the
+/// transaction. Inside an open transaction `f` already shares the caller's snapshot.
+pub(crate) fn snapshot<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return f();
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let value = f()?;
+    tx.commit()?;
+    Ok(value)
+}
+
+/// Runs `f` in a savepoint of the open transaction, releasing it on success and rolling back
+/// to it on failure.
+fn savepoint<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    conn.execute_batch("SAVEPOINT nested")?;
+    match f() {
+        Ok(value) => {
+            conn.execute_batch("RELEASE nested")?;
+            Ok(value)
+        }
+        Err(e) => {
+            // SQLite may already have rolled back the whole transaction, as it does on a full
+            // disk, so the savepoint can be gone. `f`'s error explains the failure either way.
+            let _ = conn.execute_batch("ROLLBACK TO nested; RELEASE nested");
+            Err(e)
+        }
+    }
 }
 
 /// Returns a new UUIDv7 primary key, whose time-ordered prefix keeps B-tree inserts local.

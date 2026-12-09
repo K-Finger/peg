@@ -39,23 +39,6 @@ fn open_reopens_existing_database_without_reapplying_schema() {
 }
 
 #[test]
-fn open_refuses_a_database_from_another_schema_version() {
-    // Clearing the stamp leaves the file as an older build would have written it.
-    let (_dir, path) = temp_db();
-    peg::db::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", 0)
-        .unwrap();
-
-    let result = peg::db::open(&path);
-
-    assert!(
-        matches!(result, Err(Error::SchemaVersion { found: 0, .. })),
-        "{result:?}"
-    );
-}
-
-#[test]
 fn open_and_backup_reject_a_blank_path() {
     let fx = Fx::new();
 
@@ -171,7 +154,7 @@ fn default_constructors_stamp_rows_with_system_time() {
     let project = ProjectRepository::new(&conn)
         .create(new_project("PEG"))
         .unwrap();
-    let task = TaskRepository::new(&conn, Actor::System)
+    let task = TaskRepository::new(&conn, &Actor::System)
         .create(new_task(&project.id, "t"))
         .unwrap();
     let agent = AgentRepository::new(&conn)
@@ -217,7 +200,7 @@ fn storage_failures_surface_as_database_errors() {
     let clock = ManualClock::new();
     let projects = ProjectRepository::with_clock(&bare, &clock);
     let agents = AgentRepository::with_clock(&bare, &clock);
-    let tasks = TaskRepository::with_clock(&bare, &clock, Actor::System);
+    let tasks = TaskRepository::with_clock(&bare, &clock, &Actor::System);
     assert_database_errors(vec![
         (
             "project update",
@@ -296,11 +279,6 @@ fn statements_failing_after_prepare_surface_as_database_errors() {
     let (a, b) = (fx.task("a"), fx.task("b"));
     let agent = fx.agent("agent");
 
-    // `BEGIN IMMEDIATE` fails inside a transaction the caller already opened.
-    fx.conn.execute_batch("BEGIN").unwrap();
-    let nested = fx.tasks().create(new_task(&fx.project.id, "t")).map(drop);
-    fx.conn.execute_batch("ROLLBACK").unwrap();
-
     // A view that raises while stepping fails the cycle check after it prepares.
     fx.conn
         .execute_batch(
@@ -313,7 +291,6 @@ fn statements_failing_after_prepare_surface_as_database_errors() {
     // IDs longer than SQLite's length limit fail to bind.
     fx.conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 8).unwrap();
     assert_database_errors(vec![
-        ("nested transaction", nested),
         ("cycle check", cycle_check),
         (
             "list_by_project",
@@ -345,7 +322,7 @@ fn backup_copies_committed_rows_and_refuses_to_overwrite() {
     let restored = peg::db::open(&path).unwrap();
 
     assert_eq!(
-        TaskRepository::new(&restored, Actor::System)
+        TaskRepository::new(&restored, &Actor::System)
             .find_by_id(&task.id)
             .unwrap()
             .title,

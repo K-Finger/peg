@@ -132,8 +132,8 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         true,
     ),
     (
-        "claimed_by = ?1 AND lease_id = ?2",
-        "idx_tasks_claimed_by (claimed_by=? AND status=?)",
+        "lease_id = ?2 AND claimed_by = ?1",
+        "idx_tasks_lease_id (lease_id=?)",
         false,
     ),
     (

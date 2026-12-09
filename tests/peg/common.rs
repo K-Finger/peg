@@ -1,6 +1,6 @@
 // Shared fixtures for the integration tests in `tests/peg`. `ManualClock` replaces the
 // system clock so tests move time explicitly, and `Fx` bundles an in-memory database,
-// the clock, and a seeded `PEG` project behind repository accessors.
+// the clock, and a seeded `PEG` project behind repository and service accessors.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -8,6 +8,9 @@ use peg::agent::model::{Agent, RegisterAgent};
 use peg::agent::repository::AgentRepository;
 use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
+use peg::service::agent::AgentService;
+use peg::service::task::TaskService;
+use peg::store::Store;
 use peg::task::model::{Actor, CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
@@ -43,11 +46,16 @@ impl Clock for ManualClock {
     }
 }
 
+/// Name of the human `Fx::tasks_as_user` acts as.
+pub const USER: &str = "kieran";
+
 /// `Fx` is the per-test fixture: an in-memory database with a `PEG` project created at `T0`.
 pub struct Fx {
     pub conn: Connection,
     pub clock: ManualClock,
     pub project: Project,
+    /// `Actor::User(USER)`, held here so repositories acting as it can borrow it.
+    pub user: Actor,
 }
 
 impl Fx {
@@ -65,6 +73,7 @@ impl Fx {
             conn,
             clock,
             project,
+            user: Actor::User(USER.into()),
         }
     }
 
@@ -76,8 +85,27 @@ impl Fx {
         AgentRepository::with_clock(&self.conn, &self.clock)
     }
 
+    /// Returns a task repository acting as `Actor::System`.
     pub fn tasks(&self) -> TaskRepository<'_> {
-        TaskRepository::with_clock(&self.conn, &self.clock, Actor::System)
+        TaskRepository::with_clock(&self.conn, &self.clock, &Actor::System)
+    }
+
+    /// Returns a task repository acting as `USER`, a human.
+    pub fn tasks_as_user(&self) -> TaskRepository<'_> {
+        TaskRepository::with_clock(&self.conn, &self.clock, &self.user)
+    }
+
+    /// Returns a store acting as `Actor::System`.
+    pub fn store(&self) -> Store<'_> {
+        Store::with_clock(&self.conn, &self.clock, &Actor::System)
+    }
+
+    pub fn task_service(&self) -> TaskService<'_> {
+        self.store().task_service()
+    }
+
+    pub fn agent_service(&self) -> AgentService<'_> {
+        self.store().agent_service()
     }
 
     /// Creates a medium-priority top-level task in the `PEG` project.
