@@ -15,6 +15,7 @@ mod lease;
 mod project;
 mod query_plan;
 mod recovery;
+mod rules;
 mod service;
 mod task;
 mod tui;

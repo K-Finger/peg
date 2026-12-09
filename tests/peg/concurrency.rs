@@ -162,7 +162,13 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                             let (a, b) =
                                 ((seed >> 33) as usize % TASKS, (seed >> 13) as usize % TASKS);
                             match locked(conn, clock, |t| t.add_dependency(&ids[a], &ids[b])) {
-                                Ok(_) | Err(Error::CyclicDependency | Error::InvalidInput(_)) => {}
+                                // `Conflict` refuses an edge onto a task already started.
+                                Ok(_)
+                                | Err(
+                                    Error::CyclicDependency
+                                    | Error::InvalidInput(_)
+                                    | Error::Conflict(_),
+                                ) => {}
                                 Err(e) => return Err(e),
                             }
                             thread::yield_now();

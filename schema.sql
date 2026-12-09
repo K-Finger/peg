@@ -163,6 +163,10 @@ CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks (parent_task_id, priority, 
 CREATE INDEX IF NOT EXISTS idx_tasks_claimed_by ON tasks (claimed_by, status)
     WHERE claimed_by IS NOT NULL;
 
+-- claim_next's retry lookup by client-supplied lease ID, whatever the task's status now.
+CREATE INDEX IF NOT EXISTS idx_tasks_lease_id ON tasks (lease_id)
+    WHERE lease_id IS NOT NULL;
+
 -- Lease expiry scan for recovery. Partial: only active tasks with a lease.
 CREATE INDEX IF NOT EXISTS idx_tasks_lease_expiry ON tasks (lease_expires_at)
     WHERE status = 'active' AND lease_expires_at IS NOT NULL;

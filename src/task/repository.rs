@@ -1,16 +1,16 @@
 // `repository.rs` defines `TaskRepository` with task CRUD on the `tasks` table and the helpers
 // that `lease.rs` (leases and recovery) and `dependency.rs` (edges and cycle detection) build on.
 
-use rusqlite::{Connection, OptionalExtension, Params, named_params, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 
-use crate::db::{self, FromRow, impl_from_row, patch};
+use crate::db::{self, FromRow, impl_from_row};
 use crate::error::{Error, Result};
 use crate::project::repository::ProjectRepository;
 use crate::time::{self, Clock};
 use crate::validate;
 
 use super::model::{CreateTask, Task, TaskStatus, UpdateTask};
-use super::rules::{self, Candidate};
+use super::rules::{self, CLAIM_RULES, Candidate, DELETE_RULES, Doomed, Transition, UPDATE_RULES};
 
 impl_from_row!(Task {
     id,
@@ -109,7 +109,7 @@ impl<'a> TaskRepository<'a> {
             "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'ready' ORDER BY priority, created_at",
             project_id,
             limit as usize,
-            |candidate| rules::broken_rule(candidate).is_none(),
+            |candidate| rules::broken_rule(&CLAIM_RULES, candidate).is_none(),
         )
     }
 
@@ -125,11 +125,9 @@ impl<'a> TaskRepository<'a> {
         )
     }
 
-    /// Applies the `Some` fields of `input` and returns the updated task. Changing to a
-    /// different status ends any lease, `Ready` also unassigns the agent, and entering or
-    /// leaving `Done` sets or clears `completed_at`. Fails with `InvalidInput` for `Active` or a
-    /// blank title, and `Conflict` for signing off a milestone with an unfinished prerequisite
-    /// or making an active task a milestone.
+    /// Applies the `Some` fields of `input` as `Task::apply` describes and returns the stored
+    /// task. Fails with `InvalidInput` for `Active` or a blank title, and `Conflict` naming the
+    /// first broken `UPDATE_RULES` entry.
     pub fn update(&self, id: &str, input: UpdateTask) -> Result<Task> {
         if input.status == Some(TaskStatus::Active) {
             return Err(Error::InvalidInput(
@@ -139,73 +137,41 @@ impl<'a> TaskRepository<'a> {
         if let Some(title) = &input.title {
             validate::non_blank("title", title)?;
         }
-        // One write transaction keeps the task from changing between check and write.
+        // One write transaction keeps the task and its edges from changing between check and write.
         db::immediate(self.conn, || {
-            let task = self.find_by_id(id)?;
-            self.check_milestone(&task, &input)?;
-            let (set_description, description) = patch(input.description);
-            let (set_criteria, criteria) = patch(input.acceptance_criteria);
-            let (set_branch, branch) = patch(input.git_branch);
-            let (set_worktree, worktree) = patch(input.git_worktree);
-            // SET expressions read the old row, so `status` on the right is the prior status.
-            db::query_one(
-                self.conn,
-                "UPDATE tasks SET
-                    title = COALESCE(:title, title),
-                    description = IIF(:set_description, :description, description),
-                    acceptance_criteria = IIF(:set_criteria, :criteria, acceptance_criteria),
-                    priority = COALESCE(:priority, priority),
-                    is_milestone = COALESCE(:is_milestone, is_milestone),
-                    git_branch = IIF(:set_branch, :branch, git_branch),
-                    git_worktree = IIF(:set_worktree, :worktree, git_worktree),
-                    status = COALESCE(:status, status),
-                    claimed_by = IIF(:status = 'ready', NULL, claimed_by),
-                    lease_id = IIF(COALESCE(:status, status) = status, lease_id, NULL),
-                    lease_expires_at = IIF(COALESCE(:status, status) = status, lease_expires_at, NULL),
-                    completed_at = CASE
-                        WHEN COALESCE(:status, status) = status THEN completed_at
-                        WHEN :status = 'done' THEN COALESCE(completed_at, :now)
-                    END,
-                    updated_at = :now
-                 WHERE id = :id RETURNING *",
-                named_params! {
-                    ":title": input.title, ":set_description": set_description, ":description": description,
-                    ":set_criteria": set_criteria, ":criteria": criteria, ":priority": input.priority,
-                    ":is_milestone": input.is_milestone, ":set_branch": set_branch, ":branch": branch,
-                    ":set_worktree": set_worktree, ":worktree": worktree, ":status": input.status,
-                    ":now": self.clock.now(), ":id": id,
-                },
-            )
+            let before = self.find_by_id(id)?;
+            let after = before.apply(input, self.clock.now());
+            let transition = Transition {
+                before: &before,
+                after: &after,
+                prerequisites: &self.list_dependencies(id)?,
+                dependents: &self.list_dependents(id)?,
+            };
+            if let Some(rule) = rules::broken_rule(&UPDATE_RULES, &transition) {
+                return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
+            }
+            self.write(&after)
         })
     }
 
     /// Deletes a task and its dependency edges, returning false when no task has `id`. Fails
-    /// with `Conflict` for an active task, a task with subtasks, or a milestone with
-    /// dependents, since the cascade would unblock them.
+    /// with `Conflict` naming the first broken `DELETE_RULES` entry.
     pub fn delete(&self, id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
-            let deleted = db::execute(
-                self.conn,
-                "DELETE FROM tasks WHERE id = ?1 AND status != 'active' AND NOT (
-                    is_milestone = 1
-                    AND EXISTS (SELECT 1 FROM task_dependencies WHERE depends_on_id = ?1)
-                 )",
-                [id],
-            )?;
-            match (deleted, self.lookup(id)?) {
-                (1, _) => Ok(true),
-                (_, None) => Ok(false),
-                (_, Some(task)) => {
-                    let reason = if task.status == TaskStatus::Active {
-                        "is active (change its status first to end the lease)"
-                    } else {
-                        "is a milestone with dependents (remove those dependencies first)"
-                    };
-                    Err(Error::Conflict(format!("task '{id}' {reason}")))
-                }
+            let Some(task) = self.lookup(id)? else {
+                return Ok(false);
+            };
+            let doomed = Doomed {
+                task: &task,
+                dependents: &self.list_dependents(id)?,
+                subtask_count: self.list_subtasks(id)?.len(),
+            };
+            if let Some(rule) = rules::broken_rule(&DELETE_RULES, &doomed) {
+                return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
             }
+            db::execute(self.conn, "DELETE FROM tasks WHERE id = ?1", [id])?;
+            Ok(true)
         })
-        .map_err(|e| e.still_referenced(format!("task '{id}' still has subtasks")))
     }
 
     /// Returns subtasks of a parent task, ordered by priority then creation time.
@@ -218,7 +184,7 @@ impl<'a> TaskRepository<'a> {
     }
 
     /// Returns the task with `id`, or `None`.
-    fn lookup(&self, id: &str) -> Result<Option<Task>> {
+    pub(super) fn lookup(&self, id: &str) -> Result<Option<Task>> {
         db::query_opt(self.conn, "SELECT * FROM tasks WHERE id = ?1", [id])
     }
 
@@ -312,50 +278,27 @@ impl<'a> TaskRepository<'a> {
         Ok(kept)
     }
 
-    /// Rejects an `update` that makes an active task a milestone, which its agent could then
-    /// complete, or signs off a milestone with an unfinished prerequisite.
-    fn check_milestone(&self, task: &Task, input: &UpdateTask) -> Result<()> {
-        if !input.is_milestone.unwrap_or(task.is_milestone) {
-            return Ok(());
-        }
-        let status = input.status.unwrap_or(task.status);
-        let reason = if status == TaskStatus::Active {
-            "cannot become a milestone while active (change its status first to end the lease)"
-        } else if status == TaskStatus::Done
-            && task.status != TaskStatus::Done
-            && !rules::prerequisites_finished(&self.list_dependencies(&task.id)?)
-        {
-            "sign-off rejected (a prerequisite is unfinished or is a canceled milestone)"
-        } else {
-            return Ok(());
-        };
-        Err(Error::Conflict(format!("task '{}' {reason}", task.id)))
-    }
-
-    /// Runs a guarded `UPDATE ... RETURNING *`. When the guard rejects it, returns the current
-    /// task if `replay` accepts the call as a retry of an applied write, and otherwise
-    /// `Conflict` with the reason from `conflict`.
-    pub(super) fn write_or_replay(
-        &self,
-        sql: &str,
-        params: impl Params,
-        task_id: &str,
-        replay: impl FnOnce(&Task) -> bool,
-        conflict: impl FnOnce(&Task) -> &'static str,
-    ) -> Result<Task> {
-        // One write transaction keeps the replay check on the same state the guard rejected.
-        db::immediate(self.conn, || {
-            if let Some(task) = db::query_opt(self.conn, sql, params)? {
-                return Ok(task);
-            }
-            let task = self.find_by_id(task_id)?;
-            if replay(&task) {
-                return Ok(task);
-            }
-            Err(Error::Conflict(format!(
-                "task '{task_id}' {}",
-                conflict(&task)
-            )))
-        })
+    /// Stores every mutable field of `task` and returns the stored row. Callers check the
+    /// relevant rules first in the same transaction.
+    pub(super) fn write(&self, task: &Task) -> Result<Task> {
+        db::query_one(
+            self.conn,
+            "UPDATE tasks SET
+                title = :title, description = :description, acceptance_criteria = :criteria,
+                status = :status, priority = :priority, is_milestone = :is_milestone,
+                claimed_by = :claimed_by, lease_id = :lease_id, lease_expires_at = :lease_expires_at,
+                git_branch = :git_branch, git_worktree = :git_worktree,
+                updated_at = :updated_at, completed_at = :completed_at
+             WHERE id = :id RETURNING *",
+            named_params! {
+                ":title": task.title, ":description": task.description,
+                ":criteria": task.acceptance_criteria, ":status": task.status,
+                ":priority": task.priority, ":is_milestone": task.is_milestone,
+                ":claimed_by": task.claimed_by, ":lease_id": task.lease_id,
+                ":lease_expires_at": task.lease_expires_at, ":git_branch": task.git_branch,
+                ":git_worktree": task.git_worktree, ":updated_at": task.updated_at,
+                ":completed_at": task.completed_at, ":id": task.id,
+            },
+        )
     }
 }

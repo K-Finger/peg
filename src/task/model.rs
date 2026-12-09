@@ -26,6 +26,37 @@ impl TaskStatus {
     pub fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::Canceled)
     }
+
+    /// Returns whether someone is working on the task: active or in review.
+    pub fn is_in_progress(self) -> bool {
+        matches!(self, Self::Active | Self::InReview)
+    }
+
+    /// Returns whether work on the task has begun: in progress or done.
+    pub fn is_started(self) -> bool {
+        self.is_in_progress() || self == Self::Done
+    }
+
+    /// Returns whether a task entering this status keeps the agent that held it, as a record
+    /// of who did the work. Other statuses unassign it.
+    fn keeps_assignee(self) -> bool {
+        matches!(self, Self::InReview | Self::Done)
+    }
+}
+
+/// `LeaseState` classifies a task against a lease presented by an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    /// The lease holds the active task and has not expired.
+    Live,
+    /// The lease holds the active task but expired, and recovery has not reclaimed it.
+    Expired,
+    /// The lease completed the task.
+    CompletedByThis,
+    /// Another lease or agent holds the active task.
+    HeldByOther,
+    /// No lease holds the task, and this one did not complete it.
+    Ended,
 }
 
 /// `Priority` ranks tasks. Lower values are higher priority.
@@ -130,6 +161,51 @@ impl Task {
             lease_id: self.lease_id.as_deref()?,
         })
     }
+
+    /// Classifies this task against `lease` at time `now`. A lease expires at
+    /// `lease_expires_at`, the instant recovery may reclaim it.
+    pub fn lease_state(&self, lease: Lease<'_>, now: i64) -> LeaseState {
+        let ours = self.lease().is_some_and(|held| held == lease);
+        match (self.status, ours) {
+            (TaskStatus::Active, true) if self.lease_expires_at > Some(now) => LeaseState::Live,
+            (TaskStatus::Active, true) => LeaseState::Expired,
+            (TaskStatus::Active, false) => LeaseState::HeldByOther,
+            (TaskStatus::Done, true) => LeaseState::CompletedByThis,
+            _ => LeaseState::Ended,
+        }
+    }
+
+    /// Returns this task with `input` applied at `now`, as `update` would store it. Changing
+    /// the status ends any lease, unassigns the agent unless `keeps_assignee`, and sets
+    /// `completed_at` exactly while the task is done. `UPDATE_RULES` judge the result.
+    pub fn apply(&self, input: UpdateTask, now: i64) -> Task {
+        let mut next = self.clone();
+        set(&mut next.title, input.title);
+        set(&mut next.description, input.description);
+        set(&mut next.acceptance_criteria, input.acceptance_criteria);
+        set(&mut next.priority, input.priority);
+        set(&mut next.is_milestone, input.is_milestone);
+        set(&mut next.git_branch, input.git_branch);
+        set(&mut next.git_worktree, input.git_worktree);
+        set(&mut next.status, input.status);
+        if next.status != self.status {
+            next.lease_id = None;
+            next.lease_expires_at = None;
+            if !next.status.keeps_assignee() {
+                next.claimed_by = None;
+            }
+            next.completed_at = (next.status == TaskStatus::Done).then_some(now);
+        }
+        next.updated_at = now;
+        next
+    }
+}
+
+/// Replaces `field` with `value` when the patch sets it.
+fn set<T>(field: &mut T, value: Option<T>) {
+    if let Some(value) = value {
+        *field = value;
+    }
 }
 
 /// `Lease` identifies an agent's hold on a task by the task, agent, and lease ID from `claim`
@@ -158,7 +234,7 @@ pub struct CreateTask {
 
 /// `UpdateTask` lists the task fields to change. `None` keeps a field, so
 /// `UpdateTask::default()` changes nothing.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct UpdateTask {
     pub title: Option<String>,
     pub description: Option<Option<String>>,
