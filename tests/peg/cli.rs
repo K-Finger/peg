@@ -397,3 +397,99 @@ fn any_command_returns_a_task_with_an_expired_lease_to_ready() {
     assert_eq!(shown["status"], "ready");
     assert!(shown.get("assignee").is_none());
 }
+
+/// Runs `args` against `peg`'s database as OS user `user`, asserting success.
+fn ok_as(peg: &Peg, user: &str, args: &[&str]) -> String {
+    let output = bare_command()
+        .env("PEG_DB", &peg.db)
+        .env("USER", user)
+        .env("USERNAME", user)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "peg {args:?} failed");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn history_lists_a_tasks_events_with_their_actors_oldest_first() {
+    let peg = Peg::with_project();
+    ok_as(
+        &peg,
+        "kieran",
+        &["--project", "PEG", "task", "create", "base"],
+    );
+    ok_as(
+        &peg,
+        "kieran",
+        &["--project", "PEG", "task", "create", "parser"],
+    );
+    ok_as(&peg, "kieran", &["task", "depend", "PEG-2", "PEG-1"]);
+    ok_as(
+        &peg,
+        "kieran",
+        &["task", "edit", "PEG-2", "--title", "lexer", "-p", "p0"],
+    );
+    ok_as(&peg, "kieran", &["task", "undepend", "PEG-2", "PEG-1"]);
+    ok_as(
+        &peg,
+        "kieran",
+        &[
+            "--agent", "claude", "task", "claim", "PEG-2", "--lease", "60",
+        ],
+    );
+    ok_as(
+        &peg,
+        "kieran",
+        &["--agent", "claude", "task", "done", "PEG-2"],
+    );
+
+    let text = ok_as(&peg, "kieran", &["task", "history", "PEG-2"]);
+    let lines: Vec<&str> = text.lines().map(|l| &l[18..]).collect();
+    assert_eq!(
+        lines,
+        [
+            "kieran     created \"parser\" P2",
+            "kieran     waits for PEG-1",
+            "kieran     edited title",
+            "kieran     priority P2 -> P0",
+            "kieran     no longer waits for PEG-1",
+            "claude     claimed for 60s",
+            "claude     completed",
+        ]
+    );
+
+    let json = peg.json(&["task", "history", "PEG-2", "--limit", "4"]);
+    let events: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "priority_changed",
+            "dependency_removed",
+            "task_claimed",
+            "task_completed"
+        ]
+    );
+    assert_eq!(
+        json[0]["detail"],
+        serde_json::json!({ "from": "P2", "to": "P0" })
+    );
+    assert_eq!(json[1]["detail"]["depends_on"], "PEG-1");
+    assert_eq!(json[3]["actor"], "claude");
+}
+
+#[test]
+fn history_rejects_a_zero_limit_and_a_missing_task() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+
+    let output = peg.run(&["task", "history", "PEG-1", "--limit", "0"]);
+    assert!(!output.status.success());
+    let stderr = peg.fails(&["task", "history", "PEG-9"]);
+    assert!(stderr.contains("not found"), "{stderr}");
+}

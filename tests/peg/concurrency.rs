@@ -7,6 +7,7 @@ use std::sync::{Barrier, Mutex};
 use std::thread;
 
 use peg::error::{Error, Result};
+use peg::task::model::Actor;
 use peg::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
 use rusqlite::Connection;
 
@@ -34,7 +35,7 @@ fn race<T: Send>(
                 s.spawn(move || {
                     let conn: Connection = peg::db::open(path).unwrap();
                     barrier.wait();
-                    op(i, TaskRepository::with_clock(&conn, clock))
+                    op(i, TaskRepository::with_clock(&conn, clock, &Actor::System))
                 })
             })
             .collect();
@@ -115,7 +116,7 @@ fn locked<T>(
     op: impl FnOnce(&TaskRepository) -> Result<T>,
 ) -> Result<T> {
     let conn = conn.lock().unwrap();
-    op(&TaskRepository::with_clock(&conn, clock))
+    op(&TaskRepository::with_clock(&conn, clock, &Actor::System))
 }
 
 #[test]
@@ -133,6 +134,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
         conn,
         clock,
         project,
+        ..
     } = fx;
     let conn = Mutex::new(conn);
     let done = AtomicUsize::new(0);

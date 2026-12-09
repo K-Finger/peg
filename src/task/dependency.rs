@@ -2,11 +2,12 @@
 // cycle detection, removing one, and listing a task's prerequisites and dependents.
 
 use rusqlite::params;
+use serde_json::json;
 
 use crate::db::{self, impl_from_row};
 use crate::error::{Error, Result};
 
-use super::model::{Task, TaskDependency};
+use super::model::{EventType, Task, TaskDependency};
 use super::repository::TaskRepository;
 use super::rules::{self, DEPENDENCY_RULES, Edge};
 
@@ -64,12 +65,15 @@ impl TaskRepository<'_> {
             if cycle {
                 return Err(Error::CyclicDependency);
             }
-            db::query_one(
+            let added = db::query_one(
                 self.conn,
                 "INSERT INTO task_dependencies (id, task_id, depends_on_id, created_at)
                  VALUES (?1, ?2, ?3, ?4) RETURNING *",
                 params![db::new_id(), task_id, depends_on_id, self.clock.now()],
-            )
+            )?;
+            let detail = json!({ "depends_on": depends_on_id });
+            self.record(self.actor, &dependent, EventType::DependencyAdded, detail)?;
+            Ok(added)
         })
     }
 
@@ -88,8 +92,16 @@ impl TaskRepository<'_> {
 
     /// Removes the edge from `task_id` to `depends_on_id`, returning whether one existed.
     pub fn remove_dependency(&self, task_id: &str, depends_on_id: &str) -> Result<bool> {
-        let sql = "DELETE FROM task_dependencies WHERE task_id = ?1 AND depends_on_id = ?2";
-        Ok(db::execute(self.conn, sql, [task_id, depends_on_id])? > 0)
+        db::immediate(self.conn, || {
+            let sql = "DELETE FROM task_dependencies WHERE task_id = ?1 AND depends_on_id = ?2";
+            if db::execute(self.conn, sql, [task_id, depends_on_id])? == 0 {
+                return Ok(false);
+            }
+            let dependent = self.find_by_id(task_id)?;
+            let detail = json!({ "depends_on": depends_on_id });
+            self.record(self.actor, &dependent, EventType::DependencyRemoved, detail)?;
+            Ok(true)
+        })
     }
 
     /// Returns the tasks `task_id` depends on.

@@ -11,7 +11,7 @@ use peg::project::repository::ProjectRepository;
 use peg::service::agent::AgentService;
 use peg::service::task::TaskService;
 use peg::store::Store;
-use peg::task::model::{CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
+use peg::task::model::{Actor, CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
 use rusqlite::Connection;
@@ -46,11 +46,16 @@ impl Clock for ManualClock {
     }
 }
 
+/// Name of the human `Fx::tasks_as_user` acts as.
+pub const USER: &str = "kieran";
+
 /// `Fx` is the per-test fixture: an in-memory database with a `PEG` project created at `T0`.
 pub struct Fx {
     pub conn: Connection,
     pub clock: ManualClock,
     pub project: Project,
+    /// `Actor::User(USER)`, held here so repositories acting as it can borrow it.
+    pub user: Actor,
 }
 
 impl Fx {
@@ -68,6 +73,7 @@ impl Fx {
             conn,
             clock,
             project,
+            user: Actor::User(USER.into()),
         }
     }
 
@@ -79,12 +85,19 @@ impl Fx {
         AgentRepository::with_clock(&self.conn, &self.clock)
     }
 
+    /// Returns a task repository acting as `Actor::System`.
     pub fn tasks(&self) -> TaskRepository<'_> {
-        TaskRepository::with_clock(&self.conn, &self.clock)
+        TaskRepository::with_clock(&self.conn, &self.clock, &Actor::System)
     }
 
+    /// Returns a task repository acting as `USER`, a human.
+    pub fn tasks_as_user(&self) -> TaskRepository<'_> {
+        TaskRepository::with_clock(&self.conn, &self.clock, &self.user)
+    }
+
+    /// Returns a store acting as `Actor::System`.
     pub fn store(&self) -> Store<'_> {
-        Store::with_clock(&self.conn, &self.clock)
+        Store::with_clock(&self.conn, &self.clock, &Actor::System)
     }
 
     pub fn task_service(&self) -> TaskService<'_> {

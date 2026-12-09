@@ -253,8 +253,8 @@ fn delete_keeps_an_agents_events_and_clears_their_agent_reference() {
     let agent = fx.agent("a");
     fx.conn
         .execute(
-            "INSERT INTO events (project_id, agent_id, event_type, created_at)
-             VALUES (?1, ?2, 'agent_registered', 0)",
+            "INSERT INTO events (project_id, agent_id, actor, event_type, created_at)
+             VALUES (?1, ?2, 'a', 'agent_registered', 0)",
             [&fx.project.id, &agent.id],
         )
         .unwrap();

@@ -75,6 +75,7 @@ fn exercise(fx: &Fx) {
     tasks.list_dependencies(&child.id).unwrap();
     tasks.list_dependents(&parent.id).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
+    tasks.history(&child.id, 10).unwrap();
     tasks.update(&child.id, UpdateTask::default()).unwrap();
     let claimed = tasks.claim(&parent.id, &agent.id, LEASE).unwrap();
     let _ = tasks.claim(&parent.id, "other", LEASE);
@@ -160,7 +161,20 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         "idx_tasks_parent (parent_task_id=?)",
         false,
     ),
+    (
+        "FROM events WHERE task_id = ?1",
+        "idx_events_task (task_id=?)",
+        true,
+    ),
+    // Deleting a task clears its events' task_id.
+    ("DELETE FROM tasks", "idx_events_task (task_id=?)", false),
     ("DELETE FROM agents", "idx_events_agent (agent_id=?)", false),
+    // Deleting a project cascades to its events.
+    (
+        "DELETE FROM projects",
+        "idx_events_stream (project_id=?)",
+        false,
+    ),
     (
         "DELETE FROM agents",
         "idx_tasks_claimed_by (claimed_by=? AND status=?)",
@@ -260,8 +274,8 @@ fn fill_worst_case(fx: &Fx) {
                 SELECT 'chain-' || i, 'done-' || i, 'done-' || (i - 1), 0 FROM numbers WHERE i > 1;
              INSERT INTO task_dependencies (id, task_id, depends_on_id, created_at)
                 SELECT 'gate-' || i, 'blocked-' || i, '{gate}', 0 FROM numbers;
-             INSERT INTO events (project_id, task_id, agent_id, event_type, created_at)
-                SELECT '{project}', 'done-' || i, '{agent}', 'task_completed', 0 FROM numbers;"
+             INSERT INTO events (project_id, task_id, agent_id, actor, event_type, created_at)
+                SELECT '{project}', 'done-' || i, '{agent}', 'a', 'task_completed', 0 FROM numbers;"
         ))
         .unwrap();
 }

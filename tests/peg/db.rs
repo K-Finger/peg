@@ -8,7 +8,7 @@ use peg::agent::repository::AgentRepository;
 use peg::error::{Error, Result};
 use peg::project::model::UpdateProject;
 use peg::project::repository::ProjectRepository;
-use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
+use peg::task::model::{Actor, CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use rusqlite::Connection;
 use rusqlite::limits::Limit;
@@ -154,7 +154,7 @@ fn default_constructors_stamp_rows_with_system_time() {
     let project = ProjectRepository::new(&conn)
         .create(new_project("PEG"))
         .unwrap();
-    let task = TaskRepository::new(&conn)
+    let task = TaskRepository::new(&conn, &Actor::System)
         .create(new_task(&project.id, "t"))
         .unwrap();
     let agent = AgentRepository::new(&conn)
@@ -200,7 +200,7 @@ fn storage_failures_surface_as_database_errors() {
     let clock = ManualClock::new();
     let projects = ProjectRepository::with_clock(&bare, &clock);
     let agents = AgentRepository::with_clock(&bare, &clock);
-    let tasks = TaskRepository::with_clock(&bare, &clock);
+    let tasks = TaskRepository::with_clock(&bare, &clock, &Actor::System);
     assert_database_errors(vec![
         (
             "project update",
@@ -234,6 +234,7 @@ fn storage_failures_surface_as_database_errors() {
             tasks.find_by_display_id("PEG", 1).map(drop),
         ),
         ("task find_by_id", tasks.find_by_id("t").map(drop)),
+        ("history", tasks.history("t", 10).map(drop)),
         ("list_by_project", tasks.list_by_project("p").map(drop)),
         (
             "create with client id",
@@ -321,7 +322,7 @@ fn backup_copies_committed_rows_and_refuses_to_overwrite() {
     let restored = peg::db::open(&path).unwrap();
 
     assert_eq!(
-        TaskRepository::new(&restored)
+        TaskRepository::new(&restored, &Actor::System)
             .find_by_id(&task.id)
             .unwrap()
             .title,

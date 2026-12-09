@@ -1,7 +1,9 @@
 // `repository.rs` defines `TaskRepository` with task CRUD on the `tasks` table and the helpers
-// that `lease.rs` (leases and recovery) and `dependency.rs` (edges and cycle detection) build on.
+// that `lease.rs` (leases and recovery), `dependency.rs` (edges and cycle detection), and
+// `history.rs` (activity events) build on.
 
 use rusqlite::{Connection, OptionalExtension, named_params, params};
+use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row};
 use crate::error::{Error, Result};
@@ -9,7 +11,7 @@ use crate::store::Store;
 use crate::time::{self, Clock};
 use crate::validate;
 
-use super::model::{CreateTask, Task, TaskStatus, UpdateTask};
+use super::model::{Actor, CreateTask, EventType, Task, TaskStatus, UpdateTask};
 use super::rules::{self, CLAIM_RULES, Candidate, DELETE_RULES, Doomed, Transition, UPDATE_RULES};
 
 impl_from_row!(Task {
@@ -40,19 +42,24 @@ pub const DEFAULT_READY_LIMIT: u32 = 10;
 /// so a crashed agent holds a task for at most 30 minutes.
 pub const MAX_LEASE_SECS: i64 = 30 * 60;
 
-/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges.
+/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges, and
+/// records each change in the task's activity history in the same transaction.
 pub struct TaskRepository<'a> {
     pub(super) conn: &'a Connection,
     pub(super) clock: &'a dyn Clock,
+    /// Who history credits for creates, updates, deletes, and dependency changes. Lease
+    /// changes credit the lease's agent, and lease recovery credits `Actor::System`.
+    pub(super) actor: &'a Actor,
 }
 
 impl<'a> TaskRepository<'a> {
-    pub fn new(conn: &'a Connection) -> Self {
-        Self::with_clock(conn, &time::SYSTEM)
+    /// Builds a repository whose changes history credits to `actor`.
+    pub fn new(conn: &'a Connection, actor: &'a Actor) -> Self {
+        Self::with_clock(conn, &time::SYSTEM, actor)
     }
 
-    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
-        Self { conn, clock }
+    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock, actor: &'a Actor) -> Self {
+        Self { conn, clock, actor }
     }
 
     /// Inserts a task with the project's next sequence number in one transaction, so a failed
@@ -68,10 +75,17 @@ impl<'a> TaskRepository<'a> {
             if let Some(parent) = &input.parent_task_id {
                 self.check_parent(parent, &input.project_id)?;
             }
-            let sequence = Store::with_clock(self.conn, self.clock)
+            let sequence = Store::with_clock(self.conn, self.clock, self.actor)
                 .projects()
                 .next_sequence(&input.project_id)?;
-            self.insert(&input, sequence)
+            let task = self.insert(&input, sequence)?;
+            let detail = json!({
+                "title": task.title,
+                "priority": task.priority as i64,
+                "is_milestone": task.is_milestone,
+            });
+            self.record(self.actor, &task, EventType::TaskCreated, detail)?;
+            Ok(task)
         })
     }
 
@@ -151,12 +165,15 @@ impl<'a> TaskRepository<'a> {
             if let Some(rule) = rules::broken_rule(&UPDATE_RULES, &transition) {
                 return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
             }
-            self.write(&after)
+            let stored = self.write(&after)?;
+            self.record_update(&before, &stored)?;
+            Ok(stored)
         })
     }
 
     /// Deletes a task and its dependency edges, returning false when no task has `id`. Fails
-    /// with `Conflict` naming the first broken `DELETE_RULES` entry.
+    /// with `Conflict` naming the first broken `DELETE_RULES` entry. The task's earlier events
+    /// stay in the project log, and a `task_deleted` event joins them.
     pub fn delete(&self, id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
             let Some(task) = self.lookup(id)? else {
@@ -171,6 +188,13 @@ impl<'a> TaskRepository<'a> {
                 return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
             }
             db::execute(self.conn, "DELETE FROM tasks WHERE id = ?1", [id])?;
+            let detail = json!({
+                "task_id": task.id,
+                "sequence_number": task.sequence_number,
+                "title": task.title,
+            });
+            let project = &task.project_id;
+            self.record_in(self.actor, project, None, EventType::TaskDeleted, detail)?;
             Ok(true)
         })
     }

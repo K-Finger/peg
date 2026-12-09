@@ -15,21 +15,26 @@ use crate::db;
 use crate::error::{self, Error};
 use crate::project::model::Project;
 use crate::store::Store;
-use crate::task::model::Task;
+use crate::task::model::{Actor, Task};
 
 /// Database path under the home directory when `--db` is unset. One database per user
 /// lets a board span every project.
 const DEFAULT_DB: &str = ".peg/peg.db";
 
-/// `Session` is one command's global options and open database.
+/// `Session` is one command's global options, open database, and the actor task history
+/// credits its writes to.
 pub struct Session<'a> {
     pub global: &'a GlobalArgs,
     pub conn: Connection,
+    actor: Actor,
 }
 
 impl<'a> Session<'a> {
     /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
     /// leases because no server runs to do it. Recovery writes only when a lease expired. Fails with `CliError::NoHome` when neither is set.
+    ///
+    /// The session acts as the registered `--agent`, else as the `--agent` name or the
+    /// logged-in user by name. Opening never registers an agent; `agent` does that.
     pub fn open(global: &'a GlobalArgs) -> Result<Self, CliError> {
         let path = match &global.db {
             Some(path) => path.clone(),
@@ -45,12 +50,26 @@ impl<'a> Session<'a> {
             }
         };
         let conn = db::open(&path.to_string_lossy())?;
-        Store::new(&conn).tasks().recover_expired_leases()?;
-        Ok(Self { global, conn })
+        let system = Store::new(&conn, &Actor::System);
+        system.tasks().recover_expired_leases()?;
+        let actor = match global.agent.as_deref() {
+            Some(name) => match system.agents().find_by_name(name) {
+                Ok(agent) => Actor::Agent(agent.id),
+                Err(Error::NotFound(_)) => Actor::User(name.to_owned()),
+                Err(e) => return Err(e.into()),
+            },
+            None => Actor::User(user_name()),
+        };
+        Ok(Self {
+            global,
+            conn,
+            actor,
+        })
     }
 
+    /// Returns a store whose writes task history credits to this session's actor.
     pub fn store(&self) -> Store<'_> {
-        Store::new(&self.conn)
+        Store::new(&self.conn, &self.actor)
     }
 
     /// Returns the project `--project` names.
@@ -119,6 +138,13 @@ fn machine_name() -> String {
         .iter()
         .find_map(|var| std::env::var(var).ok())
         .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn user_name() -> String {
+    ["USER", "USERNAME"]
+        .iter()
+        .find_map(|var| std::env::var(var).ok().filter(|name| !name.is_empty()))
+        .unwrap_or_else(|| "user".to_owned())
 }
 
 /// `Names` maps project and agent IDs to the prefixes and names output shows.

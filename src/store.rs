@@ -15,24 +15,27 @@ use crate::error::Result;
 use crate::project::repository::ProjectRepository;
 use crate::service::agent::AgentService;
 use crate::service::task::TaskService;
+use crate::task::model::Actor;
 use crate::task::repository::TaskRepository;
 use crate::time::{self, Clock};
 
-/// `Store` is a connection and clock that repositories and services share.
+/// `Store` is a connection, clock, and acting party that repositories and services share.
+/// Task history credits the store's writes to `actor`.
 #[derive(Clone, Copy)]
 pub struct Store<'a> {
     pub conn: &'a Connection,
     pub clock: &'a dyn Clock,
+    pub actor: &'a Actor,
 }
 
 impl<'a> Store<'a> {
-    /// Returns a store on `conn` that reads the system clock.
-    pub fn new(conn: &'a Connection) -> Self {
-        Self::with_clock(conn, &time::SYSTEM)
+    /// Returns a store on `conn` that reads the system clock and acts as `actor`.
+    pub fn new(conn: &'a Connection, actor: &'a Actor) -> Self {
+        Self::with_clock(conn, &time::SYSTEM, actor)
     }
 
-    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
-        Self { conn, clock }
+    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock, actor: &'a Actor) -> Self {
+        Self { conn, clock, actor }
     }
 
     pub fn projects(self) -> ProjectRepository<'a> {
@@ -44,7 +47,7 @@ impl<'a> Store<'a> {
     }
 
     pub fn tasks(self) -> TaskRepository<'a> {
-        TaskRepository::with_clock(self.conn, self.clock)
+        TaskRepository::with_clock(self.conn, self.clock, self.actor)
     }
 
     pub fn task_service(self) -> TaskService<'a> {
