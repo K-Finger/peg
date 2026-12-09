@@ -286,6 +286,79 @@ fn list_awaiting_sign_off_returns_todo_milestones_with_finished_prerequisites() 
 }
 
 #[test]
+fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries() {
+    let fx = Fx::new();
+    let tasks = fx.tasks();
+    let milestone = |title: &str| fx.task_with(title, |t| t.is_milestone = true);
+    let done = fx.task("done");
+    let canceled = fx.task("canceled");
+    let rejected = milestone("rejected milestone");
+    let reviewing = fx.task("reviewing");
+    let after_done = fx.task("after done");
+    let after_canceled = fx.task("after canceled");
+    let after_rejected = fx.task("after rejected milestone");
+    let after_review = fx.task("after review");
+    let sign_off = milestone("sign-off");
+    let sign_off_waiting = milestone("sign-off waiting");
+    let claimed = fx.claimed("claimed", "agent");
+    let parked = fx.task("parked");
+    for (task, to) in [
+        (&done, TaskStatus::Done),
+        (&canceled, TaskStatus::Canceled),
+        (&rejected, TaskStatus::Canceled),
+        (&reviewing, TaskStatus::InReview),
+        (&parked, TaskStatus::Blocked),
+    ] {
+        tasks.update(&task.id, status(to)).unwrap();
+    }
+    for (task, prerequisite) in [
+        (&after_done, &done),
+        (&after_canceled, &canceled),
+        (&after_rejected, &rejected),
+        (&after_review, &reviewing),
+        (&sign_off, &done),
+        (&sign_off_waiting, &reviewing),
+    ] {
+        tasks.add_dependency(&task.id, &prerequisite.id).unwrap();
+    }
+
+    let board_status = |id: &str| {
+        let task = tasks.find_by_id(id).unwrap();
+        task.board_status(&tasks.list_dependencies(id).unwrap())
+    };
+    let expected = [
+        (&after_done, TaskStatus::Todo),
+        (&after_canceled, TaskStatus::Todo),
+        (&after_rejected, TaskStatus::Blocked),
+        (&after_review, TaskStatus::Blocked),
+        (&sign_off, TaskStatus::InReview),
+        (&sign_off_waiting, TaskStatus::Blocked),
+        (&claimed, TaskStatus::Active),
+        (&parked, TaskStatus::Blocked),
+        (&reviewing, TaskStatus::InReview),
+    ];
+    for (task, want) in expected {
+        assert_eq!(board_status(&task.id), want, "{}", task.title);
+    }
+
+    // Ready on the board is exactly what agents can claim, and a todo milestone shows as
+    // in review exactly when it awaits sign-off.
+    let all = tasks.list_by_project(&fx.project.id).unwrap();
+    let ready = tasks
+        .list_ready(&fx.project.id, DEFAULT_READY_LIMIT)
+        .unwrap();
+    let awaiting = tasks.list_awaiting_sign_off(&fx.project.id).unwrap();
+    for task in &all {
+        let shown = board_status(&task.id);
+        let in_ready = ids(&ready).contains(&task.id.as_str());
+        assert_eq!(shown == TaskStatus::Todo, in_ready, "{}", task.title);
+        let in_awaiting = ids(&awaiting).contains(&task.id.as_str());
+        let milestone_in_review = task.status == TaskStatus::Todo && shown == TaskStatus::InReview;
+        assert_eq!(milestone_in_review, in_awaiting, "{}", task.title);
+    }
+}
+
+#[test]
 fn update_writes_only_given_fields() {
     let fx = Fx::new();
     let task = fx.task_with("old", |t| t.description = Some("keep".into()));

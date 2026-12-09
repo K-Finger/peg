@@ -88,6 +88,35 @@ impl Task {
         format!("{}-{}", prefix, self.sequence_number)
     }
 
+    /// Whether this task, as a prerequisite, no longer holds back its dependents: done, or
+    /// canceled unless it is a milestone. Mirrors the `prerequisites_finished!` predicate.
+    pub fn is_finished(&self) -> bool {
+        match self.status {
+            TaskStatus::Done => true,
+            TaskStatus::Canceled => !self.is_milestone,
+            _ => false,
+        }
+    }
+
+    /// The status a board shows for this task given its `prerequisites`, answering what
+    /// can happen next rather than what is stored. A todo task with an unfinished
+    /// prerequisite shows as `Blocked`, and a todo milestone whose prerequisites are all
+    /// finished awaits a human sign-off, so it shows as `InReview`. Every other task shows
+    /// its stored status, which leaves `Todo` meaning ready to claim, as `list_ready`
+    /// decides it. A todo task never keeps an agent, since leaving `Active` unassigns it.
+    pub fn board_status(&self, prerequisites: &[Task]) -> TaskStatus {
+        if self.status != TaskStatus::Todo {
+            return self.status;
+        }
+        if prerequisites.iter().any(|dep| !dep.is_finished()) {
+            TaskStatus::Blocked
+        } else if self.is_milestone {
+            TaskStatus::InReview
+        } else {
+            TaskStatus::Todo
+        }
+    }
+
     /// Returns the lease recorded on this task, or `None` when it has no agent or no
     /// lease ID. A done task keeps the lease that completed it.
     pub fn lease(&self) -> Option<Lease<'_>> {

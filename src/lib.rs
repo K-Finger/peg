@@ -8,4 +8,5 @@ pub mod error;
 pub mod project;
 pub mod task;
 pub mod time;
+pub mod tui;
 mod validate;

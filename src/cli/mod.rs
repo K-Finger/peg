@@ -2,7 +2,7 @@
 // parsed command to its handler. Each command group lives in its own file and owns both
 // its argument structs and its `run` function, so adding a command touches one file here
 // plus one variant below. Handlers are stubs until they are wired to the repositories.
-// The TUI (`peg board`) will live in its own module and is only launched from here.
+// The TUI lives in the `tui` module and is only launched from `board`.
 
 mod board;
 pub mod key;
@@ -65,6 +65,12 @@ pub enum Command {
 pub enum CliError {
     #[error(transparent)]
     Peg(#[from] crate::error::Error),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error("{0} is required (or set its environment variable)")]
+    MissingOption(&'static str),
 
     #[error("`peg {0}` is not implemented yet")]
     NotImplemented(&'static str),

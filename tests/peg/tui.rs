@@ -1,0 +1,434 @@
+// Tests for the TUI panels (`peg::tui::task_list`, `peg::tui::task_details`) and the key
+// handling, focus, and live updates in `peg::tui::Board`. Panels render into ratatui's
+// `TestBackend`, so no terminal is needed.
+
+use peg::task::model::{Priority, TaskStatus};
+use peg::tui::task_details::{TaskDetail, TaskDetails};
+use peg::tui::task_list::{TaskList, TaskRef, TaskRow};
+use peg::tui::{Board, Focus};
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::style::Color;
+use ratatui::{Frame, Terminal};
+
+fn row(seq: i64, status: TaskStatus) -> TaskRow {
+    TaskRow {
+        id: format!("#{seq}"),
+        title: format!("Task {seq}"),
+        status,
+        assignee: None,
+        waiting_on: Vec::new(),
+    }
+}
+
+fn task_ref(id: &str, status: TaskStatus) -> TaskRef {
+    TaskRef {
+        id: id.into(),
+        status,
+    }
+}
+
+fn detail(row: TaskRow) -> TaskDetail {
+    TaskDetail {
+        row,
+        priority: Priority::Medium,
+        description: None,
+        acceptance_criteria: None,
+        dependencies: Vec::new(),
+        blocking: Vec::new(),
+    }
+}
+
+fn board(rows: Vec<TaskRow>) -> Board {
+    Board::new(rows.into_iter().map(detail).collect())
+}
+
+/// Draws with `draw` and returns the buffer.
+fn draw(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(draw).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// Each line of `buffer` with trailing spaces trimmed.
+fn lines(buffer: &Buffer) -> Vec<String> {
+    let area = buffer.area;
+    (0..area.height)
+        .map(|y| {
+            let line: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+            line.trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn render_list(list: &mut TaskList, width: u16, height: u16) -> Vec<String> {
+    lines(&draw(width, height, |f| list.render(f, f.area(), true)))
+}
+
+fn render_details(detail: &TaskDetail, width: u16, height: u16) -> Vec<String> {
+    let mut panel = TaskDetails::new();
+    panel.show(Some(detail));
+    lines(&draw(width, height, |f| {
+        panel.render(f, f.area(), Some(detail), true)
+    }))
+}
+
+/// Draws the whole board, as the event loop does before reading each key.
+fn render_board(board: &mut Board, width: u16, height: u16) -> Vec<String> {
+    lines(&draw(width, height, |f| board.draw(f)))
+}
+
+/// The inside of a panel line: border and padding stripped, trailing spaces trimmed.
+fn inner(line: &str) -> &str {
+    line.trim_matches('│').trim()
+}
+
+/// Character (not byte) offset of `text` in `line`, since borders and cues are multibyte.
+fn char_column(line: &str, text: &str) -> usize {
+    line[..line.find(text).unwrap()].chars().count()
+}
+
+fn press(board: &mut Board, keys: &str) {
+    for c in keys.chars() {
+        board.handle_key(KeyEvent::from(KeyCode::Char(c)));
+    }
+}
+
+fn press_enter(board: &mut Board) {
+    board.handle_key(KeyEvent::from(KeyCode::Enter));
+}
+
+fn selected_key(board: &Board) -> Option<&str> {
+    board.tasks.selected().map(|r| r.id.as_str())
+}
+
+// Tasks panel
+
+#[test]
+fn groups_sections_in_workflow_order_and_omits_empty_ones() {
+    let mut list = TaskList::new(vec![
+        row(1, TaskStatus::Done),
+        row(2, TaskStatus::Todo),
+        row(3, TaskStatus::Active),
+        row(4, TaskStatus::Todo),
+        row(5, TaskStatus::InReview),
+        row(6, TaskStatus::Blocked),
+    ]);
+    let headers: Vec<String> = render_list(&mut list, 60, 16)
+        .into_iter()
+        .filter(|l| l.contains('▼') || l.contains('▶'))
+        .map(|l| inner(&l).to_owned())
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "▼ Review",
+            "▼ In Progress",
+            "▼ Ready",
+            "▼ Blocked",
+            "▼ Completed"
+        ]
+    );
+}
+
+#[test]
+fn starts_with_canceled_section_collapsed() {
+    let mut list = TaskList::new(vec![row(1, TaskStatus::Todo), row(2, TaskStatus::Canceled)]);
+    let screen = render_list(&mut list, 60, 10).join("\n");
+    assert!(screen.contains("▶ Canceled"));
+    assert!(!screen.contains("#2"));
+}
+
+#[test]
+fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
+    let mut assigned = row(1, TaskStatus::Active);
+    assigned.assignee = Some("claude@devbox".into());
+    let mut waiting = row(2, TaskStatus::Blocked);
+    waiting.waiting_on = vec![
+        task_ref("#1", TaskStatus::Active),
+        task_ref("API-3", TaskStatus::Todo),
+    ];
+    let free = row(3, TaskStatus::Todo);
+    let mut done = row(4, TaskStatus::Done);
+    done.waiting_on = vec![task_ref("#9", TaskStatus::Todo)];
+    let mut list = TaskList::new(vec![assigned, waiting, free, done]);
+    let screen = render_list(&mut list, 60, 12);
+    let assigned_line = screen.iter().find(|l| l.contains("#1 ")).unwrap();
+    let cue_column = char_column(assigned_line, "claude@devbox");
+    for (key, cue) in [
+        ("#1", "claude@devbox"),
+        ("#2", "← #1, API-3"),
+        ("#3", ""),
+        ("#4", ""),
+    ] {
+        // The trailing space skips `#1` inside the `← #1,` cue.
+        let line = screen
+            .iter()
+            .find(|l| l.contains(&format!("{key} ")))
+            .unwrap();
+        let rest: String = line.chars().skip(cue_column).collect();
+        assert_eq!(rest.trim_end_matches([' ', '│']), cue, "{key}");
+    }
+}
+
+#[test]
+fn cue_colors_each_waiting_id_by_its_status_after_a_grey_arrow() {
+    let mut waiting = row(1, TaskStatus::Blocked);
+    waiting.waiting_on = vec![
+        task_ref("#8", TaskStatus::InReview),
+        task_ref("#24", TaskStatus::Todo),
+    ];
+    let mut list = TaskList::new(vec![waiting]);
+    let buffer = draw(60, 4, |f| list.render(f, f.area(), true));
+    let line = &lines(&buffer)[2];
+    let color_of = |text: &str| buffer[(char_column(line, text) as u16, 2)].fg;
+    assert_eq!(color_of("←"), Color::DarkGray);
+    assert_eq!(color_of("#8"), Color::Magenta);
+    assert_eq!(color_of(","), Color::DarkGray);
+    assert_eq!(color_of("#24"), Color::Green);
+}
+
+#[test]
+fn truncates_long_titles_to_keep_the_assignee_column() {
+    let mut long = row(1, TaskStatus::Active);
+    long.title = "A very long title that cannot possibly fit".into();
+    long.assignee = Some("codex".into());
+    let mut list = TaskList::new(vec![long]);
+    let screen = render_list(&mut list, 50, 8);
+    let line = screen.iter().find(|l| l.contains("#1")).unwrap();
+    assert!(line.contains("…"));
+    assert!(line.contains("codex"));
+}
+
+#[test]
+fn draws_completed_rows_and_header_grey() {
+    let mut list = TaskList::new(vec![row(1, TaskStatus::Done)]);
+    let buffer = draw(60, 6, |f| list.render(f, f.area(), true));
+    for y in [1, 2] {
+        let colors: Vec<Color> = (1..59)
+            .filter(|&x| buffer[(x, y)].symbol() != " ")
+            .map(|x| buffer[(x, y)].fg)
+            .collect();
+        assert!(!colors.is_empty(), "line {y} is blank");
+        assert!(colors.iter().all(|&fg| fg == Color::DarkGray), "line {y}");
+    }
+}
+
+#[test]
+fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
+    let mut list = TaskList::new(vec![row(1, TaskStatus::Todo), row(2, TaskStatus::Canceled)]);
+    assert!(list.select("#2"));
+    assert_eq!(list.selected().map(|r| r.id.as_str()), Some("#2"));
+    assert!(!list.select("API-3"));
+    assert_eq!(list.selected().map(|r| r.id.as_str()), Some("#2"));
+}
+
+// Details panel
+
+#[test]
+fn details_header_puts_id_and_status_over_title_with_assignee_right_then_priority() {
+    let mut d = detail(row(24, TaskStatus::Todo));
+    d.row.title = "ACP event listener".into();
+    d.priority = Priority::High;
+    let screen = render_details(&d, 50, 8);
+    assert!(screen[0].contains("[2]-Task Details"));
+    let top = inner(&screen[1]);
+    assert!(top.starts_with("#24  Ready"), "{top}");
+    assert!(top.ends_with("Unassigned"), "{top}");
+    assert_eq!(inner(&screen[2]), "ACP event listener");
+    assert_eq!(inner(&screen[3]), "");
+    assert_eq!(inner(&screen[4]), "High Priority");
+}
+
+#[test]
+fn details_right_aligns_the_assignee_name() {
+    let mut d = detail(row(8, TaskStatus::Active));
+    d.row.assignee = Some("claude@devbox".into());
+    let screen = render_details(&d, 50, 6);
+    assert!(screen[1].ends_with(" claude@devbox │"), "{}", screen[1]);
+}
+
+#[test]
+fn details_colors_priority_by_level() {
+    let cases = [
+        (Priority::Low, Color::DarkGray),
+        (Priority::Medium, Color::Yellow),
+        (Priority::High, Color::Indexed(208)),
+        (Priority::Urgent, Color::Red),
+    ];
+    for (priority, color) in cases {
+        let mut d = detail(row(1, TaskStatus::Todo));
+        d.priority = priority;
+        let mut panel = TaskDetails::new();
+        panel.show(Some(&d));
+        let buffer = draw(40, 6, |f| panel.render(f, f.area(), Some(&d), true));
+        assert_eq!(buffer[(2, 4)].fg, color, "{priority:?}");
+    }
+}
+
+#[test]
+fn details_shows_sections_in_order_and_hides_empty_ones() {
+    let mut d = detail(row(1, TaskStatus::Todo));
+    d.description = Some("Does a thing.".into());
+    d.acceptance_criteria = Some("[ ] It works".into());
+    d.blocking = vec![row(2, TaskStatus::Blocked)];
+    let screen = render_details(&d, 50, 16);
+    let headings: Vec<&str> = screen
+        .iter()
+        .map(|l| inner(l))
+        .filter(|l| {
+            [
+                "Description",
+                "Dependencies",
+                "Blocking",
+                "Acceptance Criteria",
+            ]
+            .contains(l)
+        })
+        .collect();
+    assert_eq!(headings, ["Description", "Blocking", "Acceptance Criteria"]);
+}
+
+#[test]
+fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
+    let mut d = detail(row(1, TaskStatus::Todo));
+    d.row.title = "Consume and normalize every agent event".into();
+    d.description = Some("- one two three four five six".into());
+    let screen = render_details(&d, 30, 14);
+    // 30 columns leave 26 inside.
+    assert_eq!(inner(&screen[2]), "Consume and normalize");
+    assert_eq!(inner(&screen[3]), "every agent event");
+    let bullet = screen.iter().position(|l| l.contains("- one")).unwrap();
+    assert_eq!(inner(&screen[bullet]), "- one two three four five");
+    assert!(
+        screen[bullet + 1].starts_with("│   six"),
+        "{}",
+        screen[bullet + 1]
+    );
+}
+
+#[test]
+fn details_blocking_rows_name_other_prerequisites_without_an_arrow() {
+    let mut d = detail(row(24, TaskStatus::Todo));
+    let mut dependent = row(15, TaskStatus::Blocked);
+    dependent.waiting_on = vec![task_ref("#8", TaskStatus::Active)];
+    d.blocking = vec![dependent, row(16, TaskStatus::Blocked)];
+    let screen = render_details(&d, 60, 12);
+    let line = screen.iter().find(|l| l.contains("#15")).unwrap();
+    assert!(inner(line).ends_with("also needs #8"), "{line}");
+    assert!(!screen.join("\n").contains('←'));
+}
+
+#[test]
+fn details_scrolls_to_the_end_of_a_long_dependency_list() {
+    let deps: Vec<TaskRow> = (100..140).map(|seq| row(seq, TaskStatus::Done)).collect();
+    let mut b = Board::new(vec![TaskDetail {
+        dependencies: deps,
+        ..detail(row(1, TaskStatus::Todo))
+    }]);
+    render_board(&mut b, 100, 12);
+    press(&mut b, "2G");
+    let screen = render_board(&mut b, 100, 12).join("\n");
+    assert!(screen.contains("#139"));
+    assert!(!screen.contains("#100"));
+}
+
+// Board
+
+#[test]
+fn selects_first_task_and_moves_with_vim_motions_clamped_at_ends() {
+    let mut b = board(vec![row(1, TaskStatus::Active), row(2, TaskStatus::Todo)]);
+    assert_eq!(selected_key(&b), Some("#1"));
+    press(&mut b, "j");
+    assert_eq!(selected_key(&b), None, "cursor is on the Ready header");
+    press(&mut b, "jjj");
+    assert_eq!(selected_key(&b), Some("#2"));
+    press(&mut b, "g");
+    assert_eq!(selected_key(&b), None, "cursor is on the first header");
+    press(&mut b, "kG");
+    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn za_collapses_the_cursor_section_and_expands_it_again() {
+    let mut b = board(vec![
+        row(1, TaskStatus::Todo),
+        row(2, TaskStatus::Todo),
+        row(3, TaskStatus::Done),
+    ]);
+    press(&mut b, "za");
+    assert_eq!(
+        selected_key(&b),
+        None,
+        "cursor moves to the collapsed header"
+    );
+    press(&mut b, "j");
+    assert_eq!(selected_key(&b), None, "next line is the Completed header");
+    press(&mut b, "j");
+    assert_eq!(selected_key(&b), Some("#3"));
+    press(&mut b, "ggzaj");
+    assert_eq!(selected_key(&b), Some("#1"));
+}
+
+#[test]
+fn number_keys_move_focus_and_j_then_moves_only_the_focused_panel() {
+    let mut b = board(vec![row(1, TaskStatus::Todo), row(2, TaskStatus::Todo)]);
+    render_board(&mut b, 100, 12);
+    press(&mut b, "2");
+    assert_eq!(b.focus(), Focus::Details);
+    press(&mut b, "jj");
+    assert_eq!(selected_key(&b), Some("#1"), "tasks cursor stays put");
+    press(&mut b, "1j");
+    assert_eq!(b.focus(), Focus::Tasks);
+    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn enter_on_a_dependency_row_jumps_to_that_task() {
+    let mut one = detail(row(1, TaskStatus::Todo));
+    one.dependencies = vec![row(2, TaskStatus::Canceled)];
+    let mut b = Board::new(vec![one, detail(row(2, TaskStatus::Canceled))]);
+    render_board(&mut b, 100, 12);
+    // The cursor visits the top line, the title, and the priority, skipping blank lines;
+    // the dependency row follows the blank line and heading.
+    press(&mut b, "2jjj");
+    press_enter(&mut b);
+    assert_eq!(
+        selected_key(&b),
+        Some("#2"),
+        "collapsed Canceled section opens"
+    );
+    assert_eq!(b.focus(), Focus::Details);
+    let screen = render_board(&mut b, 100, 12);
+    assert!(screen[1].contains("#2  Canceled"), "{}", screen[1]);
+}
+
+#[test]
+fn update_keeps_the_selected_task_and_details_cursor() {
+    let mut b = board(vec![row(1, TaskStatus::Todo), row(2, TaskStatus::Todo)]);
+    render_board(&mut b, 100, 12);
+    // Select #2, focus details, and move its cursor to the title line.
+    press(&mut b, "jj2j");
+    // #2 starts and moves to the top section; #3 appears above it.
+    b.update(vec![
+        detail(row(3, TaskStatus::InReview)),
+        detail(row(2, TaskStatus::Active)),
+        detail(row(1, TaskStatus::Todo)),
+    ]);
+    assert_eq!(selected_key(&b), Some("#2"));
+    // The details panel starts at column 58; its text starts after border and padding.
+    let buffer = draw(100, 12, |f| b.draw(f));
+    let highlighted: Vec<u16> = (1..11)
+        .filter(|&y| buffer[(60, y)].bg == Color::Indexed(24))
+        .collect();
+    assert_eq!(highlighted, [2], "title line keeps the cursor");
+}
+
+#[test]
+fn q_quits() {
+    let mut b = board(vec![row(1, TaskStatus::Todo)]);
+    assert!(!b.should_quit());
+    press(&mut b, "q");
+    assert!(b.should_quit());
+}
