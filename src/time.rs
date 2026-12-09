@@ -1,7 +1,6 @@
-// Time source abstraction for Unix epoch timestamps written by every repository.
-// Repositories read time through `Clock` so lease expiry, heartbeats, and ordering are
-// judged by one authoritative server clock. Tests substitute a manual clock to simulate
-// clock jumps and lease expiry without sleeping.
+// `time.rs` defines `Clock`, the Unix epoch time source every repository reads, so one
+// server clock judges lease expiry, heartbeats, and ordering. Tests substitute a manual
+// clock to simulate clock jumps and lease expiry without sleeping.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,5 +21,5 @@ impl Clock for SystemClock {
     }
 }
 
-/// Shared `SystemClock` instance used by repository constructors without an explicit clock.
+/// `SYSTEM` is the `SystemClock` that repository `new` constructors use.
 pub static SYSTEM: SystemClock = SystemClock;

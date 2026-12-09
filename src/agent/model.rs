@@ -1,21 +1,20 @@
-// Agent domain model. `AgentRepository` in `repository.rs` persists and queries these types.
-// Agents are distributed workers that register with the server, report heartbeats,
-// and claim tasks. The server marks agents offline when heartbeats stop arriving.
+// `model.rs` defines the agent types that `AgentRepository` persists. Agents are workers
+// that register with the server, send heartbeats, and claim tasks.
 
 use serde::Serialize;
 
 use crate::db::sql_enum;
 
 sql_enum! {
-    /// `AgentStatus` tracks whether the server considers an agent reachable.
+    /// `AgentStatus` records whether the server considers an agent reachable. The server
+    /// marks an agent offline when its heartbeats stop.
     pub enum AgentStatus {
         Online => "online",
         Offline => "offline",
     }
 }
 
-/// `Agent` represents a registered worker that can claim and complete tasks.
-/// Each agent has a unique name and reports periodic heartbeats.
+/// `Agent` is a registered worker with a unique name that claims and completes tasks.
 #[derive(Debug, Clone, Serialize)]
 pub struct Agent {
     pub id: String,
@@ -28,7 +27,7 @@ pub struct Agent {
     pub created_at: i64,
 }
 
-/// Fields required to register a new agent.
+/// `RegisterAgent` holds the fields `AgentRepository::register` needs.
 pub struct RegisterAgent {
     pub name: String,
     pub machine: String,

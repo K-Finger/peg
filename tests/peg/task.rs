@@ -27,7 +27,7 @@ fn create_assigns_sequence_numbers_and_defaults() {
     );
     assert_eq!(
         (first.status, first.priority, first.is_milestone),
-        (TaskStatus::Todo, Priority::Medium, false)
+        (TaskStatus::Ready, Priority::Medium, false)
     );
     assert_eq!(
         (first.created_at, first.claimed_by, first.completed_at),
@@ -196,8 +196,8 @@ fn lookups_resolve_display_ids_and_report_missing_tasks() {
 #[test]
 fn list_by_project_orders_by_status_then_priority_and_excludes_other_projects() {
     let fx = Fx::new();
-    let todo_low = fx.task_with("todo low", |t| t.priority = Priority::Low);
-    let todo_high = fx.task_with("todo high", |t| t.priority = Priority::High);
+    let ready_low = fx.task_with("ready low", |t| t.priority = Priority::Low);
+    let ready_high = fx.task_with("ready high", |t| t.priority = Priority::High);
     let done = fx.task("done");
     fx.tasks()
         .update(&done.id, status(TaskStatus::Done))
@@ -207,15 +207,15 @@ fn list_by_project_orders_by_status_then_priority_and_excludes_other_projects() 
 
     let listed = fx.tasks().list_by_project(&fx.project.id).unwrap();
 
-    // Status sorts by its stored text, so "done" precedes "todo".
+    // Status sorts by its stored text, so "done" precedes "ready".
     assert_eq!(
         ids(&listed),
-        [done.id.as_str(), &todo_high.id, &todo_low.id]
+        [done.id.as_str(), &ready_high.id, &ready_low.id]
     );
 }
 
 #[test]
-fn list_ready_returns_unclaimed_todo_tasks_with_finished_dependencies() {
+fn list_ready_returns_unclaimed_ready_tasks_with_finished_dependencies() {
     let fx = Fx::new();
     let tasks = fx.tasks();
     let done = fx.task("done");
@@ -264,7 +264,7 @@ fn list_ready_returns_at_most_limit_tasks_in_ready_order() {
 }
 
 #[test]
-fn list_awaiting_sign_off_returns_todo_milestones_with_finished_prerequisites() {
+fn list_awaiting_sign_off_returns_ready_milestones_with_finished_prerequisites() {
     let fx = Fx::new();
     let tasks = fx.tasks();
     let prereq = fx.task("release notes");
@@ -346,8 +346,8 @@ fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries
         task.board_status(&tasks.list_dependencies(id).unwrap())
     };
     for (title, want) in [
-        ("after done", TaskStatus::Todo),
-        ("after canceled", TaskStatus::Todo),
+        ("after done", TaskStatus::Ready),
+        ("after canceled", TaskStatus::Ready),
         ("after rejected milestone", TaskStatus::Blocked),
         ("after review", TaskStatus::Blocked),
         ("sign-off", TaskStatus::InReview),
@@ -359,7 +359,7 @@ fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries
         assert_eq!(board_status(&by_title[title]), want, "{title}");
     }
 
-    // Ready on the board is exactly what agents can claim, and a todo milestone shows as
+    // Ready on the board is exactly what agents can claim, and a ready milestone shows as
     // in review exactly when it awaits sign-off.
     let all = tasks.list_by_project(&fx.project.id).unwrap();
     let ready = tasks
@@ -369,9 +369,9 @@ fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries
     for task in &all {
         let shown = board_status(&task.id);
         let in_ready = ids(&ready).contains(&task.id.as_str());
-        assert_eq!(shown == TaskStatus::Todo, in_ready, "{}", task.title);
+        assert_eq!(shown == TaskStatus::Ready, in_ready, "{}", task.title);
         let in_awaiting = ids(&awaiting).contains(&task.id.as_str());
-        let milestone_in_review = task.status == TaskStatus::Todo && shown == TaskStatus::InReview;
+        let milestone_in_review = task.status == TaskStatus::Ready && shown == TaskStatus::InReview;
         assert_eq!(milestone_in_review, in_awaiting, "{}", task.title);
     }
 }
@@ -429,7 +429,7 @@ fn update_writes_only_given_fields() {
     );
     assert_eq!(
         (updated.status, updated.updated_at),
-        (TaskStatus::Todo, T0 + 5)
+        (TaskStatus::Ready, T0 + 5)
     );
     assert_eq!((cleared.title.as_str(), cleared.description), ("new", None));
 }
@@ -465,7 +465,7 @@ fn completed_at_is_stamped_once_and_cleared_on_reopen() {
         .unwrap();
     let reopened = fx
         .tasks()
-        .update(&task.id, status(TaskStatus::Todo))
+        .update(&task.id, status(TaskStatus::Ready))
         .unwrap();
 
     assert_eq!(
@@ -474,7 +474,7 @@ fn completed_at_is_stamped_once_and_cleared_on_reopen() {
     );
     assert_eq!(
         (reopened.status, reopened.completed_at),
-        (TaskStatus::Todo, None)
+        (TaskStatus::Ready, None)
     );
 }
 
@@ -506,7 +506,7 @@ fn update_without_status_preserves_a_live_claim() {
 }
 
 #[test]
-fn status_change_ends_lease_and_return_to_todo_unassigns() {
+fn status_change_ends_lease_and_return_to_ready_unassigns() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "first");
 
@@ -514,9 +514,9 @@ fn status_change_ends_lease_and_return_to_todo_unassigns() {
         .tasks()
         .update(&claimed.id, status(TaskStatus::InReview))
         .unwrap();
-    let todo = fx
+    let ready = fx
         .tasks()
-        .update(&claimed.id, status(TaskStatus::Todo))
+        .update(&claimed.id, status(TaskStatus::Ready))
         .unwrap();
     let second = fx.agent("second");
 
@@ -528,7 +528,7 @@ fn status_change_ends_lease_and_return_to_todo_unassigns() {
         ),
         (claimed.claimed_by.as_ref(), None, None)
     );
-    assert_eq!(todo.claimed_by, None);
+    assert_eq!(ready.claimed_by, None);
     assert_eq!(
         fx.tasks()
             .claim(&claimed.id, &second.id, LEASE)
@@ -584,7 +584,7 @@ fn milestone_sign_off_is_rejected_until_its_prerequisites_finish() {
         .unwrap();
 
     assert!(matches!(early, Err(Error::Conflict(_))), "{early:?}");
-    assert_eq!(renamed.status, TaskStatus::Todo);
+    assert_eq!(renamed.status, TaskStatus::Ready);
     assert_eq!(signed_off.status, TaskStatus::Done);
 }
 
@@ -607,7 +607,7 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
             &claimed.id,
             UpdateTask {
                 is_milestone: Some(true),
-                status: Some(TaskStatus::Todo),
+                status: Some(TaskStatus::Ready),
                 ..Default::default()
             },
         )
@@ -618,7 +618,10 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
         matches!(while_active, Err(Error::Conflict(_))),
         "{while_active:?}"
     );
-    assert_eq!((moved.is_milestone, moved.status), (true, TaskStatus::Todo));
+    assert_eq!(
+        (moved.is_milestone, moved.status),
+        (true, TaskStatus::Ready)
+    );
     assert!(
         matches!(completion, Err(Error::Conflict(_))),
         "{completion:?}"
@@ -740,7 +743,7 @@ fn delete_is_refused_for_an_active_task() {
 
     let refused = fx.tasks().delete(&claimed.id);
     fx.tasks()
-        .update(&claimed.id, status(TaskStatus::Todo))
+        .update(&claimed.id, status(TaskStatus::Ready))
         .unwrap();
     let deleted = fx.tasks().delete(&claimed.id).unwrap();
 

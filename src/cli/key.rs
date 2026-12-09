@@ -1,13 +1,13 @@
-// Task keys as typed on the command line: `PEG-14`, or just `14` when a default project
-// is set (`--project` / `PEG_PROJECT`). Parsing is purely syntactic; the lookup happens
-// in the repository via `find_by_display_id`.
+// `key.rs` parses task keys as typed on the command line: `PEG-14`, or `14` when
+// `--project` or `PEG_PROJECT` sets a default project. Parsing is syntactic only;
+// `TaskRepository::find_by_display_id` performs the lookup.
 
 use std::str::FromStr;
 
 use crate::error::Error;
 use crate::validate;
 
-/// A task reference as typed by the user.
+/// `TaskKey` is a task reference as typed by the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKey {
     /// `PEG-14`: names its project explicitly.
@@ -41,7 +41,7 @@ impl FromStr for TaskKey {
     }
 }
 
-/// Clap value parser for `--project` / `PEG_PROJECT`: the same rule as a project prefix.
+/// Validates `--project` and `PEG_PROJECT` with the project prefix rule.
 pub fn parse_project(s: &str) -> Result<String, String> {
     validate::prefix(s).map_err(|e| e.to_string())?;
     Ok(s.to_string())
@@ -49,6 +49,7 @@ pub fn parse_project(s: &str) -> Result<String, String> {
 
 impl TaskKey {
     /// Resolves to `(prefix, sequence)`, using `default_project` for a bare number.
+    /// Fails with `Error::InvalidInput` when a bare number has no default project.
     pub fn resolve(&self, default_project: Option<&str>) -> Result<(String, i64), Error> {
         match self {
             Self::Full { prefix, sequence } => Ok((prefix.clone(), *sequence)),

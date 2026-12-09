@@ -1,8 +1,7 @@
 // Tests for `TaskRepository::claim`, `claim_next`, `renew`, `release`, `complete`, and
-// `recover_expired_leases` when agents talk to the server over an unreliable network.
-// Scenarios cover lost responses and retries, a partitioned agent whose lease expires and
-// moves to another agent, the exact expiry second, and server clock jumps. `ManualClock`
-// stands in for the server clock.
+// `recover_expired_leases` over an unreliable network: lost responses and retries, a
+// partitioned agent losing its lease to another, the exact expiry second, and server clock
+// jumps. `ManualClock` stands in for the server clock.
 
 use std::cell::Cell;
 
@@ -44,7 +43,7 @@ fn claim_rejects_non_positive_or_too_long_lease_duration() {
     }
     assert_eq!(
         fx.tasks().find_by_id(&task.id).unwrap().status,
-        TaskStatus::Todo
+        TaskStatus::Ready
     );
 }
 
@@ -179,7 +178,7 @@ fn lease_is_completable_until_expiry_and_recoverable_from_expiry() {
             late.lease_id,
             late.lease_expires_at
         ),
-        (TaskStatus::Todo, None, None, None)
+        (TaskStatus::Ready, None, None, None)
     );
 }
 
@@ -268,7 +267,7 @@ fn recovery_releases_only_expired_leases() {
     assert_eq!(fx.tasks().recover_expired_leases().unwrap(), 1);
     assert_eq!(
         fx.tasks().find_by_id(&short.id).unwrap().status,
-        TaskStatus::Todo
+        TaskStatus::Ready
     );
     assert_eq!(
         fx.tasks().find_by_id(&long.id).unwrap().status,
@@ -342,7 +341,7 @@ fn renewal_is_rejected_for_expired_foreign_or_invalid_leases() {
 }
 
 #[test]
-fn release_returns_the_task_to_todo_for_any_agent_and_retries_succeed() {
+fn release_returns_the_task_to_ready_for_any_agent_and_retries_succeed() {
     let fx = Fx::new();
     let claimed = fx.claimed("t", "a");
     let lease = lease_of(&claimed);
@@ -359,11 +358,11 @@ fn release_returns_the_task_to_todo_for_any_agent_and_retries_succeed() {
             released.lease_expires_at,
             released.updated_at
         ),
-        (TaskStatus::Todo, None, None, None, T0 + 1)
+        (TaskStatus::Ready, None, None, None, T0 + 1)
     );
     assert_eq!(
         (retried.status, retried.updated_at),
-        (TaskStatus::Todo, T0 + 1)
+        (TaskStatus::Ready, T0 + 1)
     );
     let other = fx.agent("b");
     fx.tasks().claim(&claimed.id, &other.id, LEASE).unwrap();
@@ -382,7 +381,7 @@ fn release_accepts_an_expired_lease_until_recovery_but_not_a_completed_one() {
 
     let released = fx.tasks().release(lease_of(&expired)).unwrap();
 
-    assert_eq!(released.status, TaskStatus::Todo);
+    assert_eq!(released.status, TaskStatus::Ready);
     assert!(matches!(
         fx.tasks().release(finished_lease),
         Err(Error::Conflict(_))
@@ -498,7 +497,7 @@ fn claim_next_rejects_invalid_input_and_unknown_agent_without_claiming() {
     }
     assert_eq!(
         fx.tasks().find_by_id(&task.id).unwrap().status,
-        TaskStatus::Todo
+        TaskStatus::Ready
     );
 }
 
@@ -539,7 +538,7 @@ fn retried_claim_next_returns_the_task_its_lease_already_holds() {
     );
     assert_eq!(
         fx.tasks().find_by_id(&second.id).unwrap().status,
-        TaskStatus::Todo
+        TaskStatus::Ready
     );
     // Another agent presenting the same lease ID gets its own task.
     let other = fx.agent("b");

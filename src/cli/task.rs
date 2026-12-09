@@ -1,6 +1,5 @@
-// `peg task ...` commands. Text output is compact for agents reading it; `--json` emits the
-// same fields as JSON. Tasks are named by display key (PEG-14) and agents by name, never
-// by database ID.
+// `task.rs` implements `peg task ...`. Output names tasks by key and agents by name and
+// shows `Task::board_status`, so a task reads as ready only when an agent can claim it.
 
 use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
@@ -33,7 +32,7 @@ pub enum TaskCommand {
     Done(TaskRef),
     /// Change a task's title, description, criteria, priority, or milestone flag.
     Edit(EditArgs),
-    /// Set a task's status: todo, blocked, review, done, or canceled.
+    /// Set a task's status: ready, blocked, review, done, or canceled.
     Status(StatusArgs),
     /// Remove a dependency: `undepend PEG-2 PEG-1` means PEG-2 no longer waits for PEG-1.
     Undepend(DependArgs),
@@ -103,7 +102,7 @@ pub struct EditArgs {
 #[derive(Debug, Args)]
 pub struct StatusArgs {
     pub key: TaskKey,
-    /// todo, blocked, review, done, or canceled. Only `claim` makes a task active.
+    /// ready, blocked, review, done, or canceled. Only `claim` makes a task active.
     #[arg(value_parser = parse_status)]
     pub status: TaskStatus,
 }
@@ -130,19 +129,19 @@ fn parse_priority(s: &str) -> Result<Priority, String> {
 
 fn parse_status(s: &str) -> Result<TaskStatus, String> {
     match s.to_ascii_lowercase().as_str() {
-        "todo" => Ok(TaskStatus::Todo),
+        "ready" => Ok(TaskStatus::Ready),
         "blocked" => Ok(TaskStatus::Blocked),
         "review" | "in_review" => Ok(TaskStatus::InReview),
         "done" => Ok(TaskStatus::Done),
         "canceled" | "cancelled" => Ok(TaskStatus::Canceled),
         "active" => Err("only `peg task claim` makes a task active".to_owned()),
         _ => Err(format!(
-            "invalid status '{s}': expected todo, blocked, review, done, or canceled"
+            "invalid status '{s}': expected ready, blocked, review, done, or canceled"
         )),
     }
 }
 
-/// `Some(None)` for an empty string, which clears an optional field.
+/// Maps an empty string to `Some(None)`, which clears an optional field.
 fn clearable(value: Option<String>) -> Option<Option<String>> {
     value.map(|v| Some(v).filter(|v| !v.is_empty()))
 }
@@ -173,7 +172,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             for prerequisite in &prerequisites {
                 tasks.add_dependency(&task.id, &prerequisite.id)?;
             }
-            let view = TaskSummary::new(&names, &task);
+            let view = TaskSummary::new(&names, &tasks, &task)?;
             session.emit(&view, || view.key.clone())
         }
         TaskCommand::List => {
@@ -260,9 +259,8 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     }
 }
 
-/// Marks `task` done. An active task is completed under its lease, which only the holding
-/// agent (`--agent`) may do; any other task is set done directly, which is how a human
-/// closes work or signs off a milestone.
+/// Marks `task` done. Only the holding `--agent` may finish an active task; any other task
+/// is set done directly, which is how a human closes work or signs off a milestone.
 fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliError> {
     let tasks = session.tasks();
     if task.status != TaskStatus::Active {
@@ -283,7 +281,11 @@ fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliE
 }
 
 fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
-    let views: Vec<TaskSummary> = tasks.iter().map(|t| TaskSummary::new(names, t)).collect();
+    let repo = session.tasks();
+    let views = tasks
+        .iter()
+        .map(|t| TaskSummary::new(names, &repo, t))
+        .collect::<error::Result<Vec<_>>>()?;
     session.emit(&views, || {
         views
             .iter()
@@ -293,7 +295,7 @@ fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), Cl
     })
 }
 
-/// Prints the details of `task`: as JSON with `--json`, else as `text` renders them.
+/// Prints `task`'s details as JSON with `--json`, else as `text` renders them.
 fn print_detail(
     session: &Session,
     names: &Names,
@@ -304,7 +306,12 @@ fn print_detail(
     session.emit(&view, || text(&view))
 }
 
-/// One task in a list.
+/// Returns the status users see for `task`.
+fn shown_status(tasks: &TaskRepository, task: &Task) -> error::Result<TaskStatus> {
+    Ok(task.board_status(&tasks.list_dependencies(&task.id)?))
+}
+
+/// `TaskSummary` is one task in a list.
 #[derive(Serialize)]
 struct TaskSummary {
     key: String,
@@ -318,18 +325,18 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
-    fn new(names: &Names, task: &Task) -> Self {
-        Self {
+    fn new(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
+        Ok(Self {
             key: names.key(task),
             title: task.title.clone(),
-            status: task.status,
+            status: shown_status(tasks, task)?,
             priority: task.priority.label(),
             assignee: names.assignee(task),
             milestone: task.is_milestone,
-        }
+        })
     }
 
-    /// `PEG-24   todo      P1  ACP event listener  (claude@devbox)`
+    /// Formats a list line: `PEG-24   ready     P1  ACP event listener  (claude@devbox)`
     fn line(&self) -> String {
         let mut line = format!(
             "{:<8} {:<9} {}  {}",
@@ -348,14 +355,14 @@ impl TaskSummary {
     }
 }
 
-/// Another task named by a dependency edge.
+/// `TaskLink` is a task named by a dependency edge.
 #[derive(Serialize)]
 struct TaskLink {
     key: String,
     status: TaskStatus,
 }
 
-/// Everything `show` prints about one task.
+/// `TaskDetail` is everything `show` prints about one task.
 #[derive(Serialize)]
 struct TaskDetail {
     #[serde(flatten)]
@@ -375,28 +382,29 @@ struct TaskDetail {
 
 impl TaskDetail {
     fn load(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
-        let links = |list: Vec<Task>| {
+        let links = |list: Vec<Task>| -> error::Result<Vec<TaskLink>> {
             list.iter()
-                .map(|t| TaskLink {
-                    key: names.key(t),
-                    status: t.status,
+                .map(|t| {
+                    Ok(TaskLink {
+                        key: names.key(t),
+                        status: shown_status(tasks, t)?,
+                    })
                 })
                 .collect()
         };
         Ok(Self {
-            summary: TaskSummary::new(names, task),
+            summary: TaskSummary::new(names, tasks, task)?,
             description: task.description.clone(),
             acceptance_criteria: task.acceptance_criteria.clone(),
-            depends_on: links(tasks.list_dependencies(&task.id)?),
-            blocks: links(tasks.list_dependents(&task.id)?),
+            depends_on: links(tasks.list_dependencies(&task.id)?)?,
+            blocks: links(tasks.list_dependents(&task.id)?)?,
             lease_expires_at: task
                 .lease_expires_at
                 .filter(|_| task.status == TaskStatus::Active),
         })
     }
 
-    /// The summary line, dependency lines, then the description and criteria, each
-    /// omitted when empty.
+    /// Renders the summary, dependencies, description, and criteria, skipping empty parts.
     fn text(&self) -> String {
         let links = |list: &[TaskLink]| {
             list.iter()

@@ -1,6 +1,5 @@
-// Building blocks shared by the TUI panels: the panel border, the compact task row, the
-// status palette, and text helpers. Keeping them here makes every panel draw a task the
-// same way.
+// `widgets.rs` holds the drawing helpers `task_list.rs` and `task_details.rs` share: the
+// panel border, task row, status palette, and truncation.
 
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -15,9 +14,10 @@ pub const FOCUS: Color = Color::Indexed(208);
 pub const SELECTED: Color = Color::Indexed(24);
 /// Width of the ID column, enough for `#1234`.
 pub const ID_WIDTH: u16 = 6;
+/// Width of the assignee or prerequisites cue that ends a task row.
 const CUE_WIDTH: u16 = 16;
 
-/// The rounded border every panel draws, highlighted when the panel has focus.
+/// Builds the rounded panel border, colored `FOCUS` when focused.
 pub fn panel(title: &str, focused: bool) -> Block<'static> {
     let color = if focused { FOCUS } else { Color::Reset };
     Block::bordered()
@@ -27,11 +27,8 @@ pub fn panel(title: &str, focused: bool) -> Block<'static> {
         .title(Line::from(title.to_owned()).fg(color).bold())
 }
 
-/// Lays out one task: ID in its status color, title, and a right-aligned cue naming the
-/// assignee or, for an unassigned open task, its unfinished prerequisites after
-/// `waiting_prefix`, each ID in its own status color. The cue is blank otherwise. The
-/// title is truncated so the cue keeps its column. Finished tasks draw the whole row grey
-/// so open work stands out.
+/// Lays out a task row: the colored ID, the title, and a cue naming the assignee or, after
+/// `waiting_prefix`, the unfinished prerequisites. Closed tasks draw grey.
 pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) -> Line<'static> {
     let finished = row.status.is_closed();
     let cue = match (&row.assignee, row.waiting_on.as_slice()) {
@@ -56,7 +53,7 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
     line
 }
 
-/// `prefix` in grey, then each ID in its status color, separated by grey commas.
+/// Renders `prefix` and the comma-separated IDs, each ID in its status color.
 fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
     let grey = Style::new().fg(Color::DarkGray);
     let mut spans = vec![Span::styled(prefix.to_owned(), grey)];
@@ -72,7 +69,7 @@ fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
 pub fn status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Active => "In Progress",
-        TaskStatus::Todo => "Ready",
+        TaskStatus::Ready => "Ready",
         TaskStatus::Blocked => "Blocked",
         TaskStatus::InReview => "Review",
         TaskStatus::Done => "Completed",
@@ -83,7 +80,7 @@ pub fn status_label(status: TaskStatus) -> &'static str {
 pub fn status_color(status: TaskStatus) -> Color {
     match status {
         TaskStatus::Active => Color::Yellow,
-        TaskStatus::Todo => Color::Green,
+        TaskStatus::Ready => Color::Green,
         TaskStatus::Blocked => Color::Red,
         TaskStatus::InReview => Color::Magenta,
         TaskStatus::Done | TaskStatus::Canceled => Color::DarkGray,
@@ -94,8 +91,7 @@ pub fn pad(text: &str, width: u16) -> Span<'static> {
     Span::raw(format!("{text:width$}", width = width as usize))
 }
 
-/// Shortens `spans` to `width` characters in total, keeping each span's style and
-/// ending in `…` when they were cut.
+/// Shortens `spans` to `width` characters, ending in `…` when cut.
 fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     if total <= width {
@@ -117,7 +113,7 @@ fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>>
     kept
 }
 
-/// Shortens `text` to `width` characters, ending in `…` when it was cut.
+/// Shortens `text` to `width` characters, ending in `…` when cut.
 pub fn truncate(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         return text.to_owned();

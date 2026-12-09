@@ -1,9 +1,7 @@
-// Verifies that every SQL statement issued by `ProjectRepository`, `AgentRepository`, and
-// `TaskRepository` reaches rows through an index. One test traces each statement while
-// exercising every repository method, then inspects `EXPLAIN QUERY PLAN` for full scans.
-// The other makes the same calls on a database filled for the worst case and counts the
-// VM steps each statement takes, SQLite's nearest thing to `EXPLAIN ANALYZE`. A plan can
-// name an index and still walk thousands of rows through it; only the count shows that.
+// Verifies that every statement issued by `ProjectRepository`, `AgentRepository`, and
+// `TaskRepository` reaches rows through an index. One test checks `EXPLAIN QUERY PLAN` of
+// each traced statement for full scans. The other counts VM steps per statement on a
+// worst-case database, since a plan can name an index and still walk thousands of rows.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,7 +87,7 @@ fn exercise(fx: &Fx) {
     tasks.release(lease_of(&next)).unwrap();
     tasks.recover_expired_leases().unwrap();
     tasks.remove_dependency(&child.id, &parent.id).unwrap();
-    tasks.update(&parent.id, status(TaskStatus::Todo)).unwrap();
+    tasks.update(&parent.id, status(TaskStatus::Ready)).unwrap();
     tasks.delete(&child.id).unwrap();
     agents.delete("missing").unwrap();
     projects.delete("missing").unwrap();
@@ -100,7 +98,7 @@ fn plan(fx: &Fx, sql: &str) -> Vec<String> {
         .conn
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap();
-    // `raw_query` skips the parameter-count check; EXPLAIN plans with unbound (NULL) parameters.
+    // `raw_query` skips the parameter-count check, so EXPLAIN plans with NULL parameters.
     let mut rows = stmt.raw_query();
     let mut lines = Vec::new();
     while let Some(row) = rows.next().unwrap() {
@@ -226,18 +224,18 @@ const STEP_BUDGET: i32 = 1_500;
 /// The whole-project list, which returns every task in the project.
 const PROJECT_LIST: &str = "WHERE project_id = ?1 ORDER BY status";
 
-/// The candidate scan behind `list_ready` and `claim_next`: every todo task in the
+/// The candidate scan behind `list_ready` and `claim_next`: every ready task in the
 /// project, in claim order, for the claim rules to judge.
-const READY_SCAN: &str = "WHERE project_id = ?1 AND status = 'todo' ORDER BY";
+const READY_SCAN: &str = "WHERE project_id = ?1 AND status = 'ready' ORDER BY";
 
 /// Statements whose work grows with the data by design, exempt from `STEP_BUDGET`: the
-/// project list, and the ready scan, which pays for every blocked todo task ahead of the
-/// first ready one.
+/// project list, and the ready scan, which pays for every blocked task ahead of the first
+/// ready one.
 const UNBOUNDED: &[&str] = &[PROJECT_LIST, READY_SCAN];
 
 /// Fills the database so a statement on the wrong index, or on none, has thousands of
 /// rows to walk: an agent with a long history of done tasks chained by dependencies, as
-/// many todo tasks blocked behind an unsigned milestone, an event per done task, and a
+/// many tasks blocked behind an unsigned milestone, an event per done task, and a
 /// second project of the same size. `exercise` registers the same agent again, so its
 /// claims run as the agent with the history.
 fn fill_worst_case(fx: &Fx) {

@@ -1,4 +1,4 @@
-// `peg project ...` commands.
+// `project.rs` implements `peg project create` and `peg project list`.
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -28,7 +28,7 @@ pub struct CreateArgs {
     pub description: Option<String>,
 }
 
-/// The fields of a project worth printing; the database ID is left out.
+/// `ProjectView` is the printed form of a `Project`, without the database ID.
 #[derive(Serialize)]
 struct ProjectView<'a> {
     prefix: &'a str,

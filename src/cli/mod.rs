@@ -1,8 +1,6 @@
-// CLI module: the clap definition of every `peg` command and the dispatcher that routes a
-// parsed command to its handler. Each command group lives in its own file and owns both
-// its argument structs and its `run` function, so adding a command touches one file here
-// plus one variant below. Handlers share a `Session` (see `session.rs`). The TUI lives in
-// the `tui` module and is only launched from `board`.
+// `cli/mod.rs` defines every `peg` command with clap and dispatches each to its handler.
+// Each command group's file owns its argument structs and `run`, and handlers share a
+// `Session` from `session.rs`.
 
 mod board;
 pub mod key;
@@ -65,7 +63,7 @@ pub enum Command {
     Connect(network::ConnectArgs),
 }
 
-/// Why a command did not complete. `main` prints it to stderr and exits non-zero.
+/// `CliError` is why a command failed. `main` prints it to stderr and exits non-zero.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(transparent)]

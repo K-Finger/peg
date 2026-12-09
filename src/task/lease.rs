@@ -1,9 +1,6 @@
-// Lease operations for tasks: claiming, renewing, releasing, completing, and recovering
-// expired leases. These are `TaskRepository` methods, kept apart from the task CRUD in
-// `repository.rs`.
-//
-// Lease timestamps come only from the server-side `Clock`. Agents never send timestamps,
-// so clock skew between agent machines cannot extend or shorten a lease.
+// `lease.rs` adds the lease methods to `TaskRepository`: claim, renew, release, complete, and
+// expired-lease recovery. Lease timestamps come only from the server `Clock`, so clock skew
+// between agent machines cannot extend or shorten a lease.
 
 use rusqlite::params;
 
@@ -16,15 +13,10 @@ use super::repository::{MAX_LEASE_SECS, TaskRepository};
 use super::rules::{self, Candidate};
 
 impl TaskRepository<'_> {
-    /// Atomically claims a task for an agent and returns it with a fresh lease. The claim
-    /// rules are checked in the same write transaction as the claim, so a dependency added
-    /// after `list_ready` blocks it.
-    ///
-    /// A repeated claim by the agent that holds a live lease returns that lease unchanged,
-    /// which makes a retry after a lost response safe. Fails with `Conflict` naming the
-    /// first claim rule the task breaks, `InvalidInput` unless `lease_duration_secs` is
-    /// between 1 and `MAX_LEASE_SECS` or for an unknown agent, and `NotFound` when the task
-    /// does not exist.
+    /// Claims `task_id` for `agent_id` under a new lease, checking `CLAIM_RULES` in the same
+    /// transaction. A retry by the current holder returns its live lease unchanged. Fails with
+    /// `Conflict` naming the broken rule, `InvalidInput` for a lease outside
+    /// 1..=`MAX_LEASE_SECS` or an unknown agent, and `NotFound` for a missing task.
     pub fn claim(&self, task_id: &str, agent_id: &str, lease_duration_secs: i64) -> Result<Task> {
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
@@ -49,14 +41,10 @@ impl TaskRepository<'_> {
         .map_err(|e| e.explain_foreign_key(unknown_agent(agent_id)))
     }
 
-    /// Atomically claims the project's next ready task, the first one `list_ready` returns,
-    /// under the agent-generated `lease_id`, or returns `None` when no task is ready.
-    ///
-    /// Agents calling this concurrently never contend for the same task. A retry with the
-    /// same `lease_id` after a lost response returns the task that lease already holds
-    /// instead of claiming another, so an agent generates a fresh UUID for each new claim.
-    /// Fails with `InvalidInput` for a blank `lease_id`, a `lease_duration_secs` outside
-    /// 1 to `MAX_LEASE_SECS`, or an unknown agent.
+    /// Claims the first task `list_ready` returns under `lease_id`, or returns `None` when
+    /// none is ready. A retry with the same `lease_id` returns the task it already holds,
+    /// so each new claim needs a fresh UUID. Fails with `InvalidInput` for a blank `lease_id`,
+    /// a lease outside 1..=`MAX_LEASE_SECS`, or an unknown agent.
     pub fn claim_next(
         &self,
         project_id: &str,
@@ -67,8 +55,7 @@ impl TaskRepository<'_> {
         validate::non_blank("lease id", lease_id)?;
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
-        // The lookup, the rule checks, and the claim share a write transaction, so
-        // concurrent claims cannot take the same task.
+        // One write transaction keeps concurrent claims from taking the same task.
         db::immediate(self.conn, || {
             self.check_agent(agent_id)?;
             let held = db::query_opt(
@@ -89,12 +76,10 @@ impl TaskRepository<'_> {
         })
     }
 
-    /// Extends a live lease to `lease_duration_secs` from now on the server clock and keeps
-    /// its lease ID, so an agent can hold a task longer than one lease by renewing before
-    /// expiry. Repeating a renewal extends the lease again. Fails with `Conflict` once the
-    /// lease has expired or ended or when its agent does not hold it, `NotFound` when the
-    /// task does not exist, and `InvalidInput` unless `lease_duration_secs` is between 1
-    /// and `MAX_LEASE_SECS`.
+    /// Extends a live lease to expire `lease_duration_secs` from now, keeping its lease ID.
+    /// Each repeat extends it again. Fails with `Conflict` when the lease expired, ended, or
+    /// belongs to another agent, `NotFound` for a missing task, and `InvalidInput` for a lease
+    /// outside 1..=`MAX_LEASE_SECS`.
     pub fn renew(&self, lease: Lease<'_>, lease_duration_secs: i64) -> Result<Task> {
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
@@ -116,17 +101,15 @@ impl TaskRepository<'_> {
         )
     }
 
-    /// Returns a leased task to todo and unassigns it, for an agent that cannot finish it.
-    ///
-    /// The holder may release an expired lease that recovery has not yet reclaimed, since
-    /// no other agent can hold the task before then. Repeating a release returns the task
-    /// unchanged while no lease holds it. Fails with `Conflict` when another lease or agent
-    /// holds the task or this lease completed it, and `NotFound` when the task does not
-    /// exist.
+    /// Returns a leased task to ready and unassigns it. The holder may release an expired
+    /// lease that recovery has not reclaimed, since no other agent can claim the task first.
+    /// Repeating a release returns the task unchanged while no lease holds it. Fails with
+    /// `Conflict` when another lease or agent holds the task or this lease completed it, and
+    /// `NotFound` for a missing task.
     pub fn release(&self, lease: Lease<'_>) -> Result<Task> {
         self.write_or_replay(
             "UPDATE tasks
-             SET status = 'todo', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
+             SET status = 'ready', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
              WHERE id = ?2 AND status = 'active' AND claimed_by = ?3 AND lease_id = ?4
              RETURNING *",
             params![self.clock.now(), lease.task_id, lease.agent_id, lease.lease_id],
@@ -136,10 +119,10 @@ impl TaskRepository<'_> {
         )
     }
 
-    /// Completes an active task. Requires the current, unexpired lease and the agent that
-    /// holds it, so a stale agent cannot complete a task that expired or moved to another
-    /// agent, even when both present the same lease ID. A repeated completion by the agent
-    /// and lease that completed the task returns the task unchanged.
+    /// Marks an active task done. Repeating a completion with the same agent and lease returns
+    /// the task unchanged. Fails with `Conflict` unless the lease is unexpired and held by
+    /// `lease.agent_id`, so a stale agent cannot complete a reassigned task even with the same
+    /// lease ID, and `NotFound` for a missing task.
     pub fn complete(&self, lease: Lease<'_>) -> Result<Task> {
         self.write_or_replay(
             "UPDATE tasks
@@ -163,21 +146,21 @@ impl TaskRepository<'_> {
         )
     }
 
-    /// Returns active tasks whose lease has expired to todo and unassigns them.
-    /// A lease expires at `lease_expires_at`, the same instant `complete` stops accepting it.
+    /// Returns expired active tasks to ready, unassigns them, and returns how many it reset.
+    /// A lease expires at `lease_expires_at`, the instant `complete` stops accepting it.
     pub fn recover_expired_leases(&self) -> Result<u64> {
         let count = db::execute(
             self.conn,
             "UPDATE tasks
-             SET status = 'todo', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
+             SET status = 'ready', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
              WHERE status = 'active' AND lease_expires_at <= ?1",
             [self.clock.now()],
         )?;
         Ok(count as u64)
     }
 
-    /// Makes `task_id` active under a new lease. Callers check the claim rules first, in
-    /// the same transaction.
+    /// Makes `task_id` active under a new lease. Callers check `CLAIM_RULES` first in the same
+    /// transaction.
     fn start_lease(
         &self,
         task_id: &str,

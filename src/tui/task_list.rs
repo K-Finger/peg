@@ -1,6 +1,5 @@
-// The [1] Tasks panel: tasks grouped by status into collapsible sections, one compact row
-// per task. `TaskList` owns the rows, which groups are collapsed, and the cursor; `render`
-// draws it into any area. It knows nothing about the database: `board` builds `TaskRow`s.
+// `task_list.rs` is the [1] Tasks panel. `TaskList` groups `TaskRow`s into collapsible
+// status sections. `cli::board` builds the rows.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -15,13 +14,11 @@ use crate::task::model::TaskStatus;
 /// Indent of task rows under their section header.
 const ROW_INDENT: u16 = 3;
 
-/// Status sections in display order, with whether each starts collapsed. Work awaiting
-/// human review comes first, finished work sinks to the bottom, and canceled tasks stay
-/// out of the way until asked for.
+/// Status sections in display order, with whether each starts collapsed.
 const SECTIONS: [(TaskStatus, bool); 6] = [
     (TaskStatus::InReview, false),
     (TaskStatus::Active, false),
-    (TaskStatus::Todo, false),
+    (TaskStatus::Ready, false),
     (TaskStatus::Blocked, false),
     (TaskStatus::Done, false),
     (TaskStatus::Canceled, true),
@@ -30,8 +27,7 @@ const SECTIONS: [(TaskStatus, bool); 6] = [
 /// `TaskRow` is the slice of a task the list displays.
 #[derive(Debug, Clone)]
 pub struct TaskRow {
-    /// Short ID such as `#14`. Every row shares the board's project, so the prefix is
-    /// left off.
+    /// Short ID such as `#14`, since every row shares the board's project.
     pub id: String,
     pub title: String,
     pub status: TaskStatus,
@@ -41,21 +37,22 @@ pub struct TaskRow {
     pub waiting_on: Vec<TaskLink>,
 }
 
-/// `TaskLink` names another task by display ID, colored by its status. A task in another
-/// project keeps its prefix, such as `API-3`.
+/// `TaskLink` names another task, colored by its status. A task in another project keeps
+/// its prefix, such as `API-3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskLink {
     pub id: String,
     pub status: TaskStatus,
 }
 
+/// `Section` holds the rows of one status and whether they are hidden.
 struct Section {
     status: TaskStatus,
     rows: Vec<TaskRow>,
     collapsed: bool,
 }
 
-/// One visible entry of the list: a section header or a task inside an expanded section.
+/// `Entry` is one visible line, by section and row index: a header or an expanded task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Header(usize),
@@ -69,8 +66,7 @@ pub struct TaskList {
 }
 
 impl TaskList {
-    /// Groups `rows` into status sections, keeping their order within each section, and
-    /// selects the first task. Empty sections are omitted.
+    /// Groups `rows` into non-empty status sections and selects the first task.
     pub fn new(rows: Vec<TaskRow>) -> Self {
         let mut list = Self {
             sections: group(rows, &[]),
@@ -84,9 +80,8 @@ impl TaskList {
         list
     }
 
-    /// Replaces the rows with a fresh load, keeping which sections are collapsed and the
-    /// cursor on the same task, or the same section header. When that task is gone the
-    /// cursor keeps its position, clamped to the new list.
+    /// Replaces the rows, keeping collapsed sections and the cursor on the same task or
+    /// header. When that entry is gone, the cursor keeps its index.
     pub fn set_rows(&mut self, rows: Vec<TaskRow>) {
         let cursor = self.cursor_entry().map(|entry| match entry {
             Entry::Task(s, r) => Ok(self.sections[s].rows[r].id.clone()),
@@ -113,8 +108,7 @@ impl TaskList {
         self.state.select(same.or(clamped));
     }
 
-    /// Moves the cursor to the task with display ID `id`, expanding its section. Returns
-    /// false, leaving the cursor alone, when no row has that ID.
+    /// Selects the task with ID `id`, expanding its section. Returns false when no row has it.
     pub fn select(&mut self, id: &str) -> bool {
         let found = self.sections.iter().enumerate().find_map(|(s, section)| {
             let r = section.rows.iter().position(|row| row.id == id)?;
@@ -129,7 +123,7 @@ impl TaskList {
         true
     }
 
-    /// The task under the cursor, or `None` when the cursor is on a section header.
+    /// Returns the selected task, or `None` on a section header.
     pub fn selected(&self) -> Option<&TaskRow> {
         match self.cursor_entry()? {
             Entry::Task(s, r) => Some(&self.sections[s].rows[r]),
@@ -150,7 +144,7 @@ impl TaskList {
         self.state.select(Some(target));
     }
 
-    /// Collapses or expands the section under the cursor, leaving the cursor on its header.
+    /// Toggles the section under the cursor and moves the cursor to its header.
     pub fn toggle_section(&mut self) {
         let Some(line) = self.cursor_entry() else {
             return;
@@ -202,8 +196,8 @@ impl TaskList {
     }
 }
 
-/// Splits `rows` into the non-empty status sections, keeping row order. A section's
-/// collapsed state comes from `collapsed`, falling back to its default in `SECTIONS`.
+/// Splits `rows` into non-empty sections, taking each one's collapsed state from
+/// `collapsed` or `SECTIONS`.
 fn group(rows: Vec<TaskRow>, collapsed: &[(TaskStatus, bool)]) -> Vec<Section> {
     SECTIONS
         .iter()

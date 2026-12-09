@@ -1,4 +1,5 @@
-// `peg serve` and `peg connect`: the central server and remote client entry points.
+// `network.rs` defines `peg serve` (central server) and `peg connect` (remote client).
+// Both return `CliError::NotImplemented` for now.
 
 use clap::Args;
 

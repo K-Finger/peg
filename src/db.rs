@@ -1,11 +1,9 @@
-// Database connection setup, schema initialization, and query helpers for the embedded SQLite store.
-// Every peg process (server, CLI, TUI) opens a connection through `open()` or `open_in_memory()`.
-// The repositories in `project`, `task`, and `agent` map rows through `FromRow` and run
-// statements through `query_all`, `query_opt`, and `immediate`.
+// `db.rs` opens SQLite connections, applies `schema.sql`, and provides query helpers.
+// The server, CLI, and TUI connect through `open` or `open_in_memory`. The `project`, `task`,
+// and `agent` repositories map rows with `FromRow` and run statements through these helpers.
 //
-// A server should send every write through one connection and serve reads from others.
-// SQLite's busy wait is unfair: connections writing in tight loops can starve another
-// connection past its busy timeout, which then fails with `SQLITE_BUSY`.
+// A server should send every write through one connection. SQLite's busy wait is unfair, so
+// tight write loops can starve another connection past its busy timeout (`SQLITE_BUSY`).
 
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, Params, Row, Statement, Transaction, TransactionBehavior};
@@ -15,20 +13,18 @@ use crate::validate;
 
 const SCHEMA: &str = include_str!("../schema.sql");
 
-/// Version of `schema.sql`, stored in every database file as `PRAGMA user_version`. Bump
-/// it with each schema change: `CREATE TABLE IF NOT EXISTS` leaves the tables of an older
-/// file on their old definitions, so `open` refuses a file stamped with another version.
-const SCHEMA_VERSION: i64 = 2;
+/// `SCHEMA_VERSION` is stored in each database file as `PRAGMA user_version`. Bump it with
+/// every schema change: `CREATE TABLE IF NOT EXISTS` leaves an older file's tables unchanged,
+/// so `open` rejects a file stamped with another version.
+const SCHEMA_VERSION: i64 = 3;
 
-/// Prepared statements kept per connection. The repositories issue about 40 distinct
-/// statements, and rusqlite's default of 16 would re-prepare most of them on a busy server.
+/// The repositories issue about 40 distinct statements. Rusqlite's default cache of 16
+/// would re-prepare most of them on a busy server.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
-/// Opens a SQLite database at `path` and initializes the schema.
-/// Reopening an existing database is safe because the schema uses `IF NOT EXISTS`.
-/// Fails with `SchemaVersion` for a database created under another schema version, and
-/// with `InvalidInput` for a blank path, which SQLite would open as a temporary database
-/// that is discarded on close.
+/// Opens the SQLite database at `path` and applies the schema. Reopening is safe.
+/// Fails with `SchemaVersion` for a database from another schema version, and with
+/// `InvalidInput` for a blank path, which SQLite would open as a discarded temporary database.
 pub fn open(path: &str) -> Result<Connection> {
     validate::non_blank("database path", path)?;
     initialize(Connection::open(path)?, path)
@@ -39,18 +35,17 @@ pub fn open_in_memory() -> Result<Connection> {
     open(":memory:")
 }
 
-/// Writes a consistent snapshot of the database to a new file at `path`, safe while other
-/// connections write. Fails if `path` is blank or exists, or `conn` has an open transaction.
+/// Writes a consistent snapshot to a new file at `path`, even while other connections write.
+/// Fails if `path` is blank or exists, or if `conn` has an open transaction.
 pub fn backup(conn: &Connection, path: &str) -> Result<()> {
     validate::non_blank("backup path", path)?;
     conn.execute("VACUUM INTO ?1", [path])?;
     Ok(())
 }
 
-/// Checks the schema version, then applies per-connection pragmas and creates missing
-/// tables and indexes. A database without tables is new: it is stamped with
-/// `SCHEMA_VERSION` before any table exists, so a concurrent first open never finds
-/// tables without a version.
+/// Checks the schema version, then applies pragmas and creates missing tables and indexes.
+/// A database without tables gets `SCHEMA_VERSION` before its first table, so a concurrent
+/// first open never finds unversioned tables.
 fn initialize(conn: Connection, path: &str) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     let (found, is_new): (i64, bool) = conn.query_row(
@@ -71,14 +66,14 @@ fn initialize(conn: Connection, path: &str) -> Result<Connection> {
     Ok(conn)
 }
 
-/// `FromRow` builds a domain value from a result row by column name.
-/// Name-based lookup lets queries select `*` or `RETURNING *` without positional coupling.
+/// `FromRow` builds a domain value from a result row by column name, so queries can select
+/// `*` or `RETURNING *` without depending on column positions.
 pub(crate) trait FromRow: Sized {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
 }
 
-/// Implements `FromRow` for a struct whose field names match its column names. List the
-/// fields in table order: `next_column` then finds each one where it looks first.
+/// Implements `FromRow` for a struct whose fields match its column names. Listing fields in
+/// table order lets `next_column` find each one at its expected position.
 macro_rules! impl_from_row {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $crate::db::FromRow for $ty {
@@ -93,12 +88,10 @@ macro_rules! impl_from_row {
 }
 pub(crate) use impl_from_row;
 
-/// Reads the column called `name` from `row` and moves `position` to the next column.
+/// Reads the column `name` from `row` and advances `position`.
 ///
-/// `position` is where the column sits when a query selects `*` and the struct lists its
-/// fields in table order, so the usual read compares one column name. Reading by name
-/// alone searches every column for every field, which was most of the cost of mapping a
-/// row. A column that sits anywhere else is still found by name.
+/// Checking the column at `position` first avoids searching every column per field, which
+/// dominated row-mapping cost. A column at any other position is still found by name.
 pub(crate) fn next_column<T: FromSql>(
     row: &Row<'_>,
     position: &mut usize,
@@ -114,7 +107,7 @@ pub(crate) fn next_column<T: FromSql>(
 }
 
 /// Declares a text-backed enum with `as_str`, `FromStr`, and SQLite conversions.
-/// Unknown strings fail to parse instead of silently mapping to a default variant.
+/// Unknown strings fail to parse instead of mapping to a default variant.
 macro_rules! sql_enum {
     ($(#[$meta:meta])* $vis:vis enum $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -196,9 +189,8 @@ pub(crate) fn query_opt<T: FromRow>(
 /// Runs a cached statement and maps its first row with `map`, or returns `None` when no
 /// row matches.
 ///
-/// Steps the statement to its end before returning. An autocommit write with `RETURNING`
-/// commits on its last step, so stopping at the first row would hand back a row whose
-/// commit can still fail unreported.
+/// Steps the statement to its end because an autocommit `RETURNING` write commits on its
+/// last step. Stopping at the first row could hide a failed commit.
 pub(crate) fn first_row<T>(
     conn: &Connection,
     sql: &str,
@@ -215,7 +207,7 @@ pub(crate) fn first_row<T>(
     Ok(Some(first))
 }
 
-/// Runs `f` inside a `BEGIN IMMEDIATE` transaction and commits when it succeeds.
+/// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
 /// Taking the write lock up front serializes check-then-write sequences across connections.
 pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -224,13 +216,13 @@ pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> 
     Ok(value)
 }
 
-/// Returns a new UUIDv7 primary key. The time-ordered prefix keeps B-tree inserts local.
+/// Returns a new UUIDv7 primary key, whose time-ordered prefix keeps B-tree inserts local.
 pub(crate) fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-/// Splits a nullable-field patch into a "field is present" flag and its new value.
-/// SQL pairs the flag with `IIF` so `Some(None)` clears a column and `None` keeps it.
+/// Splits a nullable-field patch into a presence flag and its new value. SQL pairs the flag
+/// with `IIF`, so `Some(None)` clears a column and `None` keeps it.
 pub(crate) fn patch<T>(field: Option<Option<T>>) -> (bool, Option<T>) {
     (field.is_some(), field.flatten())
 }

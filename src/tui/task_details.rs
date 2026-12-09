@@ -1,8 +1,5 @@
-// The [2] Task Details panel: everything about the selected task, as one scrollable list
-// of lines. The header gives the ID, title, status, priority, and assignee, followed by
-// the description, dependencies, blocking tasks, and acceptance criteria, each hidden
-// when empty. A line cursor scrolls the panel, and on a dependency or blocking row it
-// names a task the board can jump to. Like `TaskList`, it renders plain view data.
+// `task_details.rs` is the [2] Task Details panel. `TaskDetails` shows one `TaskDetail` as
+// scrollable lines. `Board` selects the task named by the row under its cursor.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -15,8 +12,9 @@ use super::task_list::TaskRow;
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
 
+/// Color of section headings.
 const HEADING: Color = Color::LightBlue;
-/// Line prefixes whose wrapped continuation lines indent to align with the text after them.
+/// Prefixes whose wrapped lines indent to align with the text after them.
 const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
 
 /// `TaskDetail` is everything the panel shows about one task.
@@ -28,12 +26,11 @@ pub struct TaskDetail {
     pub acceptance_criteria: Option<String>,
     /// Prerequisites, unfinished first.
     pub dependencies: Vec<TaskRow>,
-    /// Tasks that depend on this one. Each row's `waiting_on` lists the prerequisites it
-    /// still needs besides this task.
+    /// Tasks that depend on this one, each `waiting_on` its other unfinished prerequisites.
     pub blocking: Vec<TaskRow>,
 }
 
-/// What a line of the panel holds, which decides whether the cursor can rest on it.
+/// `Kind` is what a `DetailLine` holds. The cursor rests only on text and task rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Blank,
@@ -43,6 +40,7 @@ enum Kind {
     Task(String),
 }
 
+/// `DetailLine` is one rendered line of the panel.
 struct DetailLine {
     kind: Kind,
     line: Line<'static>,
@@ -77,19 +75,18 @@ impl DetailLine {
         }
     }
 
-    /// Whether the cursor can rest here: text and task rows, not blanks or headings.
     fn selectable(&self) -> bool {
         matches!(self.kind, Kind::Text | Kind::Task(_))
     }
 }
 
-/// `TaskDetails` is the state of the details panel: the cursor and scroll position, and
-/// which task they belong to.
+/// `TaskDetails` is the details panel's cursor and scroll position for one task.
 #[derive(Default)]
 pub struct TaskDetails {
     state: ListState,
-    /// Inner width at the last render, which the cursor needs to know how text wraps.
+    /// Inner width from the last render, which `move_cursor` and `target` wrap to.
     width: u16,
+    /// ID of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
 }
 
@@ -98,8 +95,7 @@ impl TaskDetails {
         Self::default()
     }
 
-    /// Points the panel at `detail`. A different task resets the cursor and scroll to the
-    /// top; the same task, reloaded, keeps them.
+    /// Points the panel at `detail`, resetting the cursor when the task changes.
     pub fn show(&mut self, detail: Option<&TaskDetail>) {
         let id = detail.map(|d| d.row.id.clone());
         if id == self.shown {
@@ -125,7 +121,7 @@ impl TaskDetails {
         }
     }
 
-    /// The display ID of the task named by the line under the cursor, if any.
+    /// Returns the ID of the task the cursor line names.
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match &lines.get(self.state.selected()?)?.kind {
@@ -134,8 +130,7 @@ impl TaskDetails {
         }
     }
 
-    /// Draws the panel into `area`. With no task selected only the border is drawn. The
-    /// cursor line is highlighted only while the panel has focus.
+    /// Draws the panel into `area`, highlighting the cursor line only while focused.
     pub fn render(
         &mut self,
         frame: &mut Frame,
@@ -194,8 +189,7 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
     lines
 }
 
-/// The ID and status, with the assignee right-aligned, then the title wrapped to the
-/// full width, a blank line, and the priority.
+/// Lays out the ID, status, and assignee, then the wrapped title and the priority.
 fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
     let color = status_color(row.status);
     let left = vec![
@@ -261,8 +255,7 @@ fn priority_color(priority: Priority) -> Color {
     }
 }
 
-/// Word-wraps `text` to `width` columns, keeping its line breaks. Words longer than a
-/// line are split, and lines starting with a bullet or checkbox get a hanging indent.
+/// Word-wraps `text` to `width` columns, giving bullets and checkboxes a hanging indent.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     text.lines()

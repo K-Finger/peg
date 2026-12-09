@@ -1,7 +1,5 @@
-// Persistence layer for tasks. Owns the SQL for task CRUD on the `tasks` table and the
-// helpers the other task files build on. `TaskRepository` gets its lease operations
-// (claim, renew, release, complete, recovery) in `lease.rs` and its dependency edges and
-// cycle detection in `dependency.rs`.
+// `repository.rs` defines `TaskRepository` with task CRUD on the `tasks` table and the helpers
+// that `lease.rs` (leases and recovery) and `dependency.rs` (edges and cycle detection) build on.
 
 use rusqlite::{Connection, OptionalExtension, Params, named_params, params};
 
@@ -35,14 +33,14 @@ impl_from_row!(Task {
     completed_at,
 });
 
-/// Ready tasks an agent-facing caller should request per `list_ready` call.
+/// Number of ready tasks agent-facing callers request per `list_ready` call.
 pub const DEFAULT_READY_LIMIT: u32 = 10;
 
-/// Longest lease a claim or renewal may ask for, in seconds (30 minutes). An agent that
-/// needs longer renews before expiry, so a crashed agent holds a task for at most this long.
+/// Longest lease a claim or renewal accepts, in seconds. Longer work renews before expiry,
+/// so a crashed agent holds a task for at most 30 minutes.
 pub const MAX_LEASE_SECS: i64 = 30 * 60;
 
-/// `TaskRepository` provides CRUD and coordination operations for tasks.
+/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges.
 pub struct TaskRepository<'a> {
     pub(super) conn: &'a Connection,
     pub(super) clock: &'a dyn Clock,
@@ -57,13 +55,10 @@ impl<'a> TaskRepository<'a> {
         Self { conn, clock }
     }
 
-    /// Inserts a new task and assigns the project's next sequence number in one transaction.
-    /// A failed insert rolls back the sequence increment, so numbers stay gapless.
-    ///
-    /// A client-supplied `input.id` makes the create idempotent: repeating it returns the
-    /// existing task without consuming a sequence number. Fails with `Conflict` when that
-    /// ID belongs to a task with a different project, title, or milestone flag, and with
-    /// `InvalidInput` for a blank title or a parent that is missing or in another project.
+    /// Inserts a task with the project's next sequence number in one transaction, so a failed
+    /// insert leaves numbering gapless. Repeating a client-supplied `input.id` returns the
+    /// existing task. Fails with `Conflict` when that ID has a different project, title, or
+    /// milestone flag, and `InvalidInput` for a blank title or a missing or cross-project parent.
     pub fn create(&self, input: CreateTask) -> Result<Task> {
         validate::non_blank("title", &input.title)?;
         db::immediate(self.conn, || {
@@ -134,25 +129,23 @@ impl<'a> TaskRepository<'a> {
         .ok_or_else(|| Error::NotFound(format!("task '{prefix}-{sequence}'")))
     }
 
-    /// Returns up to `limit` tasks an agent may claim under `rules::CLAIM_RULES`, in claim
-    /// order: priority, then creation time. A parent task is ready regardless of its
-    /// subtasks; dependencies order them when that matters.
+    /// Returns up to `limit` claimable tasks by priority, then creation time. Subtasks do
+    /// not block their parent.
     pub fn list_ready(&self, project_id: &str, limit: u32) -> Result<Vec<Task>> {
-        // Only todo tasks can pass the claim rules, so the query fetches just those through
-        // the board index. The rules still decide.
+        // Only stored-ready tasks can pass `CLAIM_RULES`, so the board index narrows the scan.
         self.filter_with_prerequisites(
-            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'todo' ORDER BY priority, created_at",
+            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'ready' ORDER BY priority, created_at",
             project_id,
             limit as usize,
             |candidate| rules::broken_rule(candidate).is_none(),
         )
     }
 
-    /// Returns the milestones a human can sign off now: todo milestones whose prerequisites
-    /// are all finished, ordered by priority then creation time.
+    /// Returns unstarted milestones whose prerequisites are finished, by priority then
+    /// creation time.
     pub fn list_awaiting_sign_off(&self, project_id: &str) -> Result<Vec<Task>> {
         self.filter_with_prerequisites(
-            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'todo' AND is_milestone = 1
+            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'ready' AND is_milestone = 1
              ORDER BY priority, created_at",
             project_id,
             usize::MAX,
@@ -160,16 +153,11 @@ impl<'a> TaskRepository<'a> {
         )
     }
 
-    /// Applies the `Some` fields of `input` and returns the updated task.
-    ///
-    /// Fields absent from `input` are never written, so a concurrent `claim` is not
-    /// overwritten. A status change ends any lease, and a change to `Todo` also clears
-    /// `claimed_by` so no agent is assigned any more. Entering `Done` stamps
-    /// `completed_at` and leaving `Done` clears it. Setting the current status is not a
-    /// change and keeps the lease. Fails with `InvalidInput` for `Active`, which only
-    /// `claim` may set, and for a blank title. Fails with `Conflict` when it would sign off
-    /// a milestone, by moving it to `Done`, while one of its prerequisites is unfinished,
-    /// or would make an active task a milestone, which its agent could then complete.
+    /// Applies the `Some` fields of `input` and returns the updated task. Changing to a
+    /// different status ends any lease, `Ready` also unassigns the agent, and entering or
+    /// leaving `Done` sets or clears `completed_at`. Fails with `InvalidInput` for `Active` or a
+    /// blank title, and `Conflict` for signing off a milestone with an unfinished prerequisite
+    /// or making an active task a milestone.
     pub fn update(&self, id: &str, input: UpdateTask) -> Result<Task> {
         if input.status == Some(TaskStatus::Active) {
             return Err(Error::InvalidInput(
@@ -179,8 +167,7 @@ impl<'a> TaskRepository<'a> {
         if let Some(title) = &input.title {
             validate::non_blank("title", title)?;
         }
-        // The check and the write share a write transaction, so the task cannot change
-        // between them.
+        // One write transaction keeps the task from changing between check and write.
         db::immediate(self.conn, || {
             let task = self.find_by_id(id)?;
             self.check_milestone(&task, &input)?;
@@ -188,8 +175,7 @@ impl<'a> TaskRepository<'a> {
             let (set_criteria, criteria) = patch(input.acceptance_criteria);
             let (set_branch, branch) = patch(input.git_branch);
             let (set_worktree, worktree) = patch(input.git_worktree);
-            // SET expressions read the row's old values, so `status` on the right-hand side
-            // is the status before this update.
+            // SET expressions read the old row, so `status` on the right is the prior status.
             db::query_one(
                 self.conn,
                 "UPDATE tasks SET
@@ -201,7 +187,7 @@ impl<'a> TaskRepository<'a> {
                     git_branch = IIF(:set_branch, :branch, git_branch),
                     git_worktree = IIF(:set_worktree, :worktree, git_worktree),
                     status = COALESCE(:status, status),
-                    claimed_by = IIF(:status = 'todo', NULL, claimed_by),
+                    claimed_by = IIF(:status = 'ready', NULL, claimed_by),
                     lease_id = IIF(COALESCE(:status, status) = status, lease_id, NULL),
                     lease_expires_at = IIF(COALESCE(:status, status) = status, lease_expires_at, NULL),
                     completed_at = CASE
@@ -221,10 +207,9 @@ impl<'a> TaskRepository<'a> {
         })
     }
 
-    /// Deletes a task by ID and cascades to its dependency edges. Returns true if removed.
-    /// Fails with `Conflict` while subtasks still reference the task, while an agent holds
-    /// the task as active, or for a milestone that tasks depend on, because the cascade
-    /// would release them.
+    /// Deletes a task and its dependency edges, returning false when no task has `id`. Fails
+    /// with `Conflict` for an active task, a task with subtasks, or a milestone with
+    /// dependents, since the cascade would unblock them.
     pub fn delete(&self, id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
             let deleted = db::execute(
@@ -260,13 +245,13 @@ impl<'a> TaskRepository<'a> {
         )
     }
 
-    /// Looks a task up by its primary key, or returns `None` when no task has that ID.
+    /// Returns the task with `id`, or `None`.
     fn lookup(&self, id: &str) -> Result<Option<Task>> {
         db::query_opt(self.conn, "SELECT * FROM tasks WHERE id = ?1", [id])
     }
 
-    /// Requires `parent_id` to name an existing task in `project_id`. Runs inside the create
-    /// transaction before the insert, so a task can never name itself as its parent.
+    /// Requires `parent_id` to name an existing task in `project_id`. `create` runs it before
+    /// the insert, so a task can never name itself as its parent.
     fn check_parent(&self, parent_id: &str, project_id: &str) -> Result<()> {
         let parent_project: Option<String> = self
             .conn
@@ -284,9 +269,8 @@ impl<'a> TaskRepository<'a> {
         }
     }
 
-    /// Runs `sql`, which selects candidate tasks of `project_id` in order, and returns the
-    /// first `limit` of them that `keep` accepts once their prerequisites are loaded.
-    /// Candidates are read one at a time, so the scan stops as soon as `limit` are kept.
+    /// Returns the first `limit` tasks from `sql` that `keep` accepts, loading each one's
+    /// prerequisites and stopping the scan once `limit` are kept.
     pub(super) fn filter_with_prerequisites(
         &self,
         sql: &str,
@@ -313,8 +297,8 @@ impl<'a> TaskRepository<'a> {
         Ok(kept)
     }
 
-    /// Rejects an `update` that would leave `task` an active milestone, which its agent
-    /// could then complete, or sign a milestone off while a prerequisite is unfinished.
+    /// Rejects an `update` that makes an active task a milestone, which its agent could then
+    /// complete, or signs off a milestone with an unfinished prerequisite.
     fn check_milestone(&self, task: &Task, input: &UpdateTask) -> Result<()> {
         if !input.is_milestone.unwrap_or(task.is_milestone) {
             return Ok(());
@@ -333,9 +317,9 @@ impl<'a> TaskRepository<'a> {
         Err(Error::Conflict(format!("task '{}' {reason}", task.id)))
     }
 
-    /// Runs a guarded `UPDATE ... RETURNING *`. When the guard rejects the write, returns
-    /// the current task if `replay` recognizes the call as a retry of a write that already
-    /// succeeded, and otherwise `Conflict` with the reason `conflict` gives for that task.
+    /// Runs a guarded `UPDATE ... RETURNING *`. When the guard rejects it, returns the current
+    /// task if `replay` accepts the call as a retry of an applied write, and otherwise
+    /// `Conflict` with the reason from `conflict`.
     pub(super) fn write_or_replay(
         &self,
         sql: &str,
