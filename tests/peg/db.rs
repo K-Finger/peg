@@ -39,23 +39,6 @@ fn open_reopens_existing_database_without_reapplying_schema() {
 }
 
 #[test]
-fn open_refuses_a_database_from_another_schema_version() {
-    // Clearing the stamp leaves the file as an older build would have written it.
-    let (_dir, path) = temp_db();
-    peg::db::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", 0)
-        .unwrap();
-
-    let result = peg::db::open(&path);
-
-    assert!(
-        matches!(result, Err(Error::SchemaVersion { found: 0, .. })),
-        "{result:?}"
-    );
-}
-
-#[test]
 fn open_and_backup_reject_a_blank_path() {
     let fx = Fx::new();
 

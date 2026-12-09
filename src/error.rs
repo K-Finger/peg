@@ -22,13 +22,6 @@ pub enum Error {
 
     #[error("cycle detected: adding this dependency would create a circular chain")]
     CyclicDependency,
-
-    #[error("database '{path}' has schema version {found}, expected {expected}; recreate it")]
-    SchemaVersion {
-        path: String,
-        found: i64,
-        expected: i64,
-    },
 }
 
 impl From<rusqlite::Error> for Error {

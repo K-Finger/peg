@@ -12,7 +12,6 @@
 
 -- `db::open` runs this file on every connection. Pragmas other than journal_mode are
 -- per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
--- Bump SCHEMA_VERSION in src/db.rs with every table or index change below.
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
