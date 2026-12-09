@@ -135,7 +135,7 @@ impl TaskRepository<'_> {
         );
         if !fields.is_empty() {
             self.record(
-                &self.actor,
+                self.actor,
                 after,
                 EventType::TaskUpdated,
                 Value::Object(fields),
@@ -143,7 +143,7 @@ impl TaskRepository<'_> {
         }
         if before.priority != after.priority {
             let detail = json!({ "from": before.priority as i64, "to": after.priority as i64 });
-            self.record(&self.actor, after, EventType::PriorityChanged, detail)?;
+            self.record(self.actor, after, EventType::PriorityChanged, detail)?;
         }
         if before.status != after.status {
             let (event_type, detail) = if after.status == TaskStatus::Done {
@@ -152,7 +152,7 @@ impl TaskRepository<'_> {
                 let detail = json!({ "from": before.status, "to": after.status });
                 (EventType::StatusChanged, detail)
             };
-            self.record(&self.actor, after, event_type, detail)?;
+            self.record(self.actor, after, event_type, detail)?;
         }
         Ok(())
     }
