@@ -343,16 +343,19 @@ impl<'a> TaskRepository<'a> {
         replay: impl FnOnce(&Task) -> bool,
         conflict: impl FnOnce(&Task) -> &'static str,
     ) -> Result<Task> {
-        if let Some(task) = db::query_opt(self.conn, sql, params)? {
-            return Ok(task);
-        }
-        let task = self.find_by_id(task_id)?;
-        if replay(&task) {
-            return Ok(task);
-        }
-        Err(Error::Conflict(format!(
-            "task '{task_id}' {}",
-            conflict(&task)
-        )))
+        // One write transaction keeps the replay check on the same state the guard rejected.
+        db::immediate(self.conn, || {
+            if let Some(task) = db::query_opt(self.conn, sql, params)? {
+                return Ok(task);
+            }
+            let task = self.find_by_id(task_id)?;
+            if replay(&task) {
+                return Ok(task);
+            }
+            Err(Error::Conflict(format!(
+                "task '{task_id}' {}",
+                conflict(&task)
+            )))
+        })
     }
 }
