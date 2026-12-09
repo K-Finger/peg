@@ -1,4 +1,5 @@
-// Peg entry point: parses the command line and hands off to the `cli` module.
+// `main.rs` is the `peg` binary. It passes the parsed command line to `cli::run` and prints
+// any error to stderr with a failure exit code.
 
 use std::process::ExitCode;
 

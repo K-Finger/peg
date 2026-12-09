@@ -95,10 +95,10 @@ fn register_rejects_name_held_by_another_machine_without_changes() {
 
 #[test]
 fn register_rolls_back_agent_when_capability_insert_fails() {
-    // Each case breaks one statement that runs after the agent row is written. Renaming
-    // `agent_capabilities` fails clearing old links; renaming `capabilities` fails the
-    // capability insert. That rename also repoints the `agent_capabilities` foreign key at
-    // `moved`, so an empty shadow `capabilities` table lets the insert succeed and fails the link.
+    // Each case breaks one statement after the agent row is written. Renaming
+    // `agent_capabilities` breaks clearing old links; renaming `capabilities` breaks the
+    // insert. That rename repoints the `agent_capabilities` foreign key at `moved`, so a new
+    // empty `capabilities` table lets the insert succeed and the link fail.
     let cases = [
         (
             "clear links",

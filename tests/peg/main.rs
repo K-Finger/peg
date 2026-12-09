@@ -1,9 +1,8 @@
-// Integration test suite for the `peg` library, compiled as one test binary so `cargo test`
-// links once. Each module covers one component: `db` (connections, errors, SQL enums),
-// `project`, `agent`, `task`, `lease` (claim and completion under network and clock faults),
-// `concurrency` (competing connections on a shared file database), `query_plan` (index
-// usage of every repository statement), `recovery` (crashes, full disks, corruption, and
-// backups), `cli` (the `peg` binary), `tui` (board panels and keys), and `bench` (ignored throughput benchmarks).
+// Integration tests for the `peg` library, compiled as one binary so `cargo test` links once.
+// Each module covers one component: `db` (connections, errors, SQL enums), `project`, `agent`,
+// `task`, `lease` (claims under network and clock faults), `concurrency` (competing
+// connections), `query_plan` (index usage), `recovery` (crashes, full disks, corruption,
+// backups), `cli` (the `peg` binary), `tui` (board panels and keys), and `bench` (ignored).
 
 mod agent;
 mod bench;

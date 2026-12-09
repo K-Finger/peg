@@ -1,7 +1,6 @@
-// `peg board`: loads the default project's tasks and launches the TUI, reloading them
-// whenever another connection commits or an expired lease is recovered. Turning
-// repository rows into the panels' view data happens here so the `tui` module stays
-// database-free.
+// `board.rs` implements `peg board`: it loads the project into the `tui` view types and
+// reloads when another connection commits or a lease expires, so `tui` never touches the
+// database.
 
 use std::collections::HashMap;
 
@@ -34,16 +33,13 @@ pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     })
 }
 
-/// SQLite's counter of commits made by other connections, which tells the board when its
-/// data is stale without re-reading it.
+/// Returns SQLite's `data_version`, which changes when another connection commits.
 fn data_version(conn: &Connection) -> error::Result<i64> {
     Ok(conn.query_row("PRAGMA data_version", [], |row| row.get(0))?)
 }
 
-/// Builds the details of every task in `project`, with the rows of its prerequisites and
-/// of the tasks that depend on it. Each task of the project is shown under its
-/// `board_status`, so Ready holds only claimable tasks; a task from another project shows
-/// its stored status, since its prerequisites are not loaded.
+/// Builds the details of every task in `project`. Tasks from other projects show their
+/// stored status, since their prerequisites are not loaded.
 fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> {
     let names = Names::load(conn)?;
     let repo = TaskRepository::new(conn);

@@ -1,6 +1,6 @@
-// Persistence layer for agents and their capabilities. Owns all SQL that touches the
-// `agents`, `capabilities`, and `agent_capabilities` tables. `AgentRepository` handles
-// registration, heartbeats, capability management, and stale agent detection.
+// `repository.rs` defines `AgentRepository`, which owns all SQL for the `agents`,
+// `capabilities`, and `agent_capabilities` tables: registration, heartbeats, capability
+// lookup, and stale agent detection.
 
 use rusqlite::{Connection, params};
 
@@ -41,13 +41,13 @@ impl<'a> AgentRepository<'a> {
         Self { conn, clock }
     }
 
-    /// Registers an agent with exactly the declared capabilities, in one transaction.
+    /// Registers an agent with exactly the declared capabilities in one transaction.
     ///
-    /// Registering an existing name from the same machine is treated as a retry or restart
-    /// of that agent: it keeps the agent's ID, replaces its limits and capabilities, and
-    /// records a heartbeat. Fails with `Conflict` when the name belongs to another machine,
-    /// and with `InvalidInput` for a blank name, machine, or capability or a non-positive
-    /// limit. The machine is required so two agents cannot share a name by omitting it.
+    /// Re-registering a name from the same machine counts as a restart: it keeps the ID,
+    /// replaces limits and capabilities, and records a heartbeat. Fails with `Conflict` when
+    /// another machine owns the name, and with `InvalidInput` for a blank name, machine, or
+    /// capability, or a non-positive limit. Requiring the machine stops two agents from
+    /// sharing a name by omitting it.
     pub fn register(&self, input: RegisterAgent) -> Result<Agent> {
         validate::non_blank("agent name", &input.name)?;
         validate::non_blank("machine", &input.machine)?;
@@ -137,8 +137,8 @@ impl<'a> AgentRepository<'a> {
     }
 
     /// Marks online agents offline when their last heartbeat is more than `threshold_secs`
-    /// older than the server clock. Returns the number of agents marked offline.
-    /// Fails with `InvalidInput` unless `threshold_secs` is positive.
+    /// behind the server clock, and returns how many changed. Fails with `InvalidInput`
+    /// unless `threshold_secs` is positive.
     pub fn mark_stale_offline(&self, threshold_secs: i64) -> Result<u64> {
         validate::positive("stale threshold", Some(threshold_secs))?;
         let cutoff = self.clock.now().saturating_sub(threshold_secs);
@@ -150,9 +150,9 @@ impl<'a> AgentRepository<'a> {
         Ok(count as u64)
     }
 
-    /// Deletes an agent by ID and cascades to `agent_capabilities`. Returns true if removed.
-    /// Tasks the agent finished or was assigned keep their state and lose `claimed_by`.
-    /// Fails with `Conflict` while the agent holds a lease on an active task.
+    /// Deletes an agent and its `agent_capabilities` rows, returning true if it existed.
+    /// Its tasks keep their state and lose `claimed_by`. Fails with `Conflict` while the
+    /// agent holds a lease on an active task.
     pub fn delete(&self, id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
             let deleted = db::execute(
@@ -172,7 +172,7 @@ impl<'a> AgentRepository<'a> {
         })
     }
 
-    /// Looks an agent up by its primary key, or returns `None` when no agent has that ID.
+    /// Looks up an agent by primary key, returning `None` when none matches.
     fn lookup(&self, id: &str) -> Result<Option<Agent>> {
         db::query_opt(self.conn, "SELECT * FROM agents WHERE id = ?1", [id])
     }

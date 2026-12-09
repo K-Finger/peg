@@ -39,7 +39,7 @@ fn repository_throughput() {
     time("heartbeat", 20_000, |_| {
         agents.heartbeat(&agent.id).unwrap()
     });
-    time("list_ready (10 of 5k todo)", 200, |_| {
+    time("list_ready (10 of 5k ready)", 200, |_| {
         tasks
             .list_ready(&fx.project.id, DEFAULT_READY_LIMIT)
             .unwrap();
@@ -49,8 +49,8 @@ fn repository_throughput() {
         let claimed = tasks.claim(&t.id, &agent.id, LEASE).unwrap();
         tasks.complete(lease_of(&claimed)).unwrap();
     });
-    // A server interleaves every statement; more distinct statements than the prepared
-    // statement cache holds forces re-preparation on each call.
+    // Interleaves more distinct statements than the prepared statement cache holds, as a
+    // server does, which forces re-preparation on each call.
     time("mixed server loop", 1_000, |i| {
         let seq = i64::from(i) + 2_001;
         let t = tasks.find_by_display_id("PEG", seq).unwrap();

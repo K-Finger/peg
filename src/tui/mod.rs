@@ -1,7 +1,6 @@
-// TUI module: the terminal board launched by `peg board`. `Board` holds the panels and
-// maps key presses to the focused one; `run` owns the terminal and the draw/input loop,
-// reloading data when the caller reports a change. Panels live in their own files and
-// render from plain view data, so they can be tested off-terminal.
+// `tui/mod.rs` defines `Board`, the TUI that `peg board` opens. `Board` routes keys to the
+// focused panel, and `run` owns the terminal loop. Panels render plain view data, so tests
+// draw them without a terminal.
 
 pub mod task_details;
 pub mod task_list;
@@ -17,12 +16,12 @@ use ratatui::{DefaultTerminal, Frame};
 use task_details::{TaskDetail, TaskDetails};
 use task_list::TaskList;
 
-/// How long the loop waits for a key before asking the caller for fresh data.
+/// Idle time before the loop calls `reload`.
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
-/// Share of the width given to the tasks panel; the details panel takes the rest.
+/// Width percentage of the tasks panel. The details panel takes the rest.
 const TASKS_PERCENT: u16 = 58;
 
-/// A cursor movement that both panels understand.
+/// `Motion` is a cursor movement both panels support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     Next,
@@ -32,7 +31,7 @@ pub enum Motion {
 }
 
 impl Motion {
-    /// The Vim key, or its arrow or Home/End twin, for each motion.
+    /// Maps a Vim key, arrow, or Home/End to its motion.
     fn from_key(code: KeyCode) -> Option<Self> {
         match code {
             KeyCode::Char('j') | KeyCode::Down => Some(Self::Next),
@@ -44,7 +43,7 @@ impl Motion {
     }
 }
 
-/// The panel that receives navigation keys.
+/// `Focus` names the panel that receives navigation keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Tasks,
@@ -76,8 +75,7 @@ impl Board {
         board
     }
 
-    /// Swaps in freshly loaded data, keeping the selected task, the collapsed sections,
-    /// and, when the same task is still shown, the details cursor.
+    /// Swaps in reloaded data, keeping the selection, collapsed sections, and details cursor.
     pub fn update(&mut self, data: Vec<TaskDetail>) {
         self.tasks
             .set_rows(data.iter().map(|d| d.row.clone()).collect());
@@ -93,7 +91,7 @@ impl Board {
         self.quit
     }
 
-    /// The details of the task under the tasks cursor.
+    /// Returns the details of the selected task.
     pub fn selected_detail(&self) -> Option<&TaskDetail> {
         find_detail(&self.data, &self.tasks)
     }
@@ -110,9 +108,8 @@ impl Board {
             .render(frame, right, detail, self.focus == Focus::Details);
     }
 
-    /// Applies one key press. `1` and `2` pick the focused panel and Vim motions move its
-    /// cursor. In the tasks panel `za` or Enter toggles a section; in the details panel
-    /// Enter on a dependency or blocking row jumps to that task.
+    /// Applies one key press: `1`/`2` switch focus, motions move the cursor, `za` or Enter
+    /// toggles a task section, and Enter on a details row jumps to that task.
     pub fn handle_key(&mut self, key: KeyEvent) {
         let chord = self.pending.take();
         match key.code {
@@ -143,7 +140,7 @@ impl Board {
         self.sync_details();
     }
 
-    /// Selects the task named by the details line under the cursor, if any.
+    /// Selects the task named by the details row under the cursor, if any.
     fn jump_to_target(&mut self) {
         let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
         if let Some(id) = target {
@@ -157,16 +154,15 @@ impl Board {
     }
 }
 
-/// The details of the task under `tasks`' cursor.
+/// Returns the details of the task under `tasks`' cursor.
 fn find_detail<'a>(data: &'a [TaskDetail], tasks: &TaskList) -> Option<&'a TaskDetail> {
     let id = &tasks.selected()?.id;
     data.iter().find(|d| d.row.id == *id)
 }
 
-/// Takes over the terminal and runs `board` until the user quits. Whenever no key
-/// arrives for `RELOAD_INTERVAL`, `reload` is asked for fresh data and returns `None`
-/// when nothing changed. The terminal is restored on return and, through ratatui's
-/// panic hook, on panic.
+/// Runs `board` until the user quits, calling `reload` after each idle `RELOAD_INTERVAL`.
+/// `reload` returns `None` when nothing changed. Ratatui restores the terminal on return
+/// and on panic.
 pub fn run<E: From<io::Error>>(
     board: Board,
     reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,

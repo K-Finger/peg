@@ -1,5 +1,6 @@
-// Peg library root. Exposes the database layer, domain models, and repositories.
-// The binary in `main.rs` and the integration tests in `tests/peg` depend on this crate.
+// `lib.rs` is the peg library root. It exposes the database layer, domain models,
+// repositories, CLI, and TUI. The binary in `main.rs` and the integration tests in
+// `tests/peg` depend on this crate.
 
 pub mod agent;
 pub mod cli;

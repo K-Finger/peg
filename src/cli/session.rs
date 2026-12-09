@@ -1,6 +1,6 @@
-// What every command handler shares. `Session` holds the global options and the open
-// database, and resolves the project, task keys, and agent they name. `Names` maps
-// database IDs to the project prefixes and agent names that output shows instead.
+// `session.rs` holds what every command handler shares. `Session` opens the database and
+// resolves `--project`, task keys, and `--agent`; `Names` turns database IDs into the
+// prefixes and agent names output shows.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,20 +19,19 @@ use crate::project::repository::ProjectRepository;
 use crate::task::model::Task;
 use crate::task::repository::TaskRepository;
 
-/// Database location under the home directory when neither `--db` nor `PEG_DB` is set.
-/// One database per user lets a board span every project and repository.
+/// Database path under the home directory when `--db` is unset. One database per user
+/// lets a board span every project.
 const DEFAULT_DB: &str = ".peg/peg.db";
 
-/// `Session` is one command's context: the global options and an open database.
+/// `Session` is one command's global options and open database.
 pub struct Session<'a> {
     pub global: &'a GlobalArgs,
     pub conn: Connection,
 }
 
 impl<'a> Session<'a> {
-    /// Opens the database at `--db`, or at `DEFAULT_DB` under the home directory, creating
-    /// its directory if needed. Expired leases are recovered first, since no server runs
-    /// to do it, so a crashed agent's task is claimable again by the next command.
+    /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
+    /// leases because no server runs to do it. Fails with `CliError::NoHome` when neither is set.
     pub fn open(global: &'a GlobalArgs) -> Result<Self, CliError> {
         let path = match &global.db {
             Some(path) => path.clone(),
@@ -56,7 +55,7 @@ impl<'a> Session<'a> {
         TaskRepository::new(&self.conn)
     }
 
-    /// The project named by `--project`, which commands without a task key require.
+    /// Returns the project `--project` names.
     pub fn project(&self) -> Result<Project, CliError> {
         let prefix = self
             .global
@@ -66,13 +65,13 @@ impl<'a> Session<'a> {
         Ok(ProjectRepository::new(&self.conn).find_by_prefix(prefix)?)
     }
 
-    /// The task `key` names, resolving a bare number against `--project`.
+    /// Returns the task `key` names, resolving a bare number against `--project`.
     pub fn task(&self, key: &TaskKey) -> Result<Task, CliError> {
         let (prefix, sequence) = key.resolve(self.global.project.as_deref())?;
         Ok(self.tasks().find_by_display_id(&prefix, sequence)?)
     }
 
-    /// The agent named by `--agent`, registered on this machine the first time it is used.
+    /// Returns the agent `--agent` names, registering it on this machine on first use.
     pub fn agent(&self) -> Result<Agent, CliError> {
         let name = self
             .global
@@ -138,17 +137,17 @@ impl Names {
         Ok(Self { prefixes, agents })
     }
 
-    /// Adds an agent registered after loading, so its name can be printed.
+    /// Adds an agent registered after `load`.
     pub fn remember(&mut self, agent: &Agent) {
         self.agents.insert(agent.id.clone(), agent.name.clone());
     }
 
-    /// The display key, such as `PEG-14`.
+    /// Returns the display key, such as `PEG-14`.
     pub fn key(&self, task: &Task) -> String {
         task.display_id(&self.prefixes[&task.project_id])
     }
 
-    /// `#14` for a task in `project_id`, else its full key such as `API-3`.
+    /// Returns `#14` for a task in `project_id`, else its full key such as `API-3`.
     pub fn short_key(&self, task: &Task, project_id: &str) -> String {
         if task.project_id == project_id {
             format!("#{}", task.sequence_number)
@@ -157,12 +156,12 @@ impl Names {
         }
     }
 
-    /// The name of agent `id`, or the ID itself for an agent not loaded.
+    /// Returns the name of agent `id`, or `id` when the agent is unknown.
     pub fn agent<'n>(&'n self, id: &'n str) -> &'n str {
         self.agents.get(id).map_or(id, String::as_str)
     }
 
-    /// The name of the agent holding `task`, if any.
+    /// Returns the name of the agent holding `task`.
     pub fn assignee(&self, task: &Task) -> Option<String> {
         task.claimed_by
             .as_deref()

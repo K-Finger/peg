@@ -60,21 +60,21 @@ Provide optional JSON output for programmatic clients. Keep scheduling and task 
 ## TUI
 
 ```text
-peg / voyager                                      Connected
-
- TODO (2)              DOING (1)              DONE (1)
- +------------------+  +--------------------+  +------------------+
- | PEG-2            |  | PEG-1              |  | PEG-0            |
- | Event parser     |  | ACP listener       |  | Scaffold repo    |
- +------------------+  | claude@devbox      |  +------------------+
- | PEG-3            |  +--------------------+
- | Write tests      |
- +------------------+
-
- hjkl navigate | n create | e edit | m move | / search
+╭[1]-Tasks──────────────────────────────╮╭[2]-Task Details──────────────────╮
+│ ▼ Review                              ││ #24  Ready              Unassigned │
+│    #19   Worktree cleanup     codex   ││ ACP event listener                 │
+│ ▼ In Progress                         ││                                    │
+│    #8    Task scheduler  claude@devbox││ High Priority                      │
+│ ▼ Ready                               ││                                    │
+│    #24   ACP event listener           ││ Description                        │
+│ ▼ Blocked                             ││ Consume and normalize ACP events.  │
+│    #15   Integration tests  ← #8, #24 ││                                    │
+│ ▼ Completed                           ││ Blocking                           │
+│    #4    Storage layer                ││ #15   Integration tests            │
+╰───────────────────────────────────────╯╰────────────────────────────────────╯
 ```
 
-- [ ] Kanban columns for TODO, DOING and DONE
+- [ ] Sections for Review, In Progress, Ready, Blocked and Completed, where Ready means claimable
 - [ ] Vim-style navigation
 - [ ] Task creation, editing and assignment
 - [ ] Search and filtering

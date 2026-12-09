@@ -1,21 +1,18 @@
--- peg schema
--- SQLite 3.35+ required (RETURNING)
+-- peg schema. Requires SQLite 3.35+ for RETURNING.
 --
 -- Conventions:
---   - Primary keys are UUIDv7 stored as TEXT (36 chars). Time-ordered prefix
---     preserves B-tree locality. Generated client-side for offline/distributed use.
---   - Exception: events.id is INTEGER PRIMARY KEY (autoincrement). Append-only,
---     never generated client-side, and monotonic IDs simplify SSE cursor tracking.
---   - Exception: capabilities uses name as PK (small lookup table, no synthetic ID needed).
---   - All timestamps are Unix epoch seconds (INTEGER). Avoids timezone
---     ambiguity and string parsing. Application converts for display.
---   - Text enums use CHECK constraints. SQLite has no native enum type.
---   - Every table that agents or the TUI query directly has a covering
---     index for its hottest access pattern.
+--   - Primary keys are UUIDv7 TEXT, generated client-side. The time-ordered prefix keeps
+--     B-tree inserts local.
+--   - Exceptions: events.id is INTEGER PRIMARY KEY (see events), and capabilities uses
+--     name as its key because it is a small lookup table.
+--   - Timestamps are Unix epoch seconds (INTEGER), avoiding timezones and string parsing.
+--   - Text enums use CHECK constraints because SQLite has no enum type.
+--   - Every table that agents or the TUI query directly has a covering index for its
+--     hottest access pattern.
 
--- `db::open` runs this whole file on every connection. Pragmas other than journal_mode
--- are per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
--- Bump SCHEMA_VERSION in src/db.rs with every change to the tables or indexes below.
+-- `db::open` runs this file on every connection. Pragmas other than journal_mode are
+-- per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
+-- Bump SCHEMA_VERSION in src/db.rs with every table or index change below.
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
@@ -27,10 +24,9 @@ PRAGMA wal_autocheckpoint = 1000;    -- checkpoint every 1000 pages
 -------------------------------------------------------------------------------
 -- projects
 --
--- Top-level grouping. Each project owns a task namespace with a short prefix
--- used to generate human-readable task IDs (e.g. PEG-14).
--- `next_sequence` is atomically incremented when creating tasks to avoid
--- scanning for MAX(sequence_number).
+-- Top-level grouping. Each project's short prefix forms task display IDs (e.g. PEG-14).
+-- Task creation increments `next_sequence` atomically instead of scanning
+-- MAX(sequence_number).
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS projects (
     id              TEXT    PRIMARY KEY,            -- UUIDv7
@@ -46,10 +42,9 @@ CREATE TABLE IF NOT EXISTS projects (
 -------------------------------------------------------------------------------
 -- agents
 --
--- Registered agents across machines. Each agent has a unique name and reports
--- heartbeats. The server marks agents offline when heartbeats stop arriving.
--- Agent capabilities are normalized into the capabilities and
--- agent_capabilities tables for query filtering.
+-- Registered agents across machines, each with a unique name. The server marks agents
+-- offline when heartbeats stop. Capabilities live in capabilities and agent_capabilities
+-- for query filtering.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agents (
     id                TEXT    PRIMARY KEY,          -- UUIDv7
@@ -63,17 +58,15 @@ CREATE TABLE IF NOT EXISTS agents (
     created_at        INTEGER NOT NULL
 );
 
--- Heartbeat expiry scan: find agents whose last heartbeat is older than threshold.
+-- Heartbeat expiry scan: agents whose last heartbeat is older than a threshold.
 CREATE INDEX IF NOT EXISTS idx_agents_heartbeat ON agents (status, last_heartbeat_at);
 
 
 -------------------------------------------------------------------------------
 -- capabilities
 --
--- Capability names that agents have registered. Registration adds any name it
--- does not know yet, so this table lists the names in use and does not restrict
--- them. Examples: "rust", "python", "code-review", "deploy".
--- Uses name as PK — small lookup table, no need for synthetic IDs.
+-- Capability names in use, such as "rust" or "deploy". Registration adds unknown names,
+-- so this table records names and does not restrict them.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS capabilities (
     name TEXT PRIMARY KEY                          -- e.g. "rust", "deploy"
@@ -83,8 +76,8 @@ CREATE TABLE IF NOT EXISTS capabilities (
 -------------------------------------------------------------------------------
 -- agent_capabilities
 --
--- Many-to-many join between agents and capabilities.
--- FK to capabilities keeps every link pointing at a listed name.
+-- Many-to-many join between agents and capabilities. The FK keeps every link pointing
+-- at a listed name.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agent_capabilities (
     agent_id        TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
@@ -100,42 +93,30 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 -------------------------------------------------------------------------------
 -- tasks
 --
--- Core work unit. Belongs to a project with a unique sequence number.
--- Display ID is prefix plus sequence number. For example PEG-14.
+-- Core work unit. Each task has a project-unique sequence number. Its display ID is the
+-- project prefix plus that number (e.g. PEG-14).
 --
--- A lease is a time-limited lock on a task. When an agent claims a task it
--- receives a lease with an expiration time. The agent must complete the task
--- before the lease expires. If the agent crashes or disconnects the lease
--- eventually expires and the server returns the task to todo so another
--- agent can pick it up. If the original agent tries to complete the task
--- after its lease has expired the completion is rejected.
+-- A lease is a time-limited claim on a task. If the agent crashes or disconnects, the
+-- lease expires and recovery returns the task to ready for another agent. A completion
+-- after expiry is rejected. Three columns implement leasing:
+--   claimed_by        the agent holding the lease
+--   lease_id          unique per claim, so a previous holder cannot complete the task
+--   lease_expires_at  epoch second when the lease becomes invalid
 --
--- Three columns implement leasing:
+-- TaskRepository::claim checks the claim rules (src/task/rules.rs) and sets the lease in
+-- one BEGIN IMMEDIATE transaction, so no writer can change the task in between. A rejected
+-- claim names the first rule broken: a milestone, already claimed, not ready, or an
+-- unfinished prerequisite.
 --
--- `claimed_by` records which agent holds the lease.
+-- TaskRepository::complete's UPDATE requires the calling agent, a matching lease_id, and
+-- an unexpired lease.
 --
--- `lease_id` is a unique identifier for the claim so the server can
--- distinguish the current lease holder from a previous one. 
+-- A lease is valid while now < lease_expires_at and recoverable once
+-- lease_expires_at <= now, so it is always either completable or recoverable. All lease
+-- timestamps come from the server clock.
 --
--- `lease_expires_at` is the epoch second when the lease becomes invalid.
---
--- Claiming a task checks the claim rules (src/task/rules.rs) and sets the
--- lease in one BEGIN IMMEDIATE transaction (TaskRepository::claim), so no other
--- writer can change the task between the check and the claim. A rejected claim
--- names the first rule the task breaks: a milestone, already claimed, not in
--- todo status, or waiting on an unfinished prerequisite.
---
--- Completing a task requires a valid lease (TaskRepository::complete). The
--- UPDATE checks that the calling agent holds the task, the lease_id matches
--- and the lease has not expired.
---
--- A lease is valid while now < lease_expires_at. Recovery reclaims it once
--- lease_expires_at <= now, so no instant exists where a lease is neither
--- completable nor recoverable. All lease timestamps come from the server clock.
---
--- parent_task_id is null for top-level tasks. is_milestone marks a task as
--- a human sign-off checkpoint: agents never claim it, so tasks that depend on
--- it wait until a human marks it done.
+-- parent_task_id is NULL for top-level tasks. is_milestone marks a human sign-off
+-- checkpoint: agents never claim it, so its dependents wait until a human marks it done.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS tasks (
     id                  TEXT    PRIMARY KEY,            -- UUIDv7
@@ -145,8 +126,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     title               TEXT    NOT NULL,
     description         TEXT,
     acceptance_criteria TEXT,
-    status              TEXT    NOT NULL DEFAULT 'todo'
-                        CHECK (status IN ('todo', 'active', 'in_review', 'blocked', 'done', 'canceled')),
+    status              TEXT    NOT NULL DEFAULT 'ready'
+                        CHECK (status IN ('ready', 'active', 'in_review', 'blocked', 'done', 'canceled')),
     priority            INTEGER NOT NULL DEFAULT 2      -- 0 = urgent, 1 = high, 2 = medium, 3 = low
                         CHECK (priority BETWEEN 0 AND 3),
     is_milestone        INTEGER NOT NULL DEFAULT 0      -- boolean: 1 = milestone
@@ -163,30 +144,27 @@ CREATE TABLE IF NOT EXISTS tasks (
     UNIQUE (project_id, sequence_number)
 );
 
--- Board view: tasks grouped by status within a project, ordered by priority.
--- Covers `peg task list`, `peg board`, and the TUI kanban columns.
+-- Board view: a project's tasks by status, then priority. Serves `peg task list`,
+-- `peg board`, and the TUI kanban columns.
 CREATE INDEX IF NOT EXISTS idx_tasks_board ON tasks (project_id, status, priority, created_at);
 
--- Milestone sign-off list: a project's todo milestones in priority order.
--- Partial index: milestones are few, so the list never walks every todo task
--- and other tasks never touch this index.
+-- Milestone sign-off list: a project's ready milestones by priority. Milestones are few,
+-- so this partial index never walks unstarted tasks and other tasks never touch it.
 CREATE INDEX IF NOT EXISTS idx_tasks_milestones ON tasks (project_id, status, priority, created_at)
     WHERE is_milestone = 1;
 
--- Subtask listing and the FOREIGN KEY check on parent_task_id when a task is
--- deleted. Without it every task delete scans the whole table.
+-- Subtask listing, and the FOREIGN KEY check on parent_task_id when a task is deleted,
+-- which otherwise scans the whole table.
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks (parent_task_id, priority, created_at)
     WHERE parent_task_id IS NOT NULL;
 
--- Agent workload and the FOREIGN KEY check on claimed_by when an agent is deleted.
--- status follows claimed_by so "the tasks this agent holds now" reads only its
--- active tasks. A done task keeps claimed_by, so without status that lookup
--- walks every task the agent ever finished.
+-- Agent workload, and the FOREIGN KEY check on claimed_by when an agent is deleted.
+-- Done tasks keep claimed_by, so status lets "tasks this agent holds now" skip every
+-- task the agent ever finished.
 CREATE INDEX IF NOT EXISTS idx_tasks_claimed_by ON tasks (claimed_by, status)
     WHERE claimed_by IS NOT NULL;
 
--- Lease expiry scan: find active tasks with expired leases for recovery.
--- Partial index: only active tasks with active leases.
+-- Lease expiry scan for recovery. Partial: only active tasks with a lease.
 CREATE INDEX IF NOT EXISTS idx_tasks_lease_expiry ON tasks (lease_expires_at)
     WHERE status = 'active' AND lease_expires_at IS NOT NULL;
 
@@ -194,11 +172,9 @@ CREATE INDEX IF NOT EXISTS idx_tasks_lease_expiry ON tasks (lease_expires_at)
 -------------------------------------------------------------------------------
 -- task_dependencies
 --
--- DAG edges. task_id depends on depends_on_id.
--- "PEG-2 depends on PEG-1" means PEG-2 cannot start until PEG-1 is done.
---
--- Circular dependency detection is enforced at the application layer via
--- DFS/BFS before inserting. SQLite cannot enforce DAG constraints natively.
+-- DAG edges: task_id depends on depends_on_id. "PEG-2 depends on PEG-1" means PEG-2
+-- cannot start until PEG-1 is done. SQLite cannot enforce acyclicity, so the application
+-- rejects cycles with a graph search before inserting.
 --
 -- Both directions are indexed:
 --   - Forward (task_id): "what does this task depend on?"
@@ -214,19 +190,17 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
     CHECK (task_id != depends_on_id)               -- prevent self-dependency
 );
 
--- Forward lookup is covered by the UNIQUE(task_id, depends_on_id) constraint,
--- which SQLite enforces with an implicit index on the same columns.
+-- Forward lookups use the implicit index behind UNIQUE(task_id, depends_on_id).
 
--- Reverse: "what tasks does completing this one unblock?"
--- Used when a task completes to notify/check dependents.
+-- Reverse: "which tasks does completing this one unblock?", checked on completion.
 CREATE INDEX IF NOT EXISTS idx_deps_reverse ON task_dependencies (depends_on_id, task_id);
 
 
 -------------------------------------------------------------------------------
 -- labels
 --
--- Project-scoped labels for categorization. Kept separate from tasks
--- to allow reuse and consistent naming within a project.
+-- Project-scoped labels, kept separate from tasks so names are reused consistently
+-- within a project.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS labels (
     id          TEXT    PRIMARY KEY,                -- UUIDv7
@@ -241,8 +215,7 @@ CREATE TABLE IF NOT EXISTS labels (
 -------------------------------------------------------------------------------
 -- task_labels
 --
--- Many-to-many join between tasks and labels.
--- Composite PK prevents duplicate assignments.
+-- Many-to-many join between tasks and labels. The composite PK prevents duplicates.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS task_labels (
     task_id  TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
@@ -258,9 +231,8 @@ CREATE INDEX IF NOT EXISTS idx_task_labels_label ON task_labels (label_id, task_
 -------------------------------------------------------------------------------
 -- comments
 --
--- Threaded comments on tasks. `author` is a free-text identifier
--- (agent name or human username) rather than a foreign key because humans
--- don't have rows in the agents table.
+-- Threaded task comments. `author` is free text (agent name or human username), not a
+-- foreign key, because humans have no agents row.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS comments (
     id          TEXT    PRIMARY KEY,                -- UUIDv7
@@ -277,22 +249,18 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 -------------------------------------------------------------------------------
 -- events
 --
--- Append-only audit log of all state transitions. Drives:
---   - Activity history in the TUI
---   - SSE streaming to remote clients
---   - Token usage tracking (detail JSON can include token counts)
+-- Append-only audit log of state transitions. Drives TUI activity history, SSE
+-- streaming to remote clients, and token usage tracking.
 --
--- Uses INTEGER PK instead of UUIDv7. This table is append-only, never
--- generated client-side, and monotonic IDs enable efficient SSE cursor
--- tracking: "give me events WHERE id > last_seen".
+-- The INTEGER PK is monotonic and server-generated, so SSE clients resume with
+-- "WHERE id > last_seen".
 --
--- `detail` is a JSON object with event-type-specific fields.
--- Examples:
---   {"from": "todo", "to": "doing"}
+-- `detail` is a JSON object with event-specific fields, for example:
+--   {"from": "ready", "to": "active"}
 --   {"lease_id": "019abc...", "expires_at": 1702000000}
 --   {"tokens_used": 1500}
 --
--- task_id is nullable for project-level events (e.g. project created).
+-- task_id is NULL for project-level events such as project_created.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused
@@ -317,17 +285,16 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id, created_at)
     WHERE task_id IS NOT NULL;
 
--- FOREIGN KEY action on agent_id (ON DELETE SET NULL). Without it, deleting an
--- agent scans the whole event log while holding the write lock.
+-- Serves the ON DELETE SET NULL action on agent_id. Without it, deleting an agent scans
+-- the whole event log while holding the write lock.
 CREATE INDEX IF NOT EXISTS idx_events_agent ON events (agent_id)
     WHERE agent_id IS NOT NULL;
 
--- Project activity feed is covered by idx_events_stream below. The table is
--- append-only so id and created_at are monotonically co-ordered — queries can
--- ORDER BY id instead of created_at and use the same index.
+-- The project activity feed uses idx_events_stream. In an append-only table id and
+-- created_at share one order, so queries ORDER BY id instead of created_at.
 
--- SSE cursor and project activity feed: clients resume from last-seen event ID.
--- (project_id, id) lets the server stream only events for the connected project.
+-- SSE cursor and project feed: (project_id, id) streams one project's events from the
+-- client's last-seen ID without scanning the table.
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 
 
@@ -335,10 +302,9 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- Popular queries and their index coverage
 -------------------------------------------------------------------------------
 --
--- The repositories own the SQL. Where a repository function runs a query, its
--- entry names the function and the statement lives there, checked for index
--- use by tests/peg/query_plan.rs. Entries that still show SQL have no function
--- yet and record what their index is for.
+-- Repositories own the SQL. An entry naming a function points at its statement, whose
+-- index use tests/peg/query_plan.rs checks. Entries showing SQL have no function yet and
+-- record what their index serves.
 --
 -- 1. Board view (peg board / TUI kanban)
 --    TaskRepository::list_by_project
@@ -346,8 +312,9 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 2. Ready tasks (peg task ready)
 --    TaskRepository::list_ready
---    Reads todo tasks in claim order and stops once enough pass the claim rules.
---    Covered by: idx_tasks_board (equality on project_id and status gives index order), UNIQUE(task_id, depends_on_id) + tasks PK (each candidate's prerequisites)
+--    Reads ready tasks in claim order and stops once enough pass the claim rules.
+--    Covered by: idx_tasks_board (equality on project_id and status yields index order);
+--    UNIQUE(task_id, depends_on_id) and the tasks PK for each candidate's prerequisites
 --
 -- 3. Task lookup by display ID (peg task show PEG-14)
 --    TaskRepository::find_by_display_id
@@ -355,8 +322,8 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 4. Atomic claim (peg task claim PEG-14)
 --    TaskRepository::claim
---    Uses PK lookups inside one write transaction: load the task and its prerequisites,
---    check the claim rules, then set the lease.
+--    PK lookups in one write transaction: load the task and its prerequisites, check
+--    the claim rules, then set the lease.
 --
 -- 5. Lease expiry recovery (server background job)
 --    TaskRepository::recover_expired_leases
@@ -380,8 +347,8 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 10. Agent workload (which tasks does agent X hold now?)
 --     SELECT * FROM tasks WHERE claimed_by = ? AND status = 'active'
---     Covered by: idx_tasks_claimed_by. TaskRepository::claim_next finds the lease
---     it is retrying this way, and AgentRepository::delete checks for a held lease.
+--     Covered by: idx_tasks_claimed_by. TaskRepository::claim_next uses it to find the
+--     lease it is retrying, and AgentRepository::delete to check for a held lease.
 --
 -- 11. Subtask listing (expand a parent task)
 --     TaskRepository::list_subtasks
@@ -402,39 +369,32 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- Optimization notes
 -------------------------------------------------------------------------------
 --
--- WAL mode: Required for concurrent read/write access from the server,
--- TUI, and CLI clients. Without WAL, readers block writers.
+-- WAL mode: lets the server, TUI, and CLI read while another connection writes.
+-- Without WAL, readers block writers.
 --
--- synchronous = FULL: Every commit fsyncs the WAL before it returns. NORMAL
--- survives application crashes but can lose the last commits on power loss or
--- an OS crash. A lost claim lets a second agent claim the same task, so both do
--- the work and the first agent's completion is rejected. Claims and completions
--- are a few writes per second at most, so durability is worth the fsync.
+-- synchronous = FULL: each commit fsyncs the WAL before returning. NORMAL survives
+-- application crashes but can lose the last commits on power loss or an OS crash. A lost
+-- claim lets a second agent claim the same task, so both do the work and the first
+-- agent's completion is rejected. Claims and completions are a few writes per second at
+-- most, so durability is worth the fsync.
 --
--- UUIDv7 as TEXT PK: Time-ordered prefix preserves B-tree insert locality
--- (new rows append near the end). 36-byte TEXT is larger than INTEGER but
--- eliminates distributed ID coordination. Acceptable trade-off for a task
+-- UUIDv7 TEXT PK: new rows append near the end of the B-tree. 36-byte TEXT is larger
+-- than INTEGER but needs no distributed ID coordination, an acceptable cost for a task
 -- tracker that won't reach millions of rows.
 --
--- INTEGER PK on events: Exception to the UUID rule. Append-only table,
--- never generated client-side, and monotonic IDs are the natural SSE cursor.
--- Avoids TEXT comparison overhead on the highest-volume table.
+-- INTEGER PK on events: monotonic IDs are the natural SSE cursor and avoid TEXT
+-- comparisons on the highest-volume table.
 --
 -- Partial indexes: idx_tasks_lease_expiry, idx_tasks_claimed_by, idx_tasks_milestones,
--- idx_events_agent, and idx_tasks_parent use WHERE clauses to index only relevant rows.
--- Reduces index size and write amplification for status transitions.
+-- idx_events_agent, and idx_tasks_parent index only relevant rows, reducing index size
+-- and write amplification on status transitions.
 --
--- Atomic claiming: the claim rules are Rust, so a claim is check-then-write
--- inside BEGIN IMMEDIATE. Taking the write lock up front serializes claims
--- across connections and processes.
+-- Atomic claiming: the claim rules run in Rust, so a claim checks then writes inside
+-- BEGIN IMMEDIATE. Taking the write lock up front serializes claims across connections
+-- and processes.
 --
--- Sequence generation: projects.next_sequence is incremented in the same
--- transaction that inserts the task. Avoids MAX() scans and serialization
--- issues under concurrent inserts.
---
--- Event streaming: idx_events_stream on (project_id, id) allows SSE clients
--- to resume from their last-seen event ID without scanning the full table.
--- The monotonically increasing PK acts as a natural cursor.
+-- Sequence generation: the transaction that inserts a task also increments
+-- projects.next_sequence, avoiding MAX() scans and races between concurrent inserts.
 --
 -- Future extensions:
 --   - Task templates: add a `template_id` FK column to tasks.

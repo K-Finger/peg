@@ -1,7 +1,6 @@
-// Tests for the `peg` binary: argument parsing, the database location, and the project
-// and task commands end to end. Each test runs the real binary against its own temporary
-// database, with the `PEG_*` environment variables cleared so the caller's shell cannot
-// leak in.
+// Tests for the `peg` binary: argument parsing, the database location, and the project and
+// task commands. Each test runs the real binary on its own temporary database with `PEG_*`
+// variables cleared, so the caller's shell cannot leak in.
 
 use std::process::{Command, Output};
 
@@ -9,7 +8,7 @@ use serde_json::Value;
 
 use crate::common::temp_db;
 
-/// A temporary database and a way to run `peg` against it.
+/// `Peg` runs the `peg` binary against a temporary database.
 struct Peg {
     _dir: tempfile::TempDir,
     db: String,
@@ -175,16 +174,16 @@ fn task_create_stores_every_field_and_show_prints_them() {
         serde_json::json!({
             "key": "PEG-2",
             "title": "ACP listener",
-            "status": "todo",
+            "status": "blocked",
             "priority": "P1",
             "description": "Normalize events.",
             "acceptance_criteria": "[ ] Parse updates",
-            "depends_on": [{ "key": "PEG-1", "status": "todo" }],
+            "depends_on": [{ "key": "PEG-1", "status": "ready" }],
         })
     );
     let text = peg.ok(&["task", "show", "PEG-2"]);
     assert!(
-        text.starts_with("PEG-2    todo      P1  ACP listener\ndepends on: PEG-1 (todo)\n"),
+        text.starts_with("PEG-2    blocked   P1  ACP listener\ndepends on: PEG-1 (ready)\n"),
         "{text}"
     );
 }
@@ -267,7 +266,7 @@ fn list_prints_one_line_per_task_with_milestone_and_assignee() {
     assert_eq!(
         peg.ok(&["--project", "PEG", "task", "list"]),
         "PEG-1    active    P0  parser  (claude)\n\
-         PEG-2    todo      P2  v0.1 approved  [milestone]\n"
+         PEG-2    in_review P2  v0.1 approved  [milestone]\n"
     );
 }
 
@@ -304,7 +303,7 @@ fn edit_changes_only_given_fields_and_clears_with_an_empty_string() {
         serde_json::json!({
             "key": "PEG-1",
             "title": "CLI parser",
-            "status": "todo",
+            "status": "in_review",
             "priority": "P0",
             "milestone": true,
             "acceptance_criteria": "[ ] a",
@@ -383,11 +382,11 @@ fn delete_removes_a_task_but_refuses_an_active_one() {
 }
 
 #[test]
-fn any_command_returns_a_task_with_an_expired_lease_to_todo() {
+fn any_command_returns_a_task_with_an_expired_lease_to_ready() {
     let peg = Peg::with_project();
     peg.ok(&["--project", "PEG", "task", "create", "parser"]);
     peg.ok(&["--agent", "claude", "task", "claim", "PEG-1"]);
-    // Expire the lease directly rather than waiting for it.
+    // Expires the lease in SQL instead of waiting for it.
     rusqlite::Connection::open(&peg.db)
         .unwrap()
         .execute("UPDATE tasks SET lease_expires_at = 1", [])
@@ -395,6 +394,6 @@ fn any_command_returns_a_task_with_an_expired_lease_to_todo() {
 
     let shown = peg.json(&["task", "show", "PEG-1"]);
 
-    assert_eq!(shown["status"], "todo");
+    assert_eq!(shown["status"], "ready");
     assert!(shown.get("assignee").is_none());
 }

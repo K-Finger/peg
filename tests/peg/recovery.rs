@@ -1,10 +1,9 @@
 // Disaster recovery tests for `peg::db` and the repositories on a file database. A child
-// process (this test binary re-run on `child_workload`) writes until it exits mid-write or is killed,
-// which leaves the database exactly as a crashed server would: no clean shutdown,
-// uncheckpointed WAL frames, and possibly a transaction in flight. The parent reopens the
-// files and checks that every committed write survived and every invariant still holds.
+// process (this binary re-run on `child_workload`) exits mid-write or is killed, leaving
+// uncheckpointed WAL frames and possibly an open transaction, as a crashed server would. The
+// parent reopens the files and checks that committed writes and invariants survived.
 //
-// The suite spawns dozens of processes, so it is opt-in. Run it with
+// The suite spawns dozens of processes, so it is ignored by default. Run it with
 // `cargo test -- --ignored recovery::`.
 
 use std::io::{BufRead, BufReader};
@@ -256,7 +255,7 @@ fn committed_claims_survive_a_crash_and_expire_on_the_restarted_server() {
     let (done, leased, waiting) = (find("done"), find("leased"), find("waiting"));
     assert_eq!(
         (done.status, leased.status, waiting.status),
-        (TaskStatus::Done, TaskStatus::Active, TaskStatus::Todo)
+        (TaskStatus::Done, TaskStatus::Active, TaskStatus::Ready)
     );
     // The crashed agent's lease outlives the crash and expires on the server clock.
     let stale_lease = lease_of(&leased);

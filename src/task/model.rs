@@ -1,5 +1,5 @@
-// Task domain model. `TaskRepository` in `repository.rs` persists and queries these types.
-// Tasks are the core work unit, owned by a project and identified by a display ID like PEG-14.
+// `model.rs` defines the task domain types: `Task`, `TaskStatus`, `Priority`, `Lease`, and the
+// `CreateTask` and `UpdateTask` inputs. `TaskRepository` in `repository.rs` persists them.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
@@ -8,10 +8,10 @@ use super::rules::prerequisites_finished;
 use crate::db::sql_enum;
 
 sql_enum! {
-    /// `TaskStatus` lists the task lifecycle states. `TaskRepository` owns the transitions:
-    /// only `claim` enters `Active`, and leaving `Active` ends the lease.
+    /// `TaskStatus` lists the stored lifecycle states. Only `claim` enters `Active`, and
+    /// leaving `Active` ends the lease. Users see `Task::board_status` instead.
     pub enum TaskStatus {
-        Todo => "todo",
+        Ready => "ready",
         Active => "active",
         InReview => "in_review",
         Blocked => "blocked",
@@ -21,15 +21,14 @@ sql_enum! {
 }
 
 impl TaskStatus {
-    /// Whether the task has left the workflow, done or canceled. Unlike
-    /// `Task::is_finished` this ignores milestones: a canceled milestone is closed but
-    /// still blocks its dependents.
+    /// Returns whether the task is done or canceled. Unlike `Task::is_finished`, a canceled
+    /// milestone counts.
     pub fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::Canceled)
     }
 }
 
-/// Priority levels. Lower values are higher priority.
+/// `Priority` ranks tasks. Lower values are higher priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Priority {
     Urgent = 0,
@@ -48,7 +47,7 @@ impl Priority {
             .and_then(|i| Self::ALL.get(i).copied())
     }
 
-    /// Returns the compact display label used in CLI output (e.g. "P0", "P1").
+    /// Returns the CLI display label, such as "P0".
     pub fn label(self) -> &'static str {
         ["P0", "P1", "P2", "P3"][self as usize]
     }
@@ -67,8 +66,8 @@ impl FromSql for Priority {
     }
 }
 
-/// `Task` is the core work unit. Each task belongs to a project and has a
-/// unique sequence number within that project, forming a display ID like PEG-14.
+/// `Task` is the core work unit. It belongs to a project, and its per-project sequence number
+/// forms a display ID like PEG-14.
 #[derive(Debug, Clone, Serialize)]
 pub struct Task {
     pub id: String,
@@ -92,14 +91,13 @@ pub struct Task {
 }
 
 impl Task {
-    /// Returns the human-readable display ID (e.g. "PEG-14").
-    /// Requires the project prefix since `Task` stores only `project_id`.
+    /// Returns the display ID, such as "PEG-14", for the project's `prefix`.
     pub fn display_id(&self, prefix: &str) -> String {
         format!("{}-{}", prefix, self.sequence_number)
     }
 
-    /// Whether this task, as a prerequisite, no longer holds back its dependents: done, or
-    /// canceled unless it is a milestone. See `rules::prerequisites_finished`.
+    /// Returns whether this task no longer blocks its dependents: done, or canceled and not
+    /// a milestone.
     pub fn is_finished(&self) -> bool {
         match self.status {
             TaskStatus::Done => true,
@@ -108,20 +106,18 @@ impl Task {
         }
     }
 
-    /// The status a board shows for this task given its `prerequisites`, answering what
-    /// can happen next rather than what is stored. A todo task with an unfinished
-    /// prerequisite shows as `Blocked`, and a todo milestone whose prerequisites are all
-    /// finished awaits a human sign-off, so it shows as `InReview`. Every other task shows
-    /// its stored status, which leaves `Todo` meaning claimable under `rules::CLAIM_RULES`.
+    /// Returns the status users see. An unstarted task waiting on `prerequisites` shows
+    /// `Blocked` and an unstarted milestone ready for sign-off shows `InReview`, so `Ready`
+    /// always means claimable.
     pub fn board_status(&self, prerequisites: &[Task]) -> TaskStatus {
-        if self.status != TaskStatus::Todo {
+        if self.status != TaskStatus::Ready {
             self.status
         } else if !prerequisites_finished(prerequisites) {
             TaskStatus::Blocked
         } else if self.is_milestone {
             TaskStatus::InReview
         } else {
-            TaskStatus::Todo
+            TaskStatus::Ready
         }
     }
 
@@ -136,9 +132,8 @@ impl Task {
     }
 }
 
-/// `Lease` names one agent's hold on a task: the task, the agent, and the lease ID that
-/// `claim` or `claim_next` issued. `renew`, `release`, and `complete` take it whole, so
-/// the three IDs cannot be passed in the wrong order.
+/// `Lease` identifies an agent's hold on a task by the task, agent, and lease ID from `claim`
+/// or `claim_next`. `renew`, `release`, and `complete` take it whole so the IDs cannot be swapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lease<'a> {
     pub task_id: &'a str,
@@ -146,7 +141,7 @@ pub struct Lease<'a> {
     pub lease_id: &'a str,
 }
 
-/// Fields required to create a new task.
+/// `CreateTask` holds the fields for a new task.
 pub struct CreateTask {
     /// Client-generated UUIDv7 that makes retries idempotent. `None` lets the server assign one.
     pub id: Option<String>,
@@ -161,9 +156,8 @@ pub struct CreateTask {
     pub is_milestone: bool,
 }
 
-/// Fields that can be updated on an existing task.
-/// `None` values leave the corresponding field unchanged, so `UpdateTask::default()`
-/// changes nothing.
+/// `UpdateTask` lists the task fields to change. `None` keeps a field, so
+/// `UpdateTask::default()` changes nothing.
 #[derive(Default)]
 pub struct UpdateTask {
     pub title: Option<String>,
@@ -176,7 +170,7 @@ pub struct UpdateTask {
     pub git_worktree: Option<Option<String>>,
 }
 
-/// Represents a dependency edge: `task_id` depends on `depends_on_id`.
+/// `TaskDependency` is an edge recording that `task_id` depends on `depends_on_id`.
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskDependency {
     pub id: String,

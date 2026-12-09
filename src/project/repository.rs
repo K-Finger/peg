@@ -1,5 +1,5 @@
-// Persistence layer for projects. Owns all SQL that touches the `projects` table.
-// CLI commands use `ProjectRepository` directly, and `TaskRepository::create` calls
+// `repository.rs` defines `ProjectRepository`, which owns all SQL for the `projects` table.
+// CLI commands call it directly, and `TaskRepository::create` calls
 // `ProjectRepository::next_sequence` to number new tasks.
 
 use rusqlite::{Connection, params};
@@ -36,10 +36,10 @@ impl<'a> ProjectRepository<'a> {
         Self { conn, clock }
     }
 
-    /// Inserts a new project and returns it with generated fields populated.
-    /// Repeating a create with the same prefix, name, and description returns the existing
-    /// project. Fails with `Conflict` when the prefix belongs to a different project, and
-    /// with `InvalidInput` for a blank name or a prefix that cannot form display IDs.
+    /// Inserts a project and returns it with generated fields set. Repeating a create with
+    /// the same prefix, name, and description returns the existing project. Fails with
+    /// `Conflict` when another project owns the prefix, and with `InvalidInput` for a blank
+    /// name or a prefix that cannot form display IDs.
     pub fn create(&self, input: CreateProject) -> Result<Project> {
         validate::prefix(&input.prefix)?;
         validate::non_blank("name", &input.name)?;
@@ -128,8 +128,8 @@ impl<'a> ProjectRepository<'a> {
         .ok_or_else(|| not_found(id))
     }
 
-    /// Deletes a project by ID. Returns true if a row was removed.
-    /// Fails with `Conflict` while tasks, labels, or events still reference the project.
+    /// Deletes a project, returning true if it existed. Fails with `Conflict` while tasks,
+    /// labels, or events still reference it.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let deleted =
             db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id]).map_err(|e| {

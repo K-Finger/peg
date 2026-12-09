@@ -1,6 +1,6 @@
-// Task module: the domain model, the repository, and the claim rules. `repository.rs`
-// holds task CRUD, `lease.rs` the lease operations, and `dependency.rs` the dependency
-// edges, all as `TaskRepository` methods. `rules.rs` decides when an agent may claim a task.
+// The task module holds the domain model (`model.rs`), the claim rules (`rules.rs`), and
+// `TaskRepository`, split across `repository.rs` (CRUD), `lease.rs` (leases), and
+// `dependency.rs` (dependency edges).
 
 mod dependency;
 mod lease;

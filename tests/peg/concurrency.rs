@@ -120,11 +120,9 @@ fn locked<T>(
 
 #[test]
 fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
-    // Four agents loop list_ready, claim, complete while two linkers add random edges. The
-    // DAG changes between an agent's list and its claim, so claims must re-check
-    // dependencies and cycle checks must see every committed edge. All threads share one
-    // connection, the single-writer setup `db` recommends for a server; the tests above
-    // cover races between separate connections.
+    // Four agents loop list_ready, claim, complete while two linkers add random edges, so
+    // claims must re-check dependencies and cycle checks must see every committed edge.
+    // Threads share one connection, the single-writer setup `db` recommends for a server.
     const TASKS: usize = 60;
     const LINK_ATTEMPTS: usize = 100;
     const AGENTS: usize = 4;
@@ -152,8 +150,7 @@ fn agents_racing_through_a_changing_dag_complete_every_task_exactly_once() {
                     barrier.wait();
                     let mut completed = Vec::new();
                     if i >= AGENTS {
-                        // Linear congruential generator; a fixed seed per linker keeps
-                        // runs comparable.
+                        // A fixed-seed linear congruential generator keeps runs comparable.
                         let mut seed = i as u64;
                         for _ in 0..LINK_ATTEMPTS {
                             if done.load(Ordering::Relaxed) == TASKS {
