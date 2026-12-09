@@ -169,6 +169,12 @@ const EXPECTED: &[(&str, &str, bool)] = &[
     // Deleting a task clears its events' task_id.
     ("DELETE FROM tasks", "idx_events_task (task_id=?)", false),
     ("DELETE FROM agents", "idx_events_agent (agent_id=?)", false),
+    // Deleting a project cascades to its events.
+    (
+        "DELETE FROM projects",
+        "idx_events_stream (project_id=?)",
+        false,
+    ),
     (
         "DELETE FROM agents",
         "idx_tasks_claimed_by (claimed_by=? AND status=?)",

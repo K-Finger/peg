@@ -268,14 +268,14 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 --
 -- task_id is NULL for project-level events such as project_created, and for task_deleted
 -- because the task row is gone. ON DELETE SET NULL keeps a deleted task's events in the
--- project feed. ProjectRepository::delete removes a project's events with the project.
+-- project feed. An event cannot outlive its project, so deleting the project cascades.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused
-    project_id  TEXT    NOT NULL REFERENCES projects (id),
+    project_id  TEXT    NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     task_id     TEXT    REFERENCES tasks (id) ON DELETE SET NULL,
     agent_id    TEXT    REFERENCES agents (id) ON DELETE SET NULL,
-    actor       TEXT    NOT NULL,                  -- agent name, user name, or 'system'
+    actor      TEXT    NOT NULL,                  -- agent name, user name, or 'system'
     event_type  TEXT    NOT NULL
                 CHECK (event_type IN (
                     'task_created', 'task_updated', 'task_deleted',
@@ -304,7 +304,8 @@ CREATE INDEX IF NOT EXISTS idx_events_agent ON events (agent_id)
 -- created_at share one order, so queries ORDER BY id instead of created_at.
 
 -- SSE cursor and project feed: (project_id, id) streams one project's events from the
--- client's last-seen ID without scanning the table.
+-- client's last-seen ID without scanning the table. Also serves the ON DELETE CASCADE
+-- action on project_id.
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 
 
