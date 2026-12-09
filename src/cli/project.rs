@@ -3,7 +3,8 @@
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use super::{CliError, GlobalArgs, emit, key, open_db};
+use super::session::Session;
+use super::{CliError, GlobalArgs, key};
 use crate::project::model::{CreateProject, Project};
 use crate::project::repository::ProjectRepository;
 
@@ -47,8 +48,8 @@ impl<'a> From<&'a Project> for ProjectView<'a> {
 }
 
 pub fn run(global: &GlobalArgs, cmd: ProjectCommand) -> Result<(), CliError> {
-    let conn = open_db(global)?;
-    let projects = ProjectRepository::new(&conn);
+    let session = Session::open(global)?;
+    let projects = ProjectRepository::new(&session.conn);
     match cmd {
         ProjectCommand::Create(args) => {
             let project = projects.create(CreateProject {
@@ -56,14 +57,12 @@ pub fn run(global: &GlobalArgs, cmd: ProjectCommand) -> Result<(), CliError> {
                 prefix: args.prefix,
                 description: args.description,
             })?;
-            emit(global, &ProjectView::from(&project), || {
-                project.prefix.clone()
-            })
+            session.emit(&ProjectView::from(&project), || project.prefix.clone())
         }
         ProjectCommand::List => {
             let list = projects.list()?;
             let views: Vec<ProjectView> = list.iter().map(ProjectView::from).collect();
-            emit(global, &views, || {
+            session.emit(&views, || {
                 list.iter()
                     .map(|p| format!("{}  {}", p.prefix, p.name))
                     .collect::<Vec<_>>()

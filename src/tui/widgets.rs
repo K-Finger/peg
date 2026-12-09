@@ -6,7 +6,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding};
 
-use super::task_list::{TaskRef, TaskRow};
+use super::task_list::{TaskLink, TaskRow};
 use crate::task::model::TaskStatus;
 
 /// Border and title color of the focused panel.
@@ -33,7 +33,7 @@ pub fn panel(title: &str, focused: bool) -> Block<'static> {
 /// title is truncated so the cue keeps its column. Finished tasks draw the whole row grey
 /// so open work stands out.
 pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) -> Line<'static> {
-    let finished = is_finished(row.status);
+    let finished = row.status.is_closed();
     let cue = match (&row.assignee, row.waiting_on.as_slice()) {
         (Some(name), _) => vec![Span::raw(name.clone())],
         (None, deps) if !finished && !deps.is_empty() => waiting_cue(waiting_prefix, deps),
@@ -57,7 +57,7 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
 }
 
 /// `prefix` in grey, then each ID in its status color, separated by grey commas.
-fn waiting_cue(prefix: &str, deps: &[TaskRef]) -> Vec<Span<'static>> {
+fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
     let grey = Style::new().fg(Color::DarkGray);
     let mut spans = vec![Span::styled(prefix.to_owned(), grey)];
     for (i, dep) in deps.iter().enumerate() {
@@ -67,10 +67,6 @@ fn waiting_cue(prefix: &str, deps: &[TaskRef]) -> Vec<Span<'static>> {
         spans.push(Span::raw(dep.id.clone()).fg(status_color(dep.status)));
     }
     spans
-}
-
-pub fn is_finished(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Done | TaskStatus::Canceled)
 }
 
 pub fn status_label(status: TaskStatus) -> &'static str {

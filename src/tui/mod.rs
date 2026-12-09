@@ -22,6 +22,28 @@ const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// Share of the width given to the tasks panel; the details panel takes the rest.
 const TASKS_PERCENT: u16 = 58;
 
+/// A cursor movement that both panels understand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
+impl Motion {
+    /// The Vim key, or its arrow or Home/End twin, for each motion.
+    fn from_key(code: KeyCode) -> Option<Self> {
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => Some(Self::Next),
+            KeyCode::Char('k') | KeyCode::Up => Some(Self::Previous),
+            KeyCode::Char('g') | KeyCode::Home => Some(Self::First),
+            KeyCode::Char('G') | KeyCode::End => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
 /// The panel that receives navigation keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -32,7 +54,7 @@ pub enum Focus {
 /// `Board` is the whole TUI state.
 pub struct Board {
     pub tasks: TaskList,
-    pub details: TaskDetails,
+    details: TaskDetails,
     data: Vec<TaskDetail>,
     focus: Focus,
     /// The first key of a two-key chord such as `za`.
@@ -73,8 +95,7 @@ impl Board {
 
     /// The details of the task under the tasks cursor.
     pub fn selected_detail(&self) -> Option<&TaskDetail> {
-        let id = &self.tasks.selected()?.id;
-        self.data.iter().find(|d| d.row.id == *id)
+        find_detail(&self.data, &self.tasks)
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
@@ -84,57 +105,62 @@ impl Board {
         ])
         .areas(frame.area());
         self.tasks.render(frame, left, self.focus == Focus::Tasks);
-        let detail = self
-            .tasks
-            .selected()
-            .and_then(|row| self.data.iter().find(|d| d.row.id == row.id));
+        let detail = find_detail(&self.data, &self.tasks);
         self.details
             .render(frame, right, detail, self.focus == Focus::Details);
     }
 
-    /// Applies one key press. `1` and `2` pick the focused panel, Vim motions move its
-    /// cursor, `za` toggles a task section, and Enter on a details row jumps to that task.
+    /// Applies one key press. `1` and `2` pick the focused panel and Vim motions move its
+    /// cursor. In the tasks panel `za` or Enter toggles a section; in the details panel
+    /// Enter on a dependency or blocking row jumps to that task.
     pub fn handle_key(&mut self, key: KeyEvent) {
-        let pending = self.pending.take();
-        match (pending, key.code) {
-            (_, KeyCode::Char('q') | KeyCode::Esc) => self.quit = true,
-            (_, KeyCode::Char('1')) => self.focus = Focus::Tasks,
-            (_, KeyCode::Char('2')) => self.focus = Focus::Details,
-            _ if self.focus == Focus::Details => self.details_key(key.code),
-            (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => self.tasks.toggle_section(),
-            (_, KeyCode::Char('z')) => self.pending = Some('z'),
-            (_, KeyCode::Char('j') | KeyCode::Down) => self.tasks.next(),
-            (_, KeyCode::Char('k') | KeyCode::Up) => self.tasks.previous(),
-            (_, KeyCode::Char('g') | KeyCode::Home) => self.tasks.first(),
-            (_, KeyCode::Char('G') | KeyCode::End) => self.tasks.last(),
-            _ => {}
+        let chord = self.pending.take();
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+            KeyCode::Char('1') => self.focus = Focus::Tasks,
+            KeyCode::Char('2') => self.focus = Focus::Details,
+            code => match (self.focus, Motion::from_key(code)) {
+                (Focus::Tasks, Some(motion)) => self.tasks.move_cursor(motion),
+                (Focus::Details, Some(motion)) => {
+                    if let Some(detail) = find_detail(&self.data, &self.tasks) {
+                        self.details.move_cursor(motion, detail);
+                    }
+                }
+                (Focus::Tasks, None) => match (chord, code) {
+                    (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
+                        self.tasks.toggle_section()
+                    }
+                    (_, KeyCode::Char('z')) => self.pending = Some('z'),
+                    _ => {}
+                },
+                (Focus::Details, None) => {
+                    if code == KeyCode::Enter {
+                        self.jump_to_target();
+                    }
+                }
+            },
         }
         self.sync_details();
     }
 
-    fn details_key(&mut self, code: KeyCode) {
-        let Some(detail) = self.selected_detail().cloned() else {
-            return;
-        };
-        match code {
-            KeyCode::Char('j') | KeyCode::Down => self.details.next(&detail),
-            KeyCode::Char('k') | KeyCode::Up => self.details.previous(&detail),
-            KeyCode::Char('g') | KeyCode::Home => self.details.first(),
-            KeyCode::Char('G') | KeyCode::End => self.details.last(&detail),
-            KeyCode::Enter => {
-                if let Some(id) = self.details.target(&detail) {
-                    self.tasks.select(&id);
-                }
-            }
-            _ => {}
+    /// Selects the task named by the details line under the cursor, if any.
+    fn jump_to_target(&mut self) {
+        let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
+        if let Some(id) = target {
+            self.tasks.select(&id);
         }
     }
 
     fn sync_details(&mut self) {
-        let id = self.tasks.selected().map(|row| row.id.clone());
-        let detail = id.and_then(|id| self.data.iter().find(|d| d.row.id == id));
+        let detail = find_detail(&self.data, &self.tasks);
         self.details.show(detail);
     }
+}
+
+/// The details of the task under `tasks`' cursor.
+fn find_detail<'a>(data: &'a [TaskDetail], tasks: &TaskList) -> Option<&'a TaskDetail> {
+    let id = &tasks.selected()?.id;
+    data.iter().find(|d| d.row.id == *id)
 }
 
 /// Takes over the terminal and runs `board` until the user quits. Whenever no key

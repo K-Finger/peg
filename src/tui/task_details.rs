@@ -10,6 +10,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
+use super::Motion;
 use super::task_list::TaskRow;
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
@@ -47,6 +48,41 @@ struct DetailLine {
     line: Line<'static>,
 }
 
+impl DetailLine {
+    fn blank() -> Self {
+        Self {
+            kind: Kind::Blank,
+            line: Line::default(),
+        }
+    }
+
+    fn heading(title: &str) -> Self {
+        Self {
+            kind: Kind::Heading,
+            line: Line::from(title.to_owned()).fg(HEADING).bold(),
+        }
+    }
+
+    fn text(line: impl Into<Line<'static>>) -> Self {
+        Self {
+            kind: Kind::Text,
+            line: line.into(),
+        }
+    }
+
+    fn task(row: &TaskRow, line: Line<'static>) -> Self {
+        Self {
+            kind: Kind::Task(row.id.clone()),
+            line,
+        }
+    }
+
+    /// Whether the cursor can rest here: text and task rows, not blanks or headings.
+    fn selectable(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::Task(_))
+    }
+}
+
 /// `TaskDetails` is the state of the details panel: the cursor and scroll position, and
 /// which task they belong to.
 #[derive(Default)]
@@ -74,29 +110,19 @@ impl TaskDetails {
         self.state.select(Some(0));
     }
 
-    pub fn next(&mut self, detail: &TaskDetail) {
+    /// Moves the cursor over `detail`'s selectable lines, staying put at either end.
+    pub fn move_cursor(&mut self, motion: Motion, detail: &TaskDetail) {
         let lines = self.lines(detail);
         let current = self.state.selected().unwrap_or(0);
-        if let Some(i) = (current + 1..lines.len()).find(|&i| selectable(&lines[i])) {
-            self.state.select(Some(i));
+        let target = match motion {
+            Motion::Next => (current + 1..lines.len()).find(|&i| lines[i].selectable()),
+            Motion::Previous => (0..current).rev().find(|&i| lines[i].selectable()),
+            Motion::First => lines.iter().position(DetailLine::selectable),
+            Motion::Last => lines.iter().rposition(DetailLine::selectable),
+        };
+        if target.is_some() {
+            self.state.select(target);
         }
-    }
-
-    pub fn previous(&mut self, detail: &TaskDetail) {
-        let lines = self.lines(detail);
-        let current = self.state.selected().unwrap_or(0);
-        if let Some(i) = (0..current).rev().find(|&i| selectable(&lines[i])) {
-            self.state.select(Some(i));
-        }
-    }
-
-    pub fn first(&mut self) {
-        self.state.select(Some(0));
-    }
-
-    pub fn last(&mut self, detail: &TaskDetail) {
-        let lines = self.lines(detail);
-        self.state.select(lines.iter().rposition(selectable));
     }
 
     /// The display ID of the task named by the line under the cursor, if any.
@@ -144,10 +170,6 @@ impl TaskDetails {
     }
 }
 
-fn selectable(line: &DetailLine) -> bool {
-    matches!(line.kind, Kind::Text | Kind::Task(_))
-}
-
 /// Lays out the whole panel for an inner width of `width` columns.
 fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
     let mut lines = header(&detail.row, detail.priority, width);
@@ -155,14 +177,8 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
         if body.is_empty() {
             return;
         }
-        lines.push(DetailLine {
-            kind: Kind::Blank,
-            line: Line::default(),
-        });
-        lines.push(DetailLine {
-            kind: Kind::Heading,
-            line: Line::from(title.to_owned()).fg(HEADING).bold(),
-        });
+        lines.push(DetailLine::blank());
+        lines.push(DetailLine::heading(title));
         lines.extend(body);
     };
     section("Description", text(detail.description.as_deref(), width));
@@ -197,27 +213,17 @@ fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
     let mut top = left;
     top.extend([Span::raw(" ".repeat(gap)), assignee]);
 
-    let mut lines = vec![text_line(Line::from(top))];
+    let mut lines = vec![DetailLine::text(top)];
     lines.extend(
         wrap(&row.title, width as usize)
             .into_iter()
-            .map(|title| text_line(Line::from(title).bold())),
+            .map(|title| DetailLine::text(Line::from(title).bold())),
     );
-    lines.push(DetailLine {
-        kind: Kind::Blank,
-        line: Line::default(),
-    });
-    lines.push(text_line(
+    lines.push(DetailLine::blank());
+    lines.push(DetailLine::text(
         Line::from(priority_label(priority)).fg(priority_color(priority)),
     ));
     lines
-}
-
-fn text_line(line: Line<'static>) -> DetailLine {
-    DetailLine {
-        kind: Kind::Text,
-        line,
-    }
 }
 
 fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
@@ -227,19 +233,13 @@ fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
     }
     wrap(body, width as usize)
         .into_iter()
-        .map(|line| DetailLine {
-            kind: Kind::Text,
-            line: Line::raw(line),
-        })
+        .map(DetailLine::text)
         .collect()
 }
 
 fn task_rows(rows: &[TaskRow], width: u16, waiting_prefix: &str) -> Vec<DetailLine> {
     rows.iter()
-        .map(|row| DetailLine {
-            kind: Kind::Task(row.id.clone()),
-            line: task_row(row, width, 0, waiting_prefix),
-        })
+        .map(|row| DetailLine::task(row, task_row(row, width, 0, waiting_prefix)))
         .collect()
 }
 
@@ -264,54 +264,19 @@ fn priority_color(priority: Priority) -> Color {
 /// Word-wraps `text` to `width` columns, keeping its line breaks. Words longer than a
 /// line are split, and lines starting with a bullet or checkbox get a hanging indent.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
     text.lines()
-        .flat_map(|line| wrap_line(line.trim_end(), width.max(1)))
-        .collect()
-}
-
-fn wrap_line(line: &str, width: usize) -> Vec<String> {
-    let hang = HANGING_PREFIXES
-        .iter()
-        .find(|prefix| line.starts_with(*prefix))
-        .map_or(0, |prefix| prefix.len());
-    let hang = if hang * 2 < width { hang } else { 0 };
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut used = 0;
-    for word in line.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        while !word.is_empty() {
-            let limit = if lines.is_empty() {
-                width
-            } else {
-                width - hang
-            };
-            let space = usize::from(used > 0);
-            if used + space + word.len() <= limit {
-                used += space + word.len();
-                current.extend(std::iter::repeat_n(' ', space).chain(word.drain(..)));
-            } else if used > 0 {
-                lines.push(std::mem::take(&mut current));
-                used = 0;
-            } else {
-                current.extend(word.drain(..limit));
-                lines.push(std::mem::take(&mut current));
-            }
-        }
-    }
-    if !current.is_empty() || lines.is_empty() {
-        lines.push(current);
-    }
-    let indent = " ".repeat(hang);
-    lines
-        .into_iter()
-        .enumerate()
-        .map(|(i, line)| {
-            if i == 0 {
-                line
-            } else {
-                format!("{indent}{line}")
-            }
+        .flat_map(|line| {
+            let hang = HANGING_PREFIXES
+                .iter()
+                .find(|prefix| line.starts_with(*prefix))
+                .map_or(0, |prefix| prefix.len());
+            let indent = " ".repeat(if hang * 2 < width { hang } else { 0 });
+            let options = textwrap::Options::new(width).subsequent_indent(&indent);
+            textwrap::wrap(line.trim_end(), options)
+                .into_iter()
+                .map(|line| line.into_owned())
+                .collect::<Vec<_>>()
         })
         .collect()
 }

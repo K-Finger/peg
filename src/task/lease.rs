@@ -13,31 +13,39 @@ use crate::validate;
 
 use super::model::{Lease, Task, TaskStatus};
 use super::repository::{MAX_LEASE_SECS, TaskRepository};
+use super::rules::{self, Candidate};
 
 impl TaskRepository<'_> {
-    /// Atomically claims a ready task for an agent and returns it with a fresh lease.
+    /// Atomically claims a task for an agent and returns it with a fresh lease. The claim
+    /// rules are checked in the same write transaction as the claim, so a dependency added
+    /// after `list_ready` blocks it.
     ///
-    /// The claim re-checks dependencies, so a dependency added after `list_ready` blocks it.
     /// A repeated claim by the agent that holds a live lease returns that lease unchanged,
-    /// which makes a retry after a lost response safe. Fails with `InvalidInput` unless
-    /// `lease_duration_secs` is between 1 and `MAX_LEASE_SECS`, and `NotFound` when the
-    /// task does not exist.
+    /// which makes a retry after a lost response safe. Fails with `Conflict` naming the
+    /// first claim rule the task breaks, `InvalidInput` unless `lease_duration_secs` is
+    /// between 1 and `MAX_LEASE_SECS` or for an unknown agent, and `NotFound` when the task
+    /// does not exist.
     pub fn claim(&self, task_id: &str, agent_id: &str, lease_duration_secs: i64) -> Result<Task> {
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
-        self.write_or_replay(
-            concat!(
-                "UPDATE tasks AS t
-                 SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
-                 WHERE t.id = ?5 AND ",
-                ready!(),
-                " RETURNING *"
-            ),
-            params![agent_id, db::new_id(), expires_at, now, task_id],
-            task_id,
-            |t| t.status == TaskStatus::Active && t.claimed_by.as_deref() == Some(agent_id) && t.lease_expires_at > Some(now),
-            not_claimable,
-        )
+        db::immediate(self.conn, || {
+            let task = self.find_by_id(task_id)?;
+            let retry = task.status == TaskStatus::Active
+                && task.claimed_by.as_deref() == Some(agent_id)
+                && task.lease_expires_at > Some(now);
+            if retry {
+                return Ok(task);
+            }
+            let prerequisites = self.list_dependencies(task_id)?;
+            let candidate = Candidate {
+                task: &task,
+                prerequisites: &prerequisites,
+            };
+            if let Some(rule) = rules::broken_rule(&candidate) {
+                return Err(Error::Conflict(format!("task '{task_id}' {}", rule.reason)));
+            }
+            self.start_lease(task_id, agent_id, &db::new_id(), expires_at, now)
+        })
         .map_err(|e| e.explain_foreign_key(unknown_agent(agent_id)))
     }
 
@@ -59,8 +67,8 @@ impl TaskRepository<'_> {
         validate::non_blank("lease id", lease_id)?;
         let now = self.clock.now();
         let expires_at = lease_expiry(now, lease_duration_secs)?;
-        // The lookup and the claim share a write transaction, so concurrent retries of one
-        // call cannot both claim a task.
+        // The lookup, the rule checks, and the claim share a write transaction, so
+        // concurrent claims cannot take the same task.
         db::immediate(self.conn, || {
             self.check_agent(agent_id)?;
             let held = db::query_opt(
@@ -73,20 +81,11 @@ impl TaskRepository<'_> {
             if held.is_some() {
                 return Ok(held);
             }
-            db::query_opt(
-                self.conn,
-                concat!(
-                    "UPDATE tasks
-                     SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
-                     WHERE id = (
-                        SELECT t.id FROM tasks t
-                        WHERE t.project_id = ?5 AND ",
-                    ready!(),
-                    " ORDER BY t.priority, t.created_at LIMIT 1
-                     ) RETURNING *"
-                ),
-                params![agent_id, lease_id, expires_at, now, project_id],
-            )
+            let Some(task) = self.list_ready(project_id, 1)?.pop() else {
+                return Ok(None);
+            };
+            self.start_lease(&task.id, agent_id, lease_id, expires_at, now)
+                .map(Some)
         })
     }
 
@@ -177,6 +176,25 @@ impl TaskRepository<'_> {
         Ok(count as u64)
     }
 
+    /// Makes `task_id` active under a new lease. Callers check the claim rules first, in
+    /// the same transaction.
+    fn start_lease(
+        &self,
+        task_id: &str,
+        agent_id: &str,
+        lease_id: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<Task> {
+        db::query_one(
+            self.conn,
+            "UPDATE tasks
+             SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
+             WHERE id = ?5 RETURNING *",
+            params![agent_id, lease_id, expires_at, now, task_id],
+        )
+    }
+
     /// Requires `agent_id` to name a registered agent. The foreign key on `claimed_by` only
     /// rejects an unknown agent when a task is claimed, so `claim_next` checks up front.
     fn check_agent(&self, agent_id: &str) -> Result<()> {
@@ -201,19 +219,6 @@ fn lease_expiry(now: i64, secs: i64) -> Result<i64> {
         )));
     }
     Ok(now + secs)
-}
-
-/// Names why `claim` rejected `task`, which was loaded after the claim's guard failed.
-fn not_claimable(task: &Task) -> &'static str {
-    if task.is_milestone {
-        "is a milestone and waits for human sign-off"
-    } else if task.status == TaskStatus::Todo {
-        "waits on unfinished prerequisites"
-    } else if task.status == TaskStatus::Active {
-        "is already claimed"
-    } else {
-        "is not todo, and only todo tasks are claimable"
-    }
 }
 
 /// Message for an agent ID that names no registered agent.

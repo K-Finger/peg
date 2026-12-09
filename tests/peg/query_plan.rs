@@ -9,12 +9,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use peg::project::model::UpdateProject;
-use peg::task::model::TaskStatus;
+use peg::task::model::{TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 use rusqlite::StatementStatus;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
-use crate::common::{Fx, LEASE, lease_of, new_agent, new_project, no_change, status};
+use crate::common::{Fx, LEASE, lease_of, new_agent, new_project, status};
 
 thread_local! {
     static STATEMENTS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
@@ -77,7 +77,7 @@ fn exercise(fx: &Fx) {
     tasks.list_dependencies(&child.id).unwrap();
     tasks.list_dependents(&parent.id).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
-    tasks.update(&child.id, no_change()).unwrap();
+    tasks.update(&child.id, UpdateTask::default()).unwrap();
     let claimed = tasks.claim(&parent.id, &agent.id, LEASE).unwrap();
     let _ = tasks.claim(&parent.id, "other", LEASE);
     let lease = lease_of(&claimed);
@@ -123,17 +123,12 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         true,
     ),
     (
-        "t.status = 'todo' AND t.claimed_by IS NULL",
+        READY_SCAN,
         "idx_tasks_board (project_id=? AND status=?)",
         true,
     ),
     (
-        "ORDER BY t.priority, t.created_at LIMIT 1",
-        "idx_tasks_board (project_id=? AND status=?)",
-        true,
-    ),
-    (
-        "t.is_milestone = 1",
+        "AND is_milestone = 1",
         "idx_tasks_milestones (project_id=? AND status=?)",
         true,
     ),
@@ -158,7 +153,7 @@ const EXPECTED: &[(&str, &str, bool)] = &[
         false,
     ),
     (
-        "WHERE td.depends_on_id = ?1",
+        "SELECT task_id FROM task_dependencies WHERE depends_on_id = ?1",
         "idx_deps_reverse (depends_on_id=?)",
         false,
     ),
@@ -231,15 +226,14 @@ const STEP_BUDGET: i32 = 1_500;
 /// The whole-project list, which returns every task in the project.
 const PROJECT_LIST: &str = "WHERE project_id = ?1 ORDER BY status";
 
-/// Statements whose work grows with the data by design, exempt from `STEP_BUDGET`. The
-/// ready scans in `list_ready` and `claim_next` read each todo task that sorts before
-/// the ones they return and look up its prerequisites, so they pay for every blocked
-/// task ahead of the first ready one.
-const UNBOUNDED: &[&str] = &[
-    PROJECT_LIST,
-    "t.project_id = ?1 AND t.status = 'todo' AND t.claimed_by IS NULL",
-    "t.project_id = ?5 AND t.status = 'todo' AND t.claimed_by IS NULL",
-];
+/// The candidate scan behind `list_ready` and `claim_next`: every todo task in the
+/// project, in claim order, for the claim rules to judge.
+const READY_SCAN: &str = "WHERE project_id = ?1 AND status = 'todo' ORDER BY";
+
+/// Statements whose work grows with the data by design, exempt from `STEP_BUDGET`: the
+/// project list, and the ready scan, which pays for every blocked todo task ahead of the
+/// first ready one.
+const UNBOUNDED: &[&str] = &[PROJECT_LIST, READY_SCAN];
 
 /// Fills the database so a statement on the wrong index, or on none, has thousands of
 /// rows to walk: an agent with a long history of done tasks chained by dependencies, as

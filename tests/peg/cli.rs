@@ -270,3 +270,131 @@ fn list_prints_one_line_per_task_with_milestone_and_assignee() {
          PEG-2    todo      P2  v0.1 approved  [milestone]\n"
     );
 }
+
+#[test]
+fn edit_changes_only_given_fields_and_clears_with_an_empty_string() {
+    let peg = Peg::with_project();
+    peg.ok(&[
+        "--project",
+        "PEG",
+        "task",
+        "create",
+        "parser",
+        "-d",
+        "old",
+        "--criteria",
+        "[ ] a",
+    ]);
+
+    peg.ok(&[
+        "task",
+        "edit",
+        "PEG-1",
+        "--title",
+        "CLI parser",
+        "-d",
+        "",
+        "-p",
+        "p0",
+        "--milestone",
+    ]);
+
+    assert_eq!(
+        peg.json(&["task", "show", "PEG-1"]),
+        serde_json::json!({
+            "key": "PEG-1",
+            "title": "CLI parser",
+            "status": "todo",
+            "priority": "P0",
+            "milestone": true,
+            "acceptance_criteria": "[ ] a",
+        })
+    );
+    peg.ok(&["task", "edit", "PEG-1", "--no-milestone"]);
+    assert!(
+        peg.json(&["task", "show", "PEG-1"])
+            .get("milestone")
+            .is_none()
+    );
+}
+
+#[test]
+fn edit_without_a_field_and_status_active_are_usage_errors() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+    for args in [
+        &["task", "edit", "PEG-1"][..],
+        &["task", "edit", "PEG-1", "--milestone", "--no-milestone"],
+        &["task", "status", "PEG-1", "active"],
+    ] {
+        assert_eq!(peg.run(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn status_moves_a_task_and_ends_an_agents_lease() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+    peg.ok(&["--agent", "claude", "task", "claim", "PEG-1"]);
+
+    let line = peg.ok(&["task", "status", "PEG-1", "review"]);
+
+    assert_eq!(line, "PEG-1    in_review P2  parser  (claude)\n");
+    assert!(
+        peg.json(&["task", "show", "PEG-1"])
+            .get("lease_expires_at")
+            .is_none()
+    );
+    peg.ok(&["task", "status", "PEG-1", "blocked"]);
+    assert_eq!(peg.json(&["task", "show", "PEG-1"])["status"], "blocked");
+}
+
+#[test]
+fn undepend_removes_an_edge_and_fails_when_there_is_none() {
+    let peg = Peg::with_project();
+    for title in ["schema", "parser"] {
+        peg.ok(&["--project", "PEG", "task", "create", title]);
+    }
+    peg.ok(&["task", "depend", "PEG-2", "PEG-1"]);
+
+    assert_eq!(
+        peg.ok(&["task", "undepend", "PEG-2", "PEG-1"]),
+        "PEG-2 no longer waits for PEG-1\n"
+    );
+    let stderr = peg.fails(&["task", "undepend", "PEG-2", "PEG-1"]);
+    assert!(
+        stderr.contains("PEG-2 does not depend on PEG-1"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn delete_removes_a_task_but_refuses_an_active_one() {
+    let peg = Peg::with_project();
+    for title in ["parser", "schema"] {
+        peg.ok(&["--project", "PEG", "task", "create", title]);
+    }
+    peg.ok(&["--agent", "claude", "task", "claim", "PEG-2"]);
+
+    assert_eq!(peg.ok(&["task", "delete", "PEG-1"]), "PEG-1 deleted\n");
+    assert!(peg.fails(&["task", "show", "PEG-1"]).contains("not found"));
+    let stderr = peg.fails(&["task", "delete", "PEG-2"]);
+    assert!(stderr.contains("is active"), "{stderr}");
+}
+
+#[test]
+fn any_command_returns_a_task_with_an_expired_lease_to_todo() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+    peg.ok(&["--agent", "claude", "task", "claim", "PEG-1"]);
+    // Expire the lease directly rather than waiting for it.
+    rusqlite::Connection::open(&peg.db)
+        .unwrap()
+        .execute("UPDATE tasks SET lease_expires_at = 1", [])
+        .unwrap();
+
+    let shown = peg.json(&["task", "show", "PEG-1"]);
+
+    assert_eq!(shown["status"], "todo");
+    assert!(shown.get("assignee").is_none());
+}

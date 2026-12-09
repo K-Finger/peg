@@ -4,7 +4,7 @@
 
 use peg::task::model::{Priority, TaskStatus};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
-use peg::tui::task_list::{TaskList, TaskRef, TaskRow};
+use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
 use peg::tui::{Board, Focus};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -22,8 +22,8 @@ fn row(seq: i64, status: TaskStatus) -> TaskRow {
     }
 }
 
-fn task_ref(id: &str, status: TaskStatus) -> TaskRef {
-    TaskRef {
+fn task_link(id: &str, status: TaskStatus) -> TaskLink {
+    TaskLink {
         id: id.into(),
         status,
     }
@@ -146,12 +146,12 @@ fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
     assigned.assignee = Some("claude@devbox".into());
     let mut waiting = row(2, TaskStatus::Blocked);
     waiting.waiting_on = vec![
-        task_ref("#1", TaskStatus::Active),
-        task_ref("API-3", TaskStatus::Todo),
+        task_link("#1", TaskStatus::Active),
+        task_link("API-3", TaskStatus::Todo),
     ];
     let free = row(3, TaskStatus::Todo);
     let mut done = row(4, TaskStatus::Done);
-    done.waiting_on = vec![task_ref("#9", TaskStatus::Todo)];
+    done.waiting_on = vec![task_link("#9", TaskStatus::Todo)];
     let mut list = TaskList::new(vec![assigned, waiting, free, done]);
     let screen = render_list(&mut list, 60, 12);
     let assigned_line = screen.iter().find(|l| l.contains("#1 ")).unwrap();
@@ -176,8 +176,8 @@ fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
 fn cue_colors_each_waiting_id_by_its_status_after_a_grey_arrow() {
     let mut waiting = row(1, TaskStatus::Blocked);
     waiting.waiting_on = vec![
-        task_ref("#8", TaskStatus::InReview),
-        task_ref("#24", TaskStatus::Todo),
+        task_link("#8", TaskStatus::InReview),
+        task_link("#24", TaskStatus::Todo),
     ];
     let mut list = TaskList::new(vec![waiting]);
     let buffer = draw(60, 4, |f| list.render(f, f.area(), true));
@@ -312,7 +312,7 @@ fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
 fn details_blocking_rows_name_other_prerequisites_without_an_arrow() {
     let mut d = detail(row(24, TaskStatus::Todo));
     let mut dependent = row(15, TaskStatus::Blocked);
-    dependent.waiting_on = vec![task_ref("#8", TaskStatus::Active)];
+    dependent.waiting_on = vec![task_link("#8", TaskStatus::Active)];
     d.blocking = vec![dependent, row(16, TaskStatus::Blocked)];
     let screen = render_details(&d, 60, 12);
     let line = screen.iter().find(|l| l.contains("#15")).unwrap();

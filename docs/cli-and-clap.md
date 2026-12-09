@@ -205,7 +205,7 @@ pub json: bool,
 pub db: Option<PathBuf>,
 ```
 
-Resolution order is: the flag on the command line, then the `PEG_DB` env var, then `None`, which `open_db` in `mod.rs` turns into `~/.peg/peg.db`. So these are equivalent:
+Resolution order is: the flag on the command line, then the `PEG_DB` env var, then `None`, which `Session::open` in `session.rs` turns into `~/.peg/peg.db`. So these are equivalent:
 
 ```
 peg --db ./work.db task list
@@ -376,7 +376,7 @@ Every command except `serve` and `connect` is wired to the repositories. A handl
 clap parses  ->  cli::run dispatches  ->  handler calls repository  ->  handler prints (text or --json)
 ```
 
-The helpers at the bottom of `mod.rs` do the shared steps: `open_db` finds the database, `project` resolves `--project`, `find_task` turns a `TaskKey` into a task, `agent` looks up `--agent` and registers it on first use, and `emit` prints either compact text or JSON.
+`Session` in `session.rs` does the shared steps: `Session::open` finds the database, `project` resolves `--project`, `task` turns a `TaskKey` into a task, `agent` looks up `--agent` and registers it on first use, and `emit` prints either compact text or JSON. `Names` turns the database IDs inside a task into the project prefixes and agent names that output shows.
 
 The CLI layer stays thin. It translates between text and typed values, and the domain logic stays in the library crates below it.
 

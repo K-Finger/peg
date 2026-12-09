@@ -1,11 +1,13 @@
 // Tests for `TaskRepository` CRUD, ready-task selection, status transitions through
 // `update`, and the dependency DAG. Lease behavior lives in `lease.rs`.
 
+use std::collections::HashMap;
+
 use peg::error::Error;
 use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
-use crate::common::{Fx, LEASE, T0, ids, lease_of, new_project, new_task, no_change, status};
+use crate::common::{Fx, LEASE, T0, ids, lease_of, new_project, new_task, status};
 
 #[test]
 fn create_assigns_sequence_numbers_and_defaults() {
@@ -116,7 +118,7 @@ fn create_and_update_reject_blank_titles() {
             &task.id,
             UpdateTask {
                 title: Some(title.into()),
-                ..no_change()
+                ..Default::default()
             },
         );
 
@@ -285,60 +287,76 @@ fn list_awaiting_sign_off_returns_todo_milestones_with_finished_prerequisites() 
     assert_eq!(ids(&after), [waiting.id.as_str(), &unblocked.id]);
 }
 
+/// Builds tasks covering each way a task can be claimable or not: every status, a claimed
+/// task, milestones, and prerequisites that are done, canceled, a canceled milestone, or
+/// in review. Returns their IDs by title.
+fn mixed_tasks(fx: &Fx) -> HashMap<&'static str, String> {
+    let tasks = fx.tasks();
+    let mut ids = HashMap::new();
+    for (title, milestone) in [
+        ("done", false),
+        ("canceled", false),
+        ("rejected milestone", true),
+        ("reviewing", false),
+        ("parked", false),
+        ("after done", false),
+        ("after canceled", false),
+        ("after rejected milestone", false),
+        ("after review", false),
+        ("sign-off", true),
+        ("sign-off waiting", true),
+    ] {
+        ids.insert(
+            title,
+            fx.task_with(title, |t| t.is_milestone = milestone).id,
+        );
+    }
+    ids.insert("claimed", fx.claimed("claimed", "agent").id);
+    for (title, to) in [
+        ("done", TaskStatus::Done),
+        ("canceled", TaskStatus::Canceled),
+        ("rejected milestone", TaskStatus::Canceled),
+        ("reviewing", TaskStatus::InReview),
+        ("parked", TaskStatus::Blocked),
+    ] {
+        tasks.update(&ids[title], status(to)).unwrap();
+    }
+    for (title, prerequisite) in [
+        ("after done", "done"),
+        ("after canceled", "canceled"),
+        ("after rejected milestone", "rejected milestone"),
+        ("after review", "reviewing"),
+        ("sign-off", "done"),
+        ("sign-off waiting", "reviewing"),
+    ] {
+        tasks
+            .add_dependency(&ids[title], &ids[prerequisite])
+            .unwrap();
+    }
+    ids
+}
+
 #[test]
 fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries() {
     let fx = Fx::new();
+    let by_title = mixed_tasks(&fx);
     let tasks = fx.tasks();
-    let milestone = |title: &str| fx.task_with(title, |t| t.is_milestone = true);
-    let done = fx.task("done");
-    let canceled = fx.task("canceled");
-    let rejected = milestone("rejected milestone");
-    let reviewing = fx.task("reviewing");
-    let after_done = fx.task("after done");
-    let after_canceled = fx.task("after canceled");
-    let after_rejected = fx.task("after rejected milestone");
-    let after_review = fx.task("after review");
-    let sign_off = milestone("sign-off");
-    let sign_off_waiting = milestone("sign-off waiting");
-    let claimed = fx.claimed("claimed", "agent");
-    let parked = fx.task("parked");
-    for (task, to) in [
-        (&done, TaskStatus::Done),
-        (&canceled, TaskStatus::Canceled),
-        (&rejected, TaskStatus::Canceled),
-        (&reviewing, TaskStatus::InReview),
-        (&parked, TaskStatus::Blocked),
-    ] {
-        tasks.update(&task.id, status(to)).unwrap();
-    }
-    for (task, prerequisite) in [
-        (&after_done, &done),
-        (&after_canceled, &canceled),
-        (&after_rejected, &rejected),
-        (&after_review, &reviewing),
-        (&sign_off, &done),
-        (&sign_off_waiting, &reviewing),
-    ] {
-        tasks.add_dependency(&task.id, &prerequisite.id).unwrap();
-    }
-
     let board_status = |id: &str| {
         let task = tasks.find_by_id(id).unwrap();
         task.board_status(&tasks.list_dependencies(id).unwrap())
     };
-    let expected = [
-        (&after_done, TaskStatus::Todo),
-        (&after_canceled, TaskStatus::Todo),
-        (&after_rejected, TaskStatus::Blocked),
-        (&after_review, TaskStatus::Blocked),
-        (&sign_off, TaskStatus::InReview),
-        (&sign_off_waiting, TaskStatus::Blocked),
-        (&claimed, TaskStatus::Active),
-        (&parked, TaskStatus::Blocked),
-        (&reviewing, TaskStatus::InReview),
-    ];
-    for (task, want) in expected {
-        assert_eq!(board_status(&task.id), want, "{}", task.title);
+    for (title, want) in [
+        ("after done", TaskStatus::Todo),
+        ("after canceled", TaskStatus::Todo),
+        ("after rejected milestone", TaskStatus::Blocked),
+        ("after review", TaskStatus::Blocked),
+        ("sign-off", TaskStatus::InReview),
+        ("sign-off waiting", TaskStatus::Blocked),
+        ("claimed", TaskStatus::Active),
+        ("parked", TaskStatus::Blocked),
+        ("reviewing", TaskStatus::InReview),
+    ] {
+        assert_eq!(board_status(&by_title[title]), want, "{title}");
     }
 
     // Ready on the board is exactly what agents can claim, and a todo milestone shows as
@@ -375,7 +393,7 @@ fn update_writes_only_given_fields() {
                 is_milestone: Some(true),
                 git_branch: Some(Some("feat".into())),
                 git_worktree: Some(Some("/wt".into())),
-                ..no_change()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -385,7 +403,7 @@ fn update_writes_only_given_fields() {
             &task.id,
             UpdateTask {
                 description: Some(None),
-                ..no_change()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -422,7 +440,7 @@ fn update_rejects_missing_task_and_manual_activation() {
     let task = fx.task("t");
 
     assert!(matches!(
-        fx.tasks().update("missing", no_change()),
+        fx.tasks().update("missing", UpdateTask::default()),
         Err(Error::NotFound(_))
     ));
     assert!(matches!(
@@ -471,7 +489,7 @@ fn update_without_status_preserves_a_live_claim() {
             &claimed.id,
             UpdateTask {
                 title: Some("renamed".into()),
-                ..no_change()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -554,7 +572,7 @@ fn milestone_sign_off_is_rejected_until_its_prerequisites_finish() {
             &milestone.id,
             UpdateTask {
                 title: Some("v0.1 signed off".into()),
-                ..no_change()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -581,7 +599,7 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
         &claimed.id,
         UpdateTask {
             is_milestone: Some(true),
-            ..no_change()
+            ..Default::default()
         },
     );
     let moved = tasks
@@ -590,7 +608,7 @@ fn active_task_cannot_become_a_milestone_until_its_status_changes() {
             UpdateTask {
                 is_milestone: Some(true),
                 status: Some(TaskStatus::Todo),
-                ..no_change()
+                ..Default::default()
             },
         )
         .unwrap();

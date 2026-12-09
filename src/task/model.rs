@@ -4,6 +4,7 @@
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
 
+use super::rules::prerequisites_finished;
 use crate::db::sql_enum;
 
 sql_enum! {
@@ -16,6 +17,15 @@ sql_enum! {
         Blocked => "blocked",
         Done => "done",
         Canceled => "canceled",
+    }
+}
+
+impl TaskStatus {
+    /// Whether the task has left the workflow, done or canceled. Unlike
+    /// `Task::is_finished` this ignores milestones: a canceled milestone is closed but
+    /// still blocks its dependents.
+    pub fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::Canceled)
     }
 }
 
@@ -89,7 +99,7 @@ impl Task {
     }
 
     /// Whether this task, as a prerequisite, no longer holds back its dependents: done, or
-    /// canceled unless it is a milestone. Mirrors the `prerequisites_finished!` predicate.
+    /// canceled unless it is a milestone. See `rules::prerequisites_finished`.
     pub fn is_finished(&self) -> bool {
         match self.status {
             TaskStatus::Done => true,
@@ -102,13 +112,11 @@ impl Task {
     /// can happen next rather than what is stored. A todo task with an unfinished
     /// prerequisite shows as `Blocked`, and a todo milestone whose prerequisites are all
     /// finished awaits a human sign-off, so it shows as `InReview`. Every other task shows
-    /// its stored status, which leaves `Todo` meaning ready to claim, as `list_ready`
-    /// decides it. A todo task never keeps an agent, since leaving `Active` unassigns it.
+    /// its stored status, which leaves `Todo` meaning claimable under `rules::CLAIM_RULES`.
     pub fn board_status(&self, prerequisites: &[Task]) -> TaskStatus {
         if self.status != TaskStatus::Todo {
-            return self.status;
-        }
-        if prerequisites.iter().any(|dep| !dep.is_finished()) {
+            self.status
+        } else if !prerequisites_finished(prerequisites) {
             TaskStatus::Blocked
         } else if self.is_milestone {
             TaskStatus::InReview
@@ -154,7 +162,9 @@ pub struct CreateTask {
 }
 
 /// Fields that can be updated on an existing task.
-/// `None` values leave the corresponding field unchanged.
+/// `None` values leave the corresponding field unchanged, so `UpdateTask::default()`
+/// changes nothing.
+#[derive(Default)]
 pub struct UpdateTask {
     pub title: Option<String>,
     pub description: Option<Option<String>>,

@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use peg::task::model::TaskStatus;
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
-use crate::common::{Fx, LEASE, lease_of, new_agent, no_change, status, temp_db};
+use peg::task::model::UpdateTask;
+
+use crate::common::{Fx, LEASE, lease_of, new_agent, status, temp_db};
 
 /// Runs `op` `n` times and prints the mean latency.
 fn time(label: &str, n: u32, mut op: impl FnMut(u32)) -> Duration {
@@ -64,7 +66,7 @@ fn repository_throughput() {
         tasks.list_dependents(&t.id).unwrap();
         tasks.list_subtasks(&t.id).unwrap();
         tasks.remove_dependency(&next.id, &t.id).unwrap();
-        tasks.update(&t.id, no_change()).unwrap();
+        tasks.update(&t.id, UpdateTask::default()).unwrap();
         let claimed = tasks.claim(&t.id, &agent.id, LEASE).unwrap();
         tasks.complete(lease_of(&claimed)).unwrap();
         tasks.update(&t.id, status(TaskStatus::Done)).unwrap();

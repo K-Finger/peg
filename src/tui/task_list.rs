@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem, ListState};
 
+use super::Motion;
 use super::widgets::{SELECTED, panel, status_color, status_label, task_row};
 use crate::task::model::TaskStatus;
 
@@ -37,13 +38,13 @@ pub struct TaskRow {
     /// Name of the agent holding the task, if any.
     pub assignee: Option<String>,
     /// Unfinished prerequisites, shown as `← #8, #24` when unassigned.
-    pub waiting_on: Vec<TaskRef>,
+    pub waiting_on: Vec<TaskLink>,
 }
 
-/// `TaskRef` names another task by display ID, colored by its status. A task in another
+/// `TaskLink` names another task by display ID, colored by its status. A task in another
 /// project keeps its prefix, such as `API-3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskRef {
+pub struct TaskLink {
     pub id: String,
     pub status: TaskStatus,
 }
@@ -136,21 +137,17 @@ impl TaskList {
         }
     }
 
-    pub fn next(&mut self) {
-        self.move_by(1);
-    }
-
-    pub fn previous(&mut self) {
-        self.move_by(-1);
-    }
-
-    pub fn first(&mut self) {
-        self.state.select(Some(0));
-    }
-
-    pub fn last(&mut self) {
-        self.state
-            .select(Some(self.entries().len().saturating_sub(1)));
+    /// Moves the cursor over sections and rows, staying put at either end.
+    pub fn move_cursor(&mut self, motion: Motion) {
+        let last = self.entries().len().saturating_sub(1);
+        let current = self.state.selected().unwrap_or(0);
+        let target = match motion {
+            Motion::Next => (current + 1).min(last),
+            Motion::Previous => current.saturating_sub(1),
+            Motion::First => 0,
+            Motion::Last => last,
+        };
+        self.state.select(Some(target));
     }
 
     /// Collapses or expands the section under the cursor, leaving the cursor on its header.
@@ -202,16 +199,6 @@ impl TaskList {
 
     fn cursor_entry(&self) -> Option<Entry> {
         self.entries().get(self.state.selected()?).copied()
-    }
-
-    fn move_by(&mut self, delta: isize) {
-        let len = self.entries().len();
-        if len == 0 {
-            return;
-        }
-        let current = self.state.selected().unwrap_or(0);
-        let target = current.saturating_add_signed(delta).min(len - 1);
-        self.state.select(Some(target));
     }
 }
 

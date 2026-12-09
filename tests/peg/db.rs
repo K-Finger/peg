@@ -8,12 +8,12 @@ use peg::agent::repository::AgentRepository;
 use peg::error::{Error, Result};
 use peg::project::model::UpdateProject;
 use peg::project::repository::ProjectRepository;
-use peg::task::model::{CreateTask, Priority, TaskStatus};
+use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use rusqlite::Connection;
 use rusqlite::limits::Limit;
 
-use crate::common::{Fx, ManualClock, new_agent, new_project, new_task, no_change, temp_db};
+use crate::common::{Fx, ManualClock, new_agent, new_project, new_task, temp_db};
 
 #[test]
 fn open_reopens_existing_database_without_reapplying_schema() {
@@ -261,7 +261,10 @@ fn storage_failures_surface_as_database_errors() {
                 })
                 .map(drop),
         ),
-        ("task update", tasks.update("t", no_change()).map(drop)),
+        (
+            "task update",
+            tasks.update("t", UpdateTask::default()).map(drop),
+        ),
         (
             "recover_expired_leases",
             tasks.recover_expired_leases().map(drop),

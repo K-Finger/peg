@@ -119,9 +119,11 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 --
 -- `lease_expires_at` is the epoch second when the lease becomes invalid.
 --
--- Claiming a task is a single atomic UPDATE (TaskRepository::claim). If no
--- rows are affected the claim failed because the task was already claimed,
--- not in todo status, a milestone, or waiting on an unfinished prerequisite.
+-- Claiming a task checks the claim rules (src/task/rules.rs) and sets the
+-- lease in one BEGIN IMMEDIATE transaction (TaskRepository::claim), so no other
+-- writer can change the task between the check and the claim. A rejected claim
+-- names the first rule the task breaks: a milestone, already claimed, not in
+-- todo status, or waiting on an unfinished prerequisite.
 --
 -- Completing a task requires a valid lease (TaskRepository::complete). The
 -- UPDATE checks that the calling agent holds the task, the lease_id matches
@@ -344,7 +346,8 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 2. Ready tasks (peg task ready)
 --    TaskRepository::list_ready
---    Covered by: idx_tasks_board (outer, equality on project_id and status gives index order), UNIQUE(task_id, depends_on_id) (subquery), tasks PK (dep lookup)
+--    Reads todo tasks in claim order and stops once enough pass the claim rules.
+--    Covered by: idx_tasks_board (equality on project_id and status gives index order), UNIQUE(task_id, depends_on_id) + tasks PK (each candidate's prerequisites)
 --
 -- 3. Task lookup by display ID (peg task show PEG-14)
 --    TaskRepository::find_by_display_id
@@ -352,8 +355,8 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --
 -- 4. Atomic claim (peg task claim PEG-14)
 --    TaskRepository::claim
---    Uses PK lookup; the WHERE conditions prevent double-claiming and claiming a blocked task
---    or a milestone.
+--    Uses PK lookups inside one write transaction: load the task and its prerequisites,
+--    check the claim rules, then set the lease.
 --
 -- 5. Lease expiry recovery (server background job)
 --    TaskRepository::recover_expired_leases
@@ -421,9 +424,9 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- idx_events_agent, and idx_tasks_parent use WHERE clauses to index only relevant rows.
 -- Reduces index size and write amplification for status transitions.
 --
--- Atomic claiming: Single UPDATE with WHERE guards eliminates the need for
--- SELECT-then-UPDATE patterns that require explicit serialization.
--- SQLite's implicit row-level locking in WAL mode handles this correctly.
+-- Atomic claiming: the claim rules are Rust, so a claim is check-then-write
+-- inside BEGIN IMMEDIATE. Taking the write lock up front serializes claims
+-- across connections and processes.
 --
 -- Sequence generation: projects.next_sequence is incremented in the same
 -- transaction that inserts the task. Avoids MAX() scans and serialization

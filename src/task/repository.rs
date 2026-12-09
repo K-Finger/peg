@@ -5,13 +5,14 @@
 
 use rusqlite::{Connection, OptionalExtension, Params, named_params, params};
 
-use crate::db::{self, impl_from_row, patch};
+use crate::db::{self, FromRow, impl_from_row, patch};
 use crate::error::{Error, Result};
 use crate::project::repository::ProjectRepository;
 use crate::time::{self, Clock};
 use crate::validate;
 
 use super::model::{CreateTask, Task, TaskStatus, UpdateTask};
+use super::rules::{self, Candidate};
 
 impl_from_row!(Task {
     id,
@@ -133,40 +134,33 @@ impl<'a> TaskRepository<'a> {
         .ok_or_else(|| Error::NotFound(format!("task '{prefix}-{sequence}'")))
     }
 
-    /// Returns up to `limit` unclaimed todo tasks whose dependencies are all done or
-    /// canceled, ordered by priority then creation time. A parent task is ready regardless
-    /// of its subtasks; dependencies order them when that matters. Milestones are never
-    /// ready: a human signs one off by setting it done with `update`, and a canceled
-    /// milestone keeps blocking the tasks that depend on it.
+    /// Returns up to `limit` tasks an agent may claim under `rules::CLAIM_RULES`, in claim
+    /// order: priority, then creation time. A parent task is ready regardless of its
+    /// subtasks; dependencies order them when that matters.
     pub fn list_ready(&self, project_id: &str, limit: u32) -> Result<Vec<Task>> {
-        db::query_all(
-            self.conn,
-            concat!(
-                "SELECT t.* FROM tasks t
-                 WHERE t.project_id = ?1 AND ",
-                ready!(),
-                " ORDER BY t.priority, t.created_at LIMIT ?2"
-            ),
-            params![project_id, limit],
+        // Only todo tasks can pass the claim rules, so the query fetches just those through
+        // the board index. The rules still decide.
+        self.filter_with_prerequisites(
+            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'todo' ORDER BY priority, created_at",
+            project_id,
+            limit as usize,
+            |candidate| rules::broken_rule(candidate).is_none(),
         )
     }
 
     /// Returns the milestones a human can sign off now: todo milestones whose prerequisites
     /// are all finished, ordered by priority then creation time.
     pub fn list_awaiting_sign_off(&self, project_id: &str) -> Result<Vec<Task>> {
-        db::query_all(
-            self.conn,
-            concat!(
-                "SELECT t.* FROM tasks t
-                 WHERE t.project_id = ?1 AND t.status = 'todo' AND t.is_milestone = 1 AND ",
-                prerequisites_finished!(),
-                " ORDER BY t.priority, t.created_at"
-            ),
-            [project_id],
+        self.filter_with_prerequisites(
+            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'todo' AND is_milestone = 1
+             ORDER BY priority, created_at",
+            project_id,
+            usize::MAX,
+            |candidate| rules::prerequisites_finished(candidate.prerequisites),
         )
     }
 
-    /// Applies the `Some` fields of `input` in one statement and returns the updated task.
+    /// Applies the `Some` fields of `input` and returns the updated task.
     ///
     /// Fields absent from `input` are never written, so a concurrent `claim` is not
     /// overwritten. A status change ends any lease, and a change to `Todo` also clears
@@ -185,22 +179,20 @@ impl<'a> TaskRepository<'a> {
         if let Some(title) = &input.title {
             validate::non_blank("title", title)?;
         }
-        let (set_description, description) = patch(input.description);
-        let (set_criteria, criteria) = patch(input.acceptance_criteria);
-        let (set_branch, branch) = patch(input.git_branch);
-        let (set_worktree, worktree) = patch(input.git_worktree);
-        // SET expressions read the row's old values, so `status` on the right-hand side is
-        // the status before this update. The WHERE guard keeps a milestone from being active
-        // and from moving to done while it has an unfinished prerequisite. A move to done
-        // can only fail the second check, so the input names the reason.
-        let conflict = if input.status == Some(TaskStatus::Done) {
-            "sign-off rejected (a prerequisite is unfinished or is a canceled milestone)"
-        } else {
-            "cannot become a milestone while active (change its status first to end the lease)"
-        };
-        self.write_or_replay(
-            concat!(
-                "UPDATE tasks AS t SET
+        // The check and the write share a write transaction, so the task cannot change
+        // between them.
+        db::immediate(self.conn, || {
+            let task = self.find_by_id(id)?;
+            self.check_milestone(&task, &input)?;
+            let (set_description, description) = patch(input.description);
+            let (set_criteria, criteria) = patch(input.acceptance_criteria);
+            let (set_branch, branch) = patch(input.git_branch);
+            let (set_worktree, worktree) = patch(input.git_worktree);
+            // SET expressions read the row's old values, so `status` on the right-hand side
+            // is the status before this update.
+            db::query_one(
+                self.conn,
+                "UPDATE tasks SET
                     title = COALESCE(:title, title),
                     description = IIF(:set_description, :description, description),
                     acceptance_criteria = IIF(:set_criteria, :criteria, acceptance_criteria),
@@ -217,24 +209,16 @@ impl<'a> TaskRepository<'a> {
                         WHEN :status = 'done' THEN COALESCE(completed_at, :now)
                     END,
                     updated_at = :now
-                 WHERE t.id = :id AND (
-                    COALESCE(:is_milestone, t.is_milestone) = 0 OR (
-                        COALESCE(:status, t.status) != 'active' AND (
-                            COALESCE(:status, t.status) != 'done' OR t.status = 'done' OR ",
-                prerequisites_finished!(),
-                "))) RETURNING *"
-            ),
-            named_params! {
-                ":title": input.title, ":set_description": set_description, ":description": description,
-                ":set_criteria": set_criteria, ":criteria": criteria, ":priority": input.priority,
-                ":is_milestone": input.is_milestone, ":set_branch": set_branch, ":branch": branch,
-                ":set_worktree": set_worktree, ":worktree": worktree, ":status": input.status,
-                ":now": self.clock.now(), ":id": id,
-            },
-            id,
-            |_| false,
-            |_| conflict,
-        )
+                 WHERE id = :id RETURNING *",
+                named_params! {
+                    ":title": input.title, ":set_description": set_description, ":description": description,
+                    ":set_criteria": set_criteria, ":criteria": criteria, ":priority": input.priority,
+                    ":is_milestone": input.is_milestone, ":set_branch": set_branch, ":branch": branch,
+                    ":set_worktree": set_worktree, ":worktree": worktree, ":status": input.status,
+                    ":now": self.clock.now(), ":id": id,
+                },
+            )
+        })
     }
 
     /// Deletes a task by ID and cascades to its dependency edges. Returns true if removed.
@@ -298,6 +282,55 @@ impl<'a> TaskRepository<'a> {
                 "parent task '{parent_id}' does not exist"
             ))),
         }
+    }
+
+    /// Runs `sql`, which selects candidate tasks of `project_id` in order, and returns the
+    /// first `limit` of them that `keep` accepts once their prerequisites are loaded.
+    /// Candidates are read one at a time, so the scan stops as soon as `limit` are kept.
+    pub(super) fn filter_with_prerequisites(
+        &self,
+        sql: &str,
+        project_id: &str,
+        limit: usize,
+        keep: impl Fn(&Candidate) -> bool,
+    ) -> Result<Vec<Task>> {
+        let mut kept = Vec::new();
+        let mut candidates = self.conn.prepare_cached(sql)?;
+        let mut rows = candidates.query([project_id])?;
+        while kept.len() < limit {
+            let Some(row) = rows.next()? else {
+                break;
+            };
+            let task = Task::from_row(row)?;
+            let prerequisites = self.list_dependencies(&task.id)?;
+            if keep(&Candidate {
+                task: &task,
+                prerequisites: &prerequisites,
+            }) {
+                kept.push(task);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Rejects an `update` that would leave `task` an active milestone, which its agent
+    /// could then complete, or sign a milestone off while a prerequisite is unfinished.
+    fn check_milestone(&self, task: &Task, input: &UpdateTask) -> Result<()> {
+        if !input.is_milestone.unwrap_or(task.is_milestone) {
+            return Ok(());
+        }
+        let status = input.status.unwrap_or(task.status);
+        let reason = if status == TaskStatus::Active {
+            "cannot become a milestone while active (change its status first to end the lease)"
+        } else if status == TaskStatus::Done
+            && task.status != TaskStatus::Done
+            && !rules::prerequisites_finished(&self.list_dependencies(&task.id)?)
+        {
+            "sign-off rejected (a prerequisite is unfinished or is a canceled milestone)"
+        } else {
+            return Ok(());
+        };
+        Err(Error::Conflict(format!("task '{}' {reason}", task.id)))
     }
 
     /// Runs a guarded `UPDATE ... RETURNING *`. When the guard rejects the write, returns

@@ -154,24 +154,10 @@ pub fn ids(tasks: &[Task]) -> Vec<&str> {
     tasks.iter().map(|t| t.id.as_str()).collect()
 }
 
-/// Returns an `UpdateTask` that changes nothing, for struct-update syntax.
-pub fn no_change() -> UpdateTask {
-    UpdateTask {
-        title: None,
-        description: None,
-        acceptance_criteria: None,
-        priority: None,
-        is_milestone: None,
-        status: None,
-        git_branch: None,
-        git_worktree: None,
-    }
-}
-
 /// Returns an `UpdateTask` that only changes the status.
 pub fn status(status: TaskStatus) -> UpdateTask {
     UpdateTask {
         status: Some(status),
-        ..no_change()
+        ..Default::default()
     }
 }

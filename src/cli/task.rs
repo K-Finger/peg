@@ -2,17 +2,13 @@
 // same fields as JSON. Tasks are named by display key (PEG-14) and agents by name, never
 // by database ID.
 
-use std::collections::HashMap;
-
-use clap::{Args, Subcommand};
-use rusqlite::Connection;
+use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
 
 use super::key::TaskKey;
-use super::{CliError, GlobalArgs, agent, emit, find_task, open_db, project};
-use crate::agent::repository::AgentRepository;
+use super::session::{Names, Session};
+use super::{CliError, GlobalArgs};
 use crate::error::{self, Error};
-use crate::project::repository::ProjectRepository;
 use crate::task::model::{CreateTask, Priority, Task, TaskStatus, UpdateTask};
 use crate::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
 
@@ -35,6 +31,14 @@ pub enum TaskCommand {
     Claim(ClaimArgs),
     /// Mark a task done.
     Done(TaskRef),
+    /// Change a task's title, description, criteria, priority, or milestone flag.
+    Edit(EditArgs),
+    /// Set a task's status: todo, blocked, review, done, or canceled.
+    Status(StatusArgs),
+    /// Remove a dependency: `undepend PEG-2 PEG-1` means PEG-2 no longer waits for PEG-1.
+    Undepend(DependArgs),
+    /// Delete a task and its dependency edges.
+    Delete(TaskRef),
 }
 
 #[derive(Debug, Args)]
@@ -73,6 +77,38 @@ pub struct DependArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("change").required(true).multiple(true)))]
+pub struct EditArgs {
+    pub key: TaskKey,
+    /// New title.
+    #[arg(long, group = "change")]
+    pub title: Option<String>,
+    /// New description; an empty string clears it.
+    #[arg(long, short, group = "change")]
+    pub description: Option<String>,
+    /// New acceptance criteria; an empty string clears them.
+    #[arg(long, group = "change")]
+    pub criteria: Option<String>,
+    /// New priority: p0-p3, or urgent, high, medium, low.
+    #[arg(long, short, group = "change", value_parser = parse_priority)]
+    pub priority: Option<Priority>,
+    /// Make the task a milestone.
+    #[arg(long, group = "change", conflicts_with = "no_milestone")]
+    pub milestone: bool,
+    /// Make the task an ordinary task again.
+    #[arg(long, group = "change")]
+    pub no_milestone: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    pub key: TaskKey,
+    /// todo, blocked, review, done, or canceled. Only `claim` makes a task active.
+    #[arg(value_parser = parse_status)]
+    pub status: TaskStatus,
+}
+
+#[derive(Debug, Args)]
 pub struct ClaimArgs {
     pub key: TaskKey,
     /// Seconds until the lease expires unless renewed (at most 1800).
@@ -92,18 +128,37 @@ fn parse_priority(s: &str) -> Result<Priority, String> {
     }
 }
 
+fn parse_status(s: &str) -> Result<TaskStatus, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "todo" => Ok(TaskStatus::Todo),
+        "blocked" => Ok(TaskStatus::Blocked),
+        "review" | "in_review" => Ok(TaskStatus::InReview),
+        "done" => Ok(TaskStatus::Done),
+        "canceled" | "cancelled" => Ok(TaskStatus::Canceled),
+        "active" => Err("only `peg task claim` makes a task active".to_owned()),
+        _ => Err(format!(
+            "invalid status '{s}': expected todo, blocked, review, done, or canceled"
+        )),
+    }
+}
+
+/// `Some(None)` for an empty string, which clears an optional field.
+fn clearable(value: Option<String>) -> Option<Option<String>> {
+    value.map(|v| Some(v).filter(|v| !v.is_empty()))
+}
+
 pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
-    let conn = open_db(global)?;
-    let tasks = TaskRepository::new(&conn);
-    let names = Names::load(&conn)?;
+    let session = Session::open(global)?;
+    let tasks = session.tasks();
+    let mut names = Names::load(&session.conn)?;
     match cmd {
         TaskCommand::Create(args) => {
-            let project = project(&conn, global)?;
+            let project = session.project()?;
             // Resolve every prerequisite first so a bad key creates nothing.
             let prerequisites = args
                 .depends_on
                 .iter()
-                .map(|key| find_task(&conn, global, key))
+                .map(|key| session.task(key))
                 .collect::<Result<Vec<_>, _>>()?;
             let task = tasks.create(CreateTask {
                 id: None,
@@ -118,50 +173,89 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             for prerequisite in &prerequisites {
                 tasks.add_dependency(&task.id, &prerequisite.id)?;
             }
-            let view = names.summary(&task);
-            emit(global, &view, || view.key.clone())
+            let view = TaskSummary::new(&names, &task);
+            session.emit(&view, || view.key.clone())
         }
         TaskCommand::List => {
-            let project = project(&conn, global)?;
-            print_list(global, &names, &tasks.list_by_project(&project.id)?)
+            let list = tasks.list_by_project(&session.project()?.id)?;
+            print_list(&session, &names, &list)
         }
         TaskCommand::Ready => {
-            let project = project(&conn, global)?;
-            let ready = tasks.list_ready(&project.id, DEFAULT_READY_LIMIT)?;
-            print_list(global, &names, &ready)
+            let ready = tasks.list_ready(&session.project()?.id, DEFAULT_READY_LIMIT)?;
+            print_list(&session, &names, &ready)
         }
         TaskCommand::Show(r) => {
-            let task = find_task(&conn, global, &r.key)?;
-            let view = names.detail(&tasks, &task)?;
-            emit(global, &view, || view.text())
+            let task = session.task(&r.key)?;
+            print_detail(&session, &names, &task, TaskDetail::text)
         }
         TaskCommand::Depend(args) => {
-            let task = find_task(&conn, global, &args.task)?;
-            let prerequisite = find_task(&conn, global, &args.depends_on)?;
+            let task = session.task(&args.task)?;
+            let prerequisite = session.task(&args.depends_on)?;
             tasks.add_dependency(&task.id, &prerequisite.id)?;
-            let view = names.detail(&tasks, &task)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            emit(global, &view, || format!("{waiter} waits for {waited}"))
+            print_detail(&session, &names, &task, |_| {
+                format!("{waiter} waits for {waited}")
+            })
         }
         TaskCommand::Claim(args) => {
-            let task = find_task(&conn, global, &args.key)?;
-            let me = agent(&conn, global)?;
+            let task = session.task(&args.key)?;
+            let me = session.agent()?;
+            names.remember(&me);
             let task = tasks.claim(&task.id, &me.id, args.lease)?;
-            // `agent` may have just registered `me`, so reload names before printing it.
-            let view = Names::load(&conn)?.detail(&tasks, &task)?;
-            emit(global, &view, || {
-                format!(
-                    "{} claimed by {} for {}s",
-                    view.summary.key, me.name, args.lease
-                )
+            print_detail(&session, &names, &task, |view| {
+                let key = &view.summary.key;
+                format!("{key} claimed by {} for {}s", me.name, args.lease)
             })
         }
         TaskCommand::Done(r) => {
-            let task = find_task(&conn, global, &r.key)?;
-            let task = finish(&conn, global, &names, task)?;
-            // `finish` may register the agent, so reload names before printing its name.
-            let view = Names::load(&conn)?.detail(&tasks, &task)?;
-            emit(global, &view, || format!("{} done", view.summary.key))
+            let task = finish(&session, &mut names, session.task(&r.key)?)?;
+            print_detail(&session, &names, &task, |view| {
+                format!("{} done", view.summary.key)
+            })
+        }
+        TaskCommand::Edit(args) => {
+            let task = session.task(&args.key)?;
+            let task = tasks.update(
+                &task.id,
+                UpdateTask {
+                    title: args.title,
+                    description: clearable(args.description),
+                    acceptance_criteria: clearable(args.criteria),
+                    priority: args.priority,
+                    is_milestone: (args.milestone || args.no_milestone).then_some(args.milestone),
+                    ..Default::default()
+                },
+            )?;
+            print_detail(&session, &names, &task, |view| view.summary.line())
+        }
+        TaskCommand::Status(args) => {
+            let task = session.task(&args.key)?;
+            let update = UpdateTask {
+                status: Some(args.status),
+                ..Default::default()
+            };
+            let task = tasks.update(&task.id, update)?;
+            print_detail(&session, &names, &task, |view| view.summary.line())
+        }
+        TaskCommand::Undepend(args) => {
+            let task = session.task(&args.task)?;
+            let prerequisite = session.task(&args.depends_on)?;
+            let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
+            if !tasks.remove_dependency(&task.id, &prerequisite.id)? {
+                let msg = format!("{waiter} does not depend on {waited}");
+                return Err(Error::NotFound(msg).into());
+            }
+            print_detail(&session, &names, &task, |_| {
+                format!("{waiter} no longer waits for {waited}")
+            })
+        }
+        TaskCommand::Delete(r) => {
+            let task = session.task(&r.key)?;
+            let key = names.key(&task);
+            tasks.delete(&task.id)?;
+            session.emit(&serde_json::json!({ "deleted": key }), || {
+                format!("{key} deleted")
+            })
         }
     }
 }
@@ -169,40 +263,28 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
 /// Marks `task` done. An active task is completed under its lease, which only the holding
 /// agent (`--agent`) may do; any other task is set done directly, which is how a human
 /// closes work or signs off a milestone.
-fn finish(
-    conn: &Connection,
-    global: &GlobalArgs,
-    names: &Names,
-    task: Task,
-) -> Result<Task, CliError> {
-    let tasks = TaskRepository::new(conn);
+fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliError> {
+    let tasks = session.tasks();
     if task.status != TaskStatus::Active {
         let done = UpdateTask {
-            title: None,
-            description: None,
-            acceptance_criteria: None,
-            priority: None,
-            is_milestone: None,
             status: Some(TaskStatus::Done),
-            git_branch: None,
-            git_worktree: None,
+            ..Default::default()
         };
         return Ok(tasks.update(&task.id, done)?);
     }
-    let me = agent(conn, global)?;
+    let me = session.agent()?;
+    names.remember(&me);
     let Some(lease) = task.lease().filter(|lease| lease.agent_id == me.id) else {
-        let holder = task
-            .claimed_by
-            .as_deref()
-            .map_or("another agent", |id| names.agent(id));
+        let holder = names.assignee(&task);
+        let holder = holder.as_deref().unwrap_or("another agent");
         return Err(Error::Conflict(format!("{} is held by {holder}", names.key(&task))).into());
     };
     Ok(tasks.complete(lease)?)
 }
 
-fn print_list(global: &GlobalArgs, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
-    let views: Vec<TaskSummary> = tasks.iter().map(|t| names.summary(t)).collect();
-    emit(global, &views, || {
+fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
+    let views: Vec<TaskSummary> = tasks.iter().map(|t| TaskSummary::new(names, t)).collect();
+    session.emit(&views, || {
         views
             .iter()
             .map(TaskSummary::line)
@@ -211,69 +293,15 @@ fn print_list(global: &GlobalArgs, names: &Names, tasks: &[Task]) -> Result<(), 
     })
 }
 
-/// Project prefixes and agent names by ID, for printing keys and assignees.
-struct Names {
-    prefixes: HashMap<String, String>,
-    agents: HashMap<String, String>,
-}
-
-impl Names {
-    fn load(conn: &Connection) -> error::Result<Self> {
-        let prefixes = ProjectRepository::new(conn)
-            .list()?
-            .into_iter()
-            .map(|p| (p.id, p.prefix))
-            .collect();
-        let agents = AgentRepository::new(conn)
-            .list()?
-            .into_iter()
-            .map(|a| (a.id, a.name))
-            .collect();
-        Ok(Self { prefixes, agents })
-    }
-
-    fn key(&self, task: &Task) -> String {
-        task.display_id(&self.prefixes[&task.project_id])
-    }
-
-    fn agent<'a>(&'a self, id: &'a str) -> &'a str {
-        self.agents.get(id).map_or(id, String::as_str)
-    }
-
-    fn summary(&self, task: &Task) -> TaskSummary {
-        TaskSummary {
-            key: self.key(task),
-            title: task.title.clone(),
-            status: task.status,
-            priority: task.priority.label(),
-            assignee: task
-                .claimed_by
-                .as_deref()
-                .map(|id| self.agent(id).to_owned()),
-            milestone: task.is_milestone,
-        }
-    }
-
-    fn task_ref(&self, task: &Task) -> TaskLink {
-        TaskLink {
-            key: self.key(task),
-            status: task.status,
-        }
-    }
-
-    fn detail(&self, tasks: &TaskRepository, task: &Task) -> error::Result<TaskDetail> {
-        let refs = |list: Vec<Task>| list.iter().map(|t| self.task_ref(t)).collect();
-        Ok(TaskDetail {
-            summary: self.summary(task),
-            description: task.description.clone(),
-            acceptance_criteria: task.acceptance_criteria.clone(),
-            depends_on: refs(tasks.list_dependencies(&task.id)?),
-            blocks: refs(tasks.list_dependents(&task.id)?),
-            lease_expires_at: task
-                .lease_expires_at
-                .filter(|_| task.status == TaskStatus::Active),
-        })
-    }
+/// Prints the details of `task`: as JSON with `--json`, else as `text` renders them.
+fn print_detail(
+    session: &Session,
+    names: &Names,
+    task: &Task,
+    text: impl FnOnce(&TaskDetail) -> String,
+) -> Result<(), CliError> {
+    let view = TaskDetail::load(names, &session.tasks(), task)?;
+    session.emit(&view, || text(&view))
 }
 
 /// One task in a list.
@@ -290,7 +318,18 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
-    /// `PEG-24  todo       P1  ACP event listener  (claude@devbox)`
+    fn new(names: &Names, task: &Task) -> Self {
+        Self {
+            key: names.key(task),
+            title: task.title.clone(),
+            status: task.status,
+            priority: task.priority.label(),
+            assignee: names.assignee(task),
+            milestone: task.is_milestone,
+        }
+    }
+
+    /// `PEG-24   todo      P1  ACP event listener  (claude@devbox)`
     fn line(&self) -> String {
         let mut line = format!(
             "{:<8} {:<9} {}  {}",
@@ -335,6 +374,27 @@ struct TaskDetail {
 }
 
 impl TaskDetail {
+    fn load(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
+        let links = |list: Vec<Task>| {
+            list.iter()
+                .map(|t| TaskLink {
+                    key: names.key(t),
+                    status: t.status,
+                })
+                .collect()
+        };
+        Ok(Self {
+            summary: TaskSummary::new(names, task),
+            description: task.description.clone(),
+            acceptance_criteria: task.acceptance_criteria.clone(),
+            depends_on: links(tasks.list_dependencies(&task.id)?),
+            blocks: links(tasks.list_dependents(&task.id)?),
+            lease_expires_at: task
+                .lease_expires_at
+                .filter(|_| task.status == TaskStatus::Active),
+        })
+    }
+
     /// The summary line, dependency lines, then the description and criteria, each
     /// omitted when empty.
     fn text(&self) -> String {
