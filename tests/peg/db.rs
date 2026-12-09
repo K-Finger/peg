@@ -251,6 +251,7 @@ fn storage_failures_surface_as_database_errors() {
             tasks.find_by_display_id("PEG", 1).map(drop),
         ),
         ("task find_by_id", tasks.find_by_id("t").map(drop)),
+        ("history", tasks.history("t", 10).map(drop)),
         ("list_by_project", tasks.list_by_project("p").map(drop)),
         (
             "create with client id",

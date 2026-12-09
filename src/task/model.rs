@@ -1,5 +1,6 @@
-// `model.rs` defines the task domain types: `Task`, `TaskStatus`, `Priority`, `Lease`, and the
-// `CreateTask` and `UpdateTask` inputs. `TaskRepository` in `repository.rs` persists them.
+// `model.rs` defines the task domain types: `Task`, `TaskStatus`, `Priority`, `Lease`, the
+// `CreateTask` and `UpdateTask` inputs, and the activity history types `TaskEvent`,
+// `EventType`, and `Actor`. `TaskRepository` in `repository.rs` persists them.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
@@ -176,5 +177,56 @@ pub struct TaskDependency {
     pub id: String,
     pub task_id: String,
     pub depends_on_id: String,
+    pub created_at: i64,
+}
+
+sql_enum! {
+    /// `EventType` names what an event records. `TaskRepository` writes the task events;
+    /// the rest are reserved for comments, labels, agents, and projects.
+    pub enum EventType {
+        TaskCreated => "task_created",
+        TaskUpdated => "task_updated",
+        TaskDeleted => "task_deleted",
+        StatusChanged => "status_changed",
+        PriorityChanged => "priority_changed",
+        TaskClaimed => "task_claimed",
+        TaskReleased => "task_released",
+        TaskCompleted => "task_completed",
+        LeaseExpired => "lease_expired",
+        DependencyAdded => "dependency_added",
+        DependencyRemoved => "dependency_removed",
+        CommentAdded => "comment_added",
+        LabelAdded => "label_added",
+        LabelRemoved => "label_removed",
+        AgentRegistered => "agent_registered",
+        AgentHeartbeat => "agent_heartbeat",
+        AgentOffline => "agent_offline",
+        ProjectCreated => "project_created",
+        ProjectUpdated => "project_updated",
+    }
+}
+
+/// `Actor` is who makes a change, recorded on every event it causes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    /// A registered agent, by ID. Events store its name as of the change.
+    Agent(String),
+    /// A human, by user name.
+    User(String),
+    /// peg itself, such as lease recovery.
+    System,
+}
+
+/// `TaskEvent` is one row of the `events` audit log. `detail` holds the event-specific
+/// fields `TaskRepository` documents for each `EventType`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskEvent {
+    pub id: i64,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub actor: String,
+    pub event_type: EventType,
+    pub detail: Option<serde_json::Value>,
     pub created_at: i64,
 }

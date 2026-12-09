@@ -16,7 +16,7 @@ use crate::db;
 use crate::error::{self, Error};
 use crate::project::model::Project;
 use crate::project::repository::ProjectRepository;
-use crate::task::model::Task;
+use crate::task::model::{Actor, Task};
 use crate::task::repository::TaskRepository;
 
 /// Database path under the home directory when `--db` is unset. One database per user
@@ -53,6 +53,20 @@ impl<'a> Session<'a> {
 
     pub fn tasks(&self) -> TaskRepository<'_> {
         TaskRepository::new(&self.conn)
+    }
+
+    /// Returns a task repository that credits its changes to `actor` in task history.
+    pub fn task_writer(&self) -> Result<TaskRepository<'_>, CliError> {
+        Ok(self.tasks().acting_as(self.actor()?))
+    }
+
+    /// Returns who this command acts as: the `--agent`, registering it on first use, or
+    /// else the user logged in to this machine.
+    pub fn actor(&self) -> Result<Actor, CliError> {
+        if self.global.agent.is_some() {
+            return Ok(Actor::Agent(self.agent()?.id));
+        }
+        Ok(Actor::User(user_name()))
     }
 
     /// Returns the project `--project` names.
@@ -114,6 +128,13 @@ fn machine_name() -> String {
         .iter()
         .find_map(|var| std::env::var(var).ok())
         .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn user_name() -> String {
+    ["USER", "USERNAME"]
+        .iter()
+        .find_map(|var| std::env::var(var).ok().filter(|name| !name.is_empty()))
+        .unwrap_or_else(|| "user".to_owned())
 }
 
 /// `Names` maps project and agent IDs to the prefixes and names output shows.

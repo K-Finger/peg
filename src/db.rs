@@ -16,7 +16,7 @@ const SCHEMA: &str = include_str!("../schema.sql");
 /// `SCHEMA_VERSION` is stored in each database file as `PRAGMA user_version`. Bump it with
 /// every schema change: `CREATE TABLE IF NOT EXISTS` leaves an older file's tables unchanged,
 /// so `open` rejects a file stamped with another version.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// The repositories issue about 40 distinct statements. Rusqlite's default cache of 16
 /// would re-prepare most of them on a busy server.

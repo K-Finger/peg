@@ -10,6 +10,7 @@ mod cli;
 mod common;
 mod concurrency;
 mod db;
+mod history;
 mod lease;
 mod project;
 mod query_plan;

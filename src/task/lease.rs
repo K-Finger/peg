@@ -3,12 +3,14 @@
 // between agent machines cannot extend or shorten a lease.
 
 use rusqlite::params;
+use serde_json::json;
 
 use crate::db;
 use crate::error::{Error, Result};
 use crate::validate;
 
-use super::model::{Lease, Task, TaskStatus};
+use super::history::SYSTEM_ACTOR;
+use super::model::{Actor, EventType, Lease, Task, TaskStatus};
 use super::repository::{MAX_LEASE_SECS, TaskRepository};
 use super::rules::{self, Candidate};
 
@@ -98,6 +100,8 @@ impl TaskRepository<'_> {
             lease.task_id,
             |_| false,
             |_| "lease renewal rejected (invalid or expired lease, or held by another agent)",
+            // Renewals are heartbeats, too frequent to be worth a history entry.
+            |_| Ok(()),
         )
     }
 
@@ -116,6 +120,10 @@ impl TaskRepository<'_> {
             lease.task_id,
             |t| t.status != TaskStatus::Active && t.lease_id.as_deref() != Some(lease.lease_id),
             |_| "release rejected (held by another lease or agent, or completed)",
+            |t| {
+                let detail = json!({ "lease_id": lease.lease_id });
+                self.record(&lease_holder(lease), t, EventType::TaskReleased, detail)
+            },
         )
     }
 
@@ -143,20 +151,38 @@ impl TaskRepository<'_> {
                     && t.lease_id.as_deref() == Some(lease.lease_id)
             },
             |_| "completion rejected (invalid or expired lease, or held by another agent)",
+            |t| {
+                let detail = json!({ "lease_id": lease.lease_id });
+                self.record(&lease_holder(lease), t, EventType::TaskCompleted, detail)
+            },
         )
     }
 
     /// Returns expired active tasks to ready, unassigns them, and returns how many it reset.
-    /// A lease expires at `lease_expires_at`, the instant `complete` stops accepting it.
+    /// A lease expires at `lease_expires_at`, the instant `complete` stops accepting it. Each
+    /// reset task gets a `lease_expired` event naming the agent that lost it.
     pub fn recover_expired_leases(&self) -> Result<u64> {
-        let count = db::execute(
-            self.conn,
-            "UPDATE tasks
-             SET status = 'ready', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
-             WHERE status = 'active' AND lease_expires_at <= ?1",
-            [self.clock.now()],
-        )?;
-        Ok(count as u64)
+        let now = self.clock.now();
+        db::immediate(self.conn, || {
+            // Both statements match the same rows: the write lock keeps the set from changing.
+            db::execute(
+                self.conn,
+                "INSERT INTO events (project_id, task_id, actor, event_type, detail, created_at)
+                 SELECT project_id, id, ?2, 'lease_expired',
+                        json_object('agent_id', claimed_by, 'lease_id', lease_id, 'expires_at', lease_expires_at),
+                        ?1
+                 FROM tasks WHERE status = 'active' AND lease_expires_at <= ?1",
+                params![now, SYSTEM_ACTOR],
+            )?;
+            let count = db::execute(
+                self.conn,
+                "UPDATE tasks
+                 SET status = 'ready', claimed_by = NULL, lease_id = NULL, lease_expires_at = NULL, updated_at = ?1
+                 WHERE status = 'active' AND lease_expires_at <= ?1",
+                [now],
+            )?;
+            Ok(count as u64)
+        })
     }
 
     /// Makes `task_id` active under a new lease. Callers check `CLAIM_RULES` first in the same
@@ -169,13 +195,17 @@ impl TaskRepository<'_> {
         expires_at: i64,
         now: i64,
     ) -> Result<Task> {
-        db::query_one(
+        let task = db::query_one(
             self.conn,
             "UPDATE tasks
              SET status = 'active', claimed_by = ?1, lease_id = ?2, lease_expires_at = ?3, updated_at = ?4
              WHERE id = ?5 RETURNING *",
             params![agent_id, lease_id, expires_at, now, task_id],
-        )
+        )?;
+        let detail = json!({ "lease_id": lease_id, "expires_at": expires_at });
+        let agent = Actor::Agent(agent_id.to_owned());
+        self.record(&agent, &task, EventType::TaskClaimed, detail)?;
+        Ok(task)
     }
 
     /// Requires `agent_id` to name a registered agent. The foreign key on `claimed_by` only
@@ -202,6 +232,11 @@ fn lease_expiry(now: i64, secs: i64) -> Result<i64> {
         )));
     }
     Ok(now + secs)
+}
+
+/// The agent holding `lease`, whom history credits for its release or completion.
+fn lease_holder(lease: Lease<'_>) -> Actor {
+    Actor::Agent(lease.agent_id.to_owned())
 }
 
 /// Message for an agent ID that names no registered agent.

@@ -249,40 +249,50 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 -------------------------------------------------------------------------------
 -- events
 --
--- Append-only audit log of state transitions. Drives TUI activity history, SSE
--- streaming to remote clients, and token usage tracking.
+-- Append-only audit log of state transitions. Drives `peg task history`, TUI activity
+-- history, SSE streaming to remote clients, and token usage tracking. TaskRepository
+-- inserts each task event in the transaction of the change it records (src/task/history.rs),
+-- so an event exists exactly when its change committed.
 --
 -- The INTEGER PK is monotonic and server-generated, so SSE clients resume with
 -- "WHERE id > last_seen".
 --
+-- `actor` names who acted, as of the event: an agent's name, a human user name, or
+-- 'system' for server work such as lease recovery. It is text so it outlives a deleted
+-- agent. `agent_id` links the acting agent while it exists.
+--
 -- `detail` is a JSON object with event-specific fields, for example:
---   {"from": "ready", "to": "active"}
+--   {"from": "ready", "to": "blocked"}
 --   {"lease_id": "019abc...", "expires_at": 1702000000}
 --   {"tokens_used": 1500}
 --
--- task_id is NULL for project-level events such as project_created.
+-- task_id is NULL for project-level events such as project_created, and for task_deleted
+-- because the task row is gone. ON DELETE SET NULL keeps a deleted task's events in the
+-- project feed.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused
     project_id  TEXT    NOT NULL REFERENCES projects (id),
     task_id     TEXT    REFERENCES tasks (id) ON DELETE SET NULL,
     agent_id    TEXT    REFERENCES agents (id) ON DELETE SET NULL,
+    actor       TEXT    NOT NULL,                  -- agent name, user name, or 'system'
     event_type  TEXT    NOT NULL
                 CHECK (event_type IN (
-                    'task_created', 'task_updated', 'task_claimed',
-                    'task_released', 'task_completed', 'task_canceled',
-                    'task_blocked', 'task_review_requested',
+                    'task_created', 'task_updated', 'task_deleted',
+                    'status_changed', 'priority_changed',
+                    'task_claimed', 'task_released', 'task_completed', 'lease_expired',
                     'dependency_added', 'dependency_removed',
                     'comment_added', 'label_added', 'label_removed',
                     'agent_registered', 'agent_heartbeat', 'agent_offline',
-                    'lease_expired', 'project_created', 'project_updated'
+                    'project_created', 'project_updated'
                 )),
     detail      TEXT,                              -- JSON object with event-specific payload
     created_at  INTEGER NOT NULL
 );
 
--- Task activity timeline: ordered events for a specific task.
-CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id, created_at)
+-- Task activity timeline: one task's events in id order, which the index's implicit rowid
+-- suffix provides. Also serves the ON DELETE SET NULL action on task_id.
+CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id)
     WHERE task_id IS NOT NULL;
 
 -- Serves the ON DELETE SET NULL action on agent_id. Without it, deleting an agent scans
@@ -337,9 +347,9 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --    TaskRepository::list_dependents
 --    Covered by: idx_deps_reverse
 --
--- 8. Task activity history (peg task show PEG-14, activity section)
---    SELECT * FROM events WHERE task_id = ? ORDER BY created_at
---    Covered by: idx_events_task
+-- 8. Task activity history (peg task history PEG-14)
+--    TaskRepository::history
+--    Covered by: idx_events_task (equality on task_id yields id order)
 --
 -- 9. SSE streaming (remote client sync)
 --    SELECT * FROM events WHERE project_id = ? AND id > ? ORDER BY id

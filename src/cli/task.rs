@@ -4,15 +4,23 @@
 use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
 
+use serde_json::Value;
+
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
 use crate::error::{self, Error};
-use crate::task::model::{CreateTask, Priority, Task, TaskStatus, UpdateTask};
+use crate::task::model::{
+    CreateTask, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask,
+};
 use crate::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
+use crate::time;
 
 /// Lease length when `claim` is not given `--lease`, in seconds.
 const DEFAULT_LEASE_SECS: i64 = 15 * 60;
+
+/// Events `history` shows when not given `--limit`.
+const DEFAULT_HISTORY_LIMIT: u32 = 20;
 
 #[derive(Debug, Subcommand)]
 pub enum TaskCommand {
@@ -38,6 +46,8 @@ pub enum TaskCommand {
     Undepend(DependArgs),
     /// Delete a task and its dependency edges.
     Delete(TaskRef),
+    /// Show a task's activity history, oldest first.
+    History(HistoryArgs),
 }
 
 #[derive(Debug, Args)]
@@ -115,6 +125,20 @@ pub struct ClaimArgs {
     pub lease: i64,
 }
 
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    pub key: TaskKey,
+    /// Show only the latest N events.
+    #[arg(
+        long,
+        short = 'n',
+        value_name = "N",
+        default_value_t = DEFAULT_HISTORY_LIMIT,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub limit: u32,
+}
+
 fn parse_priority(s: &str) -> Result<Priority, String> {
     match s.to_ascii_lowercase().as_str() {
         "p0" | "urgent" => Ok(Priority::Urgent),
@@ -159,7 +183,8 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 .iter()
                 .map(|key| session.task(key))
                 .collect::<Result<Vec<_>, _>>()?;
-            let task = tasks.create(CreateTask {
+            let writer = session.task_writer()?;
+            let task = writer.create(CreateTask {
                 id: None,
                 project_id: project.id,
                 parent_task_id: None,
@@ -170,7 +195,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 is_milestone: args.milestone,
             })?;
             for prerequisite in &prerequisites {
-                tasks.add_dependency(&task.id, &prerequisite.id)?;
+                writer.add_dependency(&task.id, &prerequisite.id)?;
             }
             let view = TaskSummary::new(&names, &tasks, &task)?;
             session.emit(&view, || view.key.clone())
@@ -190,7 +215,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
-            tasks.add_dependency(&task.id, &prerequisite.id)?;
+            session.task_writer()?.add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
             print_detail(&session, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
@@ -214,7 +239,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         }
         TaskCommand::Edit(args) => {
             let task = session.task(&args.key)?;
-            let task = tasks.update(
+            let task = session.task_writer()?.update(
                 &task.id,
                 UpdateTask {
                     title: args.title,
@@ -233,14 +258,14 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 status: Some(args.status),
                 ..Default::default()
             };
-            let task = tasks.update(&task.id, update)?;
+            let task = session.task_writer()?.update(&task.id, update)?;
             print_detail(&session, &names, &task, |view| view.summary.line())
         }
         TaskCommand::Undepend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            if !tasks.remove_dependency(&task.id, &prerequisite.id)? {
+            if !session.task_writer()?.remove_dependency(&task.id, &prerequisite.id)? {
                 let msg = format!("{waiter} does not depend on {waited}");
                 return Err(Error::NotFound(msg).into());
             }
@@ -251,9 +276,24 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         TaskCommand::Delete(r) => {
             let task = session.task(&r.key)?;
             let key = names.key(&task);
-            tasks.delete(&task.id)?;
+            session.task_writer()?.delete(&task.id)?;
             session.emit(&serde_json::json!({ "deleted": key }), || {
                 format!("{key} deleted")
+            })
+        }
+        TaskCommand::History(args) => {
+            let task = session.task(&args.key)?;
+            let entries = tasks
+                .history(&task.id, args.limit)?
+                .into_iter()
+                .map(|event| HistoryEntry::new(&names, &tasks, event))
+                .collect::<error::Result<Vec<_>>>()?;
+            session.emit(&entries, || {
+                entries
+                    .iter()
+                    .map(HistoryEntry::line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             })
         }
     }
@@ -262,13 +302,12 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
 /// Marks `task` done. Only the holding `--agent` may finish an active task; any other task
 /// is set done directly, which is how a human closes work or signs off a milestone.
 fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliError> {
-    let tasks = session.tasks();
     if task.status != TaskStatus::Active {
         let done = UpdateTask {
             status: Some(TaskStatus::Done),
             ..Default::default()
         };
-        return Ok(tasks.update(&task.id, done)?);
+        return Ok(session.task_writer()?.update(&task.id, done)?);
     }
     let me = session.agent()?;
     names.remember(&me);
@@ -277,7 +316,7 @@ fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliE
         let holder = holder.as_deref().unwrap_or("another agent");
         return Err(Error::Conflict(format!("{} is held by {holder}", names.key(&task))).into());
     };
-    Ok(tasks.complete(lease)?)
+    Ok(session.tasks().complete(lease)?)
 }
 
 fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
@@ -429,5 +468,93 @@ impl TaskDetail {
             out.push(criteria.clone());
         }
         out.join("\n")
+    }
+}
+
+/// `HistoryEntry` is one event `history` prints. Its `detail` names tasks by key, agents by
+/// name, and priorities by label, as the rest of the CLI output does.
+#[derive(Serialize)]
+struct HistoryEntry {
+    at: i64,
+    actor: String,
+    event: EventType,
+    detail: Value,
+}
+
+impl HistoryEntry {
+    fn new(names: &Names, tasks: &TaskRepository, event: TaskEvent) -> error::Result<Self> {
+        let mut detail = event.detail.unwrap_or(Value::Null);
+        if let Some(fields) = detail.as_object_mut() {
+            if matches!(
+                event.event_type,
+                EventType::TaskCreated | EventType::PriorityChanged
+            ) {
+                for field in ["priority", "from", "to"] {
+                    let priority = fields.get(field).and_then(Value::as_i64);
+                    if let Some(priority) = priority.and_then(Priority::from_i64) {
+                        fields.insert(field.into(), priority.label().into());
+                    }
+                }
+            }
+            if let Some(id) = fields.get("depends_on").and_then(Value::as_str) {
+                // A deleted prerequisite has no key left, so its ID stands in.
+                let key = match tasks.find_by_id(id) {
+                    Ok(task) => names.key(&task),
+                    Err(Error::NotFound(_)) => id.to_owned(),
+                    Err(e) => return Err(e),
+                };
+                fields.insert("depends_on".into(), key.into());
+            }
+            if let Some(Value::String(id)) = fields.remove("agent_id") {
+                fields.insert("agent".into(), names.agent(&id).into());
+            }
+        }
+        Ok(Self {
+            at: event.created_at,
+            actor: event.actor,
+            event: event.event_type,
+            detail,
+        })
+    }
+
+    /// Formats a history line: `2026-12-09 14:03  kieran     priority P2 -> P0`
+    fn line(&self) -> String {
+        let field = |name: &str| match &self.detail[name] {
+            Value::String(s) => s.clone(),
+            Value::Null => "none".to_owned(),
+            other => other.to_string(),
+        };
+        let what = match self.event {
+            EventType::TaskCreated => {
+                let milestone = if self.detail["is_milestone"] == true {
+                    "  [milestone]"
+                } else {
+                    ""
+                };
+                let title = &self.detail["title"];
+                format!("created {title} {}{milestone}", field("priority"))
+            }
+            EventType::TaskUpdated => {
+                let fields = self.detail.as_object().into_iter().flat_map(|f| f.keys());
+                format!("edited {}", fields.cloned().collect::<Vec<_>>().join(", "))
+            }
+            EventType::StatusChanged => format!("status {} -> {}", field("from"), field("to")),
+            EventType::PriorityChanged => {
+                format!("priority {} -> {}", field("from"), field("to"))
+            }
+            EventType::TaskClaimed => match self.detail["expires_at"].as_i64() {
+                Some(expires_at) => format!("claimed for {}s", expires_at - self.at),
+                None => "claimed".to_owned(),
+            },
+            EventType::TaskReleased => "released".to_owned(),
+            EventType::TaskCompleted => "completed".to_owned(),
+            EventType::LeaseExpired => format!("lease expired ({})", field("agent")),
+            EventType::DependencyAdded => format!("waits for {}", field("depends_on")),
+            EventType::DependencyRemoved => {
+                format!("no longer waits for {}", field("depends_on"))
+            }
+            other => other.as_str().to_owned(),
+        };
+        format!("{}  {:<10} {what}", time::format_utc(self.at), self.actor)
     }
 }

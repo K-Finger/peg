@@ -2,6 +2,7 @@
 // that `lease.rs` (leases and recovery) and `dependency.rs` (edges and cycle detection) build on.
 
 use rusqlite::{Connection, OptionalExtension, Params, named_params, params};
+use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row, patch};
 use crate::error::{Error, Result};
@@ -9,7 +10,7 @@ use crate::project::repository::ProjectRepository;
 use crate::time::{self, Clock};
 use crate::validate;
 
-use super::model::{CreateTask, Task, TaskStatus, UpdateTask};
+use super::model::{Actor, CreateTask, EventType, Task, TaskStatus, UpdateTask};
 use super::rules::{self, Candidate};
 
 impl_from_row!(Task {
@@ -40,10 +41,14 @@ pub const DEFAULT_READY_LIMIT: u32 = 10;
 /// so a crashed agent holds a task for at most 30 minutes.
 pub const MAX_LEASE_SECS: i64 = 30 * 60;
 
-/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges.
+/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges, and
+/// records each change in the task's activity history.
 pub struct TaskRepository<'a> {
     pub(super) conn: &'a Connection,
     pub(super) clock: &'a dyn Clock,
+    /// Who history credits for creates, updates, deletes, and dependency changes. Lease
+    /// changes credit the lease's agent, and lease recovery credits `Actor::System`.
+    pub(super) actor: Actor,
 }
 
 impl<'a> TaskRepository<'a> {
@@ -51,8 +56,19 @@ impl<'a> TaskRepository<'a> {
         Self::with_clock(conn, &time::SYSTEM)
     }
 
+    /// Builds a repository whose changes history credits to `Actor::System` until
+    /// `acting_as` names someone.
     pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
-        Self { conn, clock }
+        Self {
+            conn,
+            clock,
+            actor: Actor::System,
+        }
+    }
+
+    /// Credits this repository's later changes to `actor` in task history.
+    pub fn acting_as(self, actor: Actor) -> Self {
+        Self { actor, ..self }
     }
 
     /// Inserts a task with the project's next sequence number in one transaction, so a failed
@@ -80,7 +96,7 @@ impl<'a> TaskRepository<'a> {
             }
             let seq = ProjectRepository::with_clock(self.conn, self.clock)
                 .next_sequence(&input.project_id)?;
-            db::query_one(
+            let task: Task = db::query_one(
                 self.conn,
                 "INSERT INTO tasks (
                     id, project_id, sequence_number, parent_task_id, title, description,
@@ -98,7 +114,14 @@ impl<'a> TaskRepository<'a> {
                     input.is_milestone,
                     self.clock.now(),
                 ],
-            )
+            )?;
+            let detail = json!({
+                "title": task.title,
+                "priority": task.priority as i64,
+                "is_milestone": task.is_milestone,
+            });
+            self.record(&self.actor, &task, EventType::TaskCreated, detail)?;
+            Ok(task)
         })
     }
 
@@ -176,7 +199,7 @@ impl<'a> TaskRepository<'a> {
             let (set_branch, branch) = patch(input.git_branch);
             let (set_worktree, worktree) = patch(input.git_worktree);
             // SET expressions read the old row, so `status` on the right is the prior status.
-            db::query_one(
+            let updated = db::query_one(
                 self.conn,
                 "UPDATE tasks SET
                     title = COALESCE(:title, title),
@@ -203,15 +226,21 @@ impl<'a> TaskRepository<'a> {
                     ":set_worktree": set_worktree, ":worktree": worktree, ":status": input.status,
                     ":now": self.clock.now(), ":id": id,
                 },
-            )
+            )?;
+            self.record_update(&task, &updated)?;
+            Ok(updated)
         })
     }
 
     /// Deletes a task and its dependency edges, returning false when no task has `id`. Fails
     /// with `Conflict` for an active task, a task with subtasks, or a milestone with
-    /// dependents, since the cascade would unblock them.
+    /// dependents, since the cascade would unblock them. The task's earlier events stay in
+    /// the project log, and a `task_deleted` event joins them.
     pub fn delete(&self, id: &str) -> Result<bool> {
         db::immediate(self.conn, || {
+            let Some(task) = self.lookup(id)? else {
+                return Ok(false);
+            };
             let deleted = db::execute(
                 self.conn,
                 "DELETE FROM tasks WHERE id = ?1 AND status != 'active' AND NOT (
@@ -220,18 +249,21 @@ impl<'a> TaskRepository<'a> {
                  )",
                 [id],
             )?;
-            match (deleted, self.lookup(id)?) {
-                (1, _) => Ok(true),
-                (_, None) => Ok(false),
-                (_, Some(task)) => {
-                    let reason = if task.status == TaskStatus::Active {
-                        "is active (change its status first to end the lease)"
-                    } else {
-                        "is a milestone with dependents (remove those dependencies first)"
-                    };
-                    Err(Error::Conflict(format!("task '{id}' {reason}")))
-                }
+            if deleted == 1 {
+                let detail = json!({
+                    "task_id": task.id,
+                    "sequence_number": task.sequence_number,
+                    "title": task.title,
+                });
+                self.record_in(&self.actor, &task.project_id, None, EventType::TaskDeleted, detail)?;
+                return Ok(true);
             }
+            let reason = if task.status == TaskStatus::Active {
+                "is active (change its status first to end the lease)"
+            } else {
+                "is a milestone with dependents (remove those dependencies first)"
+            };
+            Err(Error::Conflict(format!("task '{id}' {reason}")))
         })
         .map_err(|e| e.still_referenced(format!("task '{id}' still has subtasks")))
     }
@@ -317,8 +349,9 @@ impl<'a> TaskRepository<'a> {
         Err(Error::Conflict(format!("task '{}' {reason}", task.id)))
     }
 
-    /// Runs a guarded `UPDATE ... RETURNING *`. When the guard rejects it, returns the current
-    /// task if `replay` accepts the call as a retry of an applied write, and otherwise
+    /// Runs a guarded `UPDATE ... RETURNING *` in a write transaction, then `written` on the
+    /// updated task, such as to record an event. When the guard rejects it, returns the
+    /// current task if `replay` accepts the call as a retry of an applied write, and otherwise
     /// `Conflict` with the reason from `conflict`.
     pub(super) fn write_or_replay(
         &self,
@@ -327,17 +360,21 @@ impl<'a> TaskRepository<'a> {
         task_id: &str,
         replay: impl FnOnce(&Task) -> bool,
         conflict: impl FnOnce(&Task) -> &'static str,
+        written: impl FnOnce(&Task) -> Result<()>,
     ) -> Result<Task> {
-        if let Some(task) = db::query_opt(self.conn, sql, params)? {
-            return Ok(task);
-        }
-        let task = self.find_by_id(task_id)?;
-        if replay(&task) {
-            return Ok(task);
-        }
-        Err(Error::Conflict(format!(
-            "task '{task_id}' {}",
-            conflict(&task)
-        )))
+        db::immediate(self.conn, || {
+            if let Some(task) = db::query_opt(self.conn, sql, params)? {
+                written(&task)?;
+                return Ok(task);
+            }
+            let task = self.find_by_id(task_id)?;
+            if replay(&task) {
+                return Ok(task);
+            }
+            Err(Error::Conflict(format!(
+                "task '{task_id}' {}",
+                conflict(&task)
+            )))
+        })
     }
 }
