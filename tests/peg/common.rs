@@ -10,6 +10,7 @@ use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
 use peg::service::agent::AgentService;
 use peg::service::task::TaskService;
+use peg::store::Store;
 use peg::task::model::{CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
@@ -82,12 +83,16 @@ impl Fx {
         TaskRepository::with_clock(&self.conn, &self.clock)
     }
 
+    pub fn store(&self) -> Store<'_> {
+        Store::with_clock(&self.conn, &self.clock)
+    }
+
     pub fn task_service(&self) -> TaskService<'_> {
-        TaskService::with_clock(&self.conn, &self.clock)
+        self.store().task_service()
     }
 
     pub fn agent_service(&self) -> AgentService<'_> {
-        AgentService::with_clock(&self.conn, &self.clock)
+        self.store().agent_service()
     }
 
     /// Creates a medium-priority top-level task in the `PEG` project.

@@ -8,6 +8,7 @@ pub mod db;
 pub mod error;
 pub mod project;
 pub mod service;
+pub mod store;
 pub mod task;
 pub mod time;
 pub mod tui;

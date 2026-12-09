@@ -201,6 +201,18 @@ pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> 
     Ok(value)
 }
 
+/// Runs `f` in a deferred read transaction so its queries share one snapshot, then ends the
+/// transaction. Inside an open transaction `f` already shares the caller's snapshot.
+pub(crate) fn snapshot<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return f();
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let value = f()?;
+    tx.commit()?;
+    Ok(value)
+}
+
 /// Runs `f` in a savepoint of the open transaction, releasing it on success and rolling back
 /// to it on failure.
 fn savepoint<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {

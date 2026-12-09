@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 
 use crate::db::{self, FromRow, impl_from_row};
 use crate::error::{Error, Result};
-use crate::project::repository::ProjectRepository;
+use crate::store::Store;
 use crate::time::{self, Clock};
 use crate::validate;
 
@@ -68,7 +68,8 @@ impl<'a> TaskRepository<'a> {
             if let Some(parent) = &input.parent_task_id {
                 self.check_parent(parent, &input.project_id)?;
             }
-            let sequence = ProjectRepository::with_clock(self.conn, self.clock)
+            let sequence = Store::with_clock(self.conn, self.clock)
+                .projects()
                 .next_sequence(&input.project_id)?;
             self.insert(&input, sequence)
         })

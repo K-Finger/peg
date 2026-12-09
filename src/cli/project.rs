@@ -6,7 +6,6 @@ use serde::Serialize;
 use super::session::Session;
 use super::{CliError, GlobalArgs, key};
 use crate::project::model::{CreateProject, Project};
-use crate::project::repository::ProjectRepository;
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
@@ -49,7 +48,7 @@ impl<'a> From<&'a Project> for ProjectView<'a> {
 
 pub fn run(global: &GlobalArgs, cmd: ProjectCommand) -> Result<(), CliError> {
     let session = Session::open(global)?;
-    let projects = ProjectRepository::new(&session.conn);
+    let projects = session.store().projects();
     match cmd {
         ProjectCommand::Create(args) => {
             let project = projects.create(CreateProject {

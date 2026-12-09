@@ -149,8 +149,10 @@ fn clearable(value: Option<String>) -> Option<Option<String>> {
 
 pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     let session = Session::open(global)?;
-    let tasks = session.tasks();
-    let mut names = Names::load(&session.conn)?;
+    let store = session.store();
+    let tasks = store.tasks();
+    let service = store.task_service();
+    let mut names = Names::load(store)?;
     match cmd {
         TaskCommand::Create(args) => {
             let project = session.project()?;
@@ -170,28 +172,28 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 priority: args.priority,
                 is_milestone: args.milestone,
             };
-            let task = tasks.create(input, &prerequisite_ids)?;
+            let task = service.create(input, &prerequisite_ids)?;
             let view = TaskSummary::with_status(&names, &task, task.board_status(&prerequisites));
             session.emit(&view, || view.key.clone())
         }
         TaskCommand::List => {
             let list = tasks.list_by_project(&session.project()?.id)?;
-            print_list(&session, &tasks, &names, &list)
+            print_list(&session, &service, &names, &list)
         }
         TaskCommand::Ready => {
             let ready = tasks.list_ready(&session.project()?.id, DEFAULT_READY_LIMIT)?;
-            print_list(&session, &tasks, &names, &ready)
+            print_list(&session, &service, &names, &ready)
         }
         TaskCommand::Show(r) => {
             let task = session.task(&r.key)?;
-            print_detail(&session, &tasks, &names, &task, TaskDetail::text)
+            print_detail(&session, &service, &names, &task, TaskDetail::text)
         }
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
             tasks.add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            print_detail(&session, &tasks, &names, &task, |_| {
+            print_detail(&session, &service, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
             })
         }
@@ -200,14 +202,19 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             let me = session.agent()?;
             names.remember(&me);
             let task = tasks.claim(&task.id, &me.id, args.lease)?;
-            print_detail(&session, &tasks, &names, &task, |view| {
+            print_detail(&session, &service, &names, &task, |view| {
                 let key = &view.summary.key;
                 format!("{key} claimed by {} for {}s", me.name, args.lease)
             })
         }
         TaskCommand::Done(r) => {
-            let task = finish(&session, &tasks, &mut names, session.task(&r.key)?)?;
-            print_detail(&session, &tasks, &names, &task, |view| {
+            let task = session.task(&r.key)?;
+            let actor = session.known_agent()?;
+            let actor = actor.as_ref().map(|agent| agent.id.as_str());
+            let task = service
+                .finish(&task.id, actor)
+                .map_err(|e| name_holder(e, &names, &task))?;
+            print_detail(&session, &service, &names, &task, |view| {
                 format!("{} done", view.summary.key)
             })
         }
@@ -224,16 +231,22 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                     ..Default::default()
                 },
             )?;
-            print_detail(&session, &tasks, &names, &task, |view| view.summary.line())
+            print_detail(&session, &service, &names, &task, |view| {
+                view.summary.line()
+            })
         }
         TaskCommand::Status(args) => {
+            // A human may move any task, which ends an agent's lease; only `done` asks
+            // for the holder.
             let task = session.task(&args.key)?;
             let update = UpdateTask {
                 status: Some(args.status),
                 ..Default::default()
             };
             let task = tasks.update(&task.id, update)?;
-            print_detail(&session, &tasks, &names, &task, |view| view.summary.line())
+            print_detail(&session, &service, &names, &task, |view| {
+                view.summary.line()
+            })
         }
         TaskCommand::Undepend(args) => {
             let task = session.task(&args.task)?;
@@ -243,14 +256,16 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 let msg = format!("{waiter} does not depend on {waited}");
                 return Err(Error::NotFound(msg).into());
             }
-            print_detail(&session, &tasks, &names, &task, |_| {
+            print_detail(&session, &service, &names, &task, |_| {
                 format!("{waiter} no longer waits for {waited}")
             })
         }
         TaskCommand::Delete(r) => {
             let task = session.task(&r.key)?;
             let key = names.key(&task);
-            tasks.delete(&task.id)?;
+            if !tasks.delete(&task.id)? {
+                return Err(Error::NotFound(format!("task {key}")).into());
+            }
             session.emit(&serde_json::json!({ "deleted": key }), || {
                 format!("{key} deleted")
             })
@@ -258,29 +273,16 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     }
 }
 
-/// Marks `task` done. Only the holding `--agent` may finish an active task; any other task
-/// is set done directly, which is how a human closes work or signs off a milestone.
-fn finish(
-    session: &Session,
-    tasks: &TaskService,
-    names: &mut Names,
-    task: Task,
-) -> Result<Task, CliError> {
-    if task.status != TaskStatus::Active {
-        let done = UpdateTask {
-            status: Some(TaskStatus::Done),
-            ..Default::default()
-        };
-        return Ok(tasks.update(&task.id, done)?);
+/// Rewrites a `HeldBy` error from finishing `task` to name the task key and holding agent.
+fn name_holder(e: Error, names: &Names, task: &Task) -> Error {
+    match e {
+        Error::HeldBy { agent_id, .. } => Error::Conflict(format!(
+            "{} is held by {}",
+            names.key(task),
+            names.agent(&agent_id)
+        )),
+        other => other,
     }
-    let me = session.agent()?;
-    names.remember(&me);
-    let Some(lease) = task.lease().filter(|lease| lease.agent_id == me.id) else {
-        let holder = names.assignee(&task);
-        let holder = holder.as_deref().unwrap_or("another agent");
-        return Err(Error::Conflict(format!("{} is held by {holder}", names.key(&task))).into());
-    };
-    Ok(tasks.complete(lease)?)
 }
 
 fn print_list(

@@ -134,3 +134,51 @@ fn a_failed_nested_write_keeps_the_caller_transaction_usable() {
     assert_eq!(kept.sequence_number, 1);
     assert_eq!(fx.task("next").sequence_number, 2);
 }
+
+#[test]
+fn finish_by_the_holder_completes_its_lease() {
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "a");
+
+    let done = fx
+        .task_service()
+        .finish(&claimed.id, claimed.claimed_by.as_deref())
+        .unwrap();
+
+    assert_eq!(done.status, TaskStatus::Done);
+    assert_eq!(
+        done.lease_id, claimed.lease_id,
+        "the completing lease is kept"
+    );
+}
+
+#[test]
+fn finish_by_anyone_but_the_holder_is_refused() {
+    let fx = Fx::new();
+    let claimed = fx.claimed("t", "a");
+    let other = fx.agent("b");
+
+    for actor in [None, Some(other.id.as_str())] {
+        let result = fx.task_service().finish(&claimed.id, actor);
+
+        let held_by_holder = matches!(
+            &result,
+            Err(Error::HeldBy { agent_id, .. }) if Some(agent_id) == claimed.claimed_by.as_ref()
+        );
+        assert!(held_by_holder, "{actor:?}: {result:?}");
+    }
+    assert_eq!(
+        fx.tasks().find_by_id(&claimed.id).unwrap().status,
+        TaskStatus::Active
+    );
+}
+
+#[test]
+fn finish_closes_an_unclaimed_task_for_a_human() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    let done = fx.task_service().finish(&task.id, None).unwrap();
+
+    assert_eq!(done.status, TaskStatus::Done);
+}

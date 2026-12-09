@@ -11,13 +11,10 @@ use serde::Serialize;
 use super::key::TaskKey;
 use super::{CliError, GlobalArgs};
 use crate::agent::model::Agent;
-use crate::agent::repository::AgentRepository;
 use crate::db;
-use crate::error;
+use crate::error::{self, Error};
 use crate::project::model::Project;
-use crate::project::repository::ProjectRepository;
-use crate::service::agent::AgentService;
-use crate::service::task::TaskService;
+use crate::store::Store;
 use crate::task::model::Task;
 
 /// Database path under the home directory when `--db` is unset. One database per user
@@ -32,7 +29,7 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
-    /// leases because no server runs to do it. Fails with `CliError::NoHome` when neither is set.
+    /// leases because no server runs to do it. Recovery writes only when a lease expired. Fails with `CliError::NoHome` when neither is set.
     pub fn open(global: &'a GlobalArgs) -> Result<Self, CliError> {
         let path = match &global.db {
             Some(path) => path.clone(),
@@ -48,12 +45,12 @@ impl<'a> Session<'a> {
             }
         };
         let conn = db::open(&path.to_string_lossy())?;
-        TaskService::new(&conn).recover_expired_leases()?;
+        Store::new(&conn).tasks().recover_expired_leases()?;
         Ok(Self { global, conn })
     }
 
-    pub fn tasks(&self) -> TaskService<'_> {
-        TaskService::new(&self.conn)
+    pub fn store(&self) -> Store<'_> {
+        Store::new(&self.conn)
     }
 
     /// Returns the project `--project` names.
@@ -63,13 +60,13 @@ impl<'a> Session<'a> {
             .project
             .as_deref()
             .ok_or(CliError::MissingOption("--project"))?;
-        Ok(ProjectRepository::new(&self.conn).find_by_prefix(prefix)?)
+        Ok(self.store().projects().find_by_prefix(prefix)?)
     }
 
     /// Returns the task `key` names, resolving a bare number against `--project`.
     pub fn task(&self, key: &TaskKey) -> Result<Task, CliError> {
         let (prefix, sequence) = key.resolve(self.global.project.as_deref())?;
-        Ok(self.tasks().find_by_display_id(&prefix, sequence)?)
+        Ok(self.store().tasks().find_by_display_id(&prefix, sequence)?)
     }
 
     /// Returns the agent `--agent` names, registering it on this machine on first use.
@@ -79,7 +76,24 @@ impl<'a> Session<'a> {
             .agent
             .as_deref()
             .ok_or(CliError::MissingOption("--agent"))?;
-        Ok(AgentService::new(&self.conn).find_or_register(name, &machine_name())?)
+        Ok(self
+            .store()
+            .agent_service()
+            .find_or_register(name, &machine_name())?)
+    }
+
+    /// Returns the registered agent `--agent` names, or `None` when it is unset or unknown.
+    /// Commands that only act as an agent when one holds the task use it, so a mistyped name
+    /// never registers a new agent.
+    pub fn known_agent(&self) -> Result<Option<Agent>, CliError> {
+        let Some(name) = self.global.agent.as_deref() else {
+            return Ok(None);
+        };
+        match self.store().agents().find_by_name(name) {
+            Ok(agent) => Ok(Some(agent)),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Prints `value` as JSON with `--json`, else the compact `text`.
@@ -114,13 +128,15 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn load(conn: &Connection) -> error::Result<Self> {
-        let prefixes = ProjectRepository::new(conn)
+    pub fn load(store: Store) -> error::Result<Self> {
+        let prefixes = store
+            .projects()
             .list()?
             .into_iter()
             .map(|p| (p.id, p.prefix))
             .collect();
-        let agents = AgentRepository::new(conn)
+        let agents = store
+            .agents()
             .list()?
             .into_iter()
             .map(|a| (a.id, a.name))
@@ -133,9 +149,13 @@ impl Names {
         self.agents.insert(agent.id.clone(), agent.name.clone());
     }
 
-    /// Returns the display key, such as `PEG-14`.
+    /// Returns the display key, such as `PEG-14`, or the task ID when its project was
+    /// created after `load`.
     pub fn key(&self, task: &Task) -> String {
-        task.display_id(&self.prefixes[&task.project_id])
+        match self.prefixes.get(&task.project_id) {
+            Some(prefix) => task.display_id(prefix),
+            None => task.id.clone(),
+        }
     }
 
     /// Returns `#14` for a task in `project_id`, else its full key such as `API-3`.

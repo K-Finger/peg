@@ -10,7 +10,7 @@ use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
 use crate::error;
 use crate::project::model::Project;
-use crate::service::task::TaskService;
+use crate::store::Store;
 use crate::task::model::{Task, TaskStatus};
 use crate::tui::task_list::{TaskLink, TaskRow};
 use crate::tui::{self, Board, task_details::TaskDetail};
@@ -18,18 +18,19 @@ use crate::tui::{self, Board, task_details::TaskDetail};
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let session = Session::open(global)?;
     let project = session.project()?;
-    let conn = &session.conn;
+    let (conn, store) = (&session.conn, session.store());
     let mut version = data_version(conn)?;
-    let board = Board::new(load(conn, &project)?);
+    let board = Board::new(load(store, &project)?);
     tui::run(board, || -> Result<_, CliError> {
-        // Recovery commits on this connection, which `data_version` does not count.
-        let recovered = TaskService::new(conn).recover_expired_leases()? > 0;
+        // Recovery commits on this connection, which `data_version` does not count. It
+        // writes only when a lease expired, so an idle board never takes the write lock.
+        let recovered = store.tasks().recover_expired_leases()? > 0;
         let current = data_version(conn)?;
         if current == version && !recovered {
             return Ok(None);
         }
         version = current;
-        Ok(Some(load(conn, &project)?))
+        Ok(Some(load(store, &project)?))
     })
 }
 
@@ -39,10 +40,13 @@ fn data_version(conn: &Connection) -> error::Result<i64> {
 }
 
 /// Builds the details of every task in `project`. Tasks from other projects show their
-/// stored status, since their prerequisites are not loaded.
-fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> {
-    let names = Names::load(conn)?;
-    let mut contexts = TaskService::new(conn).project_contexts(&project.id)?;
+/// stored status, since their prerequisites are not loaded. Names and tasks come from one
+/// snapshot, so every task's project is in `names`.
+fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
+    let (names, mut contexts) = store.snapshot(|| {
+        let names = Names::load(store)?;
+        Ok((names, store.task_service().project_contexts(&project.id)?))
+    })?;
     for context in &mut contexts {
         context.prerequisites.sort_by_key(Task::is_finished);
     }
