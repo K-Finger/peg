@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use peg::error::Error;
+use peg::error::{Error, Subject};
 use peg::task::model::{BoardStatus, CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
@@ -794,4 +794,54 @@ fn list_subtasks_orders_children_by_priority() {
         ids(&fx.tasks().list_subtasks(&parent.id).unwrap()),
         [urgent.id.as_str(), &low.id]
     );
+}
+
+#[test]
+fn errors_keep_their_subject_apart_so_callers_can_name_it() {
+    let fx = Fx::new();
+    let a = fx.task("a");
+
+    let missing = fx.tasks().add_dependency(&a.id, "gone").unwrap_err();
+    let Error::InvalidInput(detail) = &missing else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(detail.subject, Some(Subject::Task("gone".into())));
+    assert_eq!(
+        missing.to_string(),
+        "invalid input: task 'gone' does not exist"
+    );
+    let renamed = missing.rename_subjects(|subject| match subject {
+        Subject::Task(id) => format!("<{id}>"),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        renamed.to_string(),
+        "invalid input: task <gone> does not exist"
+    );
+
+    let not_found = fx.tasks().find_by_id("gone").unwrap_err();
+    assert_eq!(not_found.to_string(), "not found: task 'gone'");
+
+    let held = Error::HeldBy {
+        task_id: a.id.clone(),
+        agent_id: "agent-id".into(),
+    }
+    .rename_subjects(|subject| match subject {
+        Subject::Task(_) => "PEG-1".into(),
+        Subject::Agent(_) => "claude".into(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(held.to_string(), "conflict: task PEG-1 is held by claude");
+}
+
+#[test]
+fn find_by_ids_loads_every_existing_task_in_one_call() {
+    let fx = Fx::new();
+    let (a, b) = (fx.task("a"), fx.task("b"));
+
+    let found = fx.tasks().find_by_ids(&[&a.id, &b.id, "gone"]).unwrap();
+
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[&a.id].title, "a");
+    assert_eq!(found[&b.id].title, "b");
 }

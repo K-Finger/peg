@@ -2,11 +2,13 @@
 // that `lease.rs` (leases and recovery), `dependency.rs` (edges and cycle detection), and
 // `history.rs` (activity events) build on.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row};
-use crate::error::{Conflict, Error, Result};
+use crate::error::{Detail, Error, Result};
 use crate::store::Store;
 use crate::time::{self, Clock};
 use crate::validate;
@@ -101,7 +103,18 @@ impl<'a> TaskRepository<'a> {
     /// Finds a task by its primary key.
     pub fn find_by_id(&self, id: &str) -> Result<Task> {
         self.lookup(id)?
-            .ok_or_else(|| Error::NotFound(format!("task '{id}'")))
+            .ok_or_else(|| Error::NotFound(Detail::task(id, "")))
+    }
+
+    /// Returns the tasks with each of `ids` in one query, keyed by ID. Missing IDs are absent.
+    pub fn find_by_ids(&self, ids: &[&str]) -> Result<HashMap<String, Task>> {
+        let ids = serde_json::to_string(ids).expect("a list of strings serializes");
+        let found: Vec<Task> = db::query_all(
+            self.conn,
+            "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?1))",
+            [ids],
+        )?;
+        Ok(found.into_iter().map(|t| (t.id.clone(), t)).collect())
     }
 
     /// Finds a task by its project prefix and sequence number (e.g. "PEG", 14).
@@ -113,7 +126,7 @@ impl<'a> TaskRepository<'a> {
              WHERE p.prefix = ?1 AND t.sequence_number = ?2",
             params![prefix, sequence],
         )?
-        .ok_or_else(|| Error::NotFound(format!("task '{prefix}-{sequence}'")))
+        .ok_or_else(|| Error::NotFound(format!("task '{prefix}-{sequence}'").into()))
     }
 
     /// Returns up to `limit` claimable tasks by priority, then creation time. Subtasks do
@@ -171,7 +184,7 @@ impl<'a> TaskRepository<'a> {
                 dependents: &self.list_dependents(id)?,
             };
             if let Some(rule) = rules::broken_rule(&UPDATE_RULES, &transition) {
-                return Err(Error::Conflict(Conflict::task(id, rule.reason)));
+                return Err(Error::Conflict(Detail::task(id, rule.reason)));
             }
             let stored = self.write(&after)?;
             self.record_update(&before, &stored)?;
@@ -193,7 +206,7 @@ impl<'a> TaskRepository<'a> {
                 subtask_count: self.list_subtasks(id)?.len(),
             };
             if let Some(rule) = rules::broken_rule(&DELETE_RULES, &doomed) {
-                return Err(Error::Conflict(Conflict::task(id, rule.reason)));
+                return Err(Error::Conflict(Detail::task(id, rule.reason)));
             }
             db::execute(self.conn, "DELETE FROM tasks WHERE id = ?1", [id])?;
             let detail = json!({
@@ -235,10 +248,10 @@ impl<'a> TaskRepository<'a> {
             && existing.title == input.title
             && existing.is_milestone == input.is_milestone;
         if !same {
-            return Err(Error::Conflict(
-                format!("task id '{id}' exists with a different project, title, or milestone flag")
-                    .into(),
-            ));
+            return Err(Error::Conflict(Detail::task(
+                id,
+                "exists with a different project, title, or milestone flag",
+            )));
         }
         Ok(Some(existing))
     }
@@ -275,11 +288,13 @@ impl<'a> TaskRepository<'a> {
             .optional()?;
         match parent_project {
             Some(p) if p == project_id => Ok(()),
-            Some(_) => Err(Error::InvalidInput(format!(
-                "parent task '{parent_id}' belongs to another project"
+            Some(_) => Err(Error::InvalidInput(Detail::task(
+                parent_id,
+                "cannot be the parent: it belongs to another project",
             ))),
-            None => Err(Error::InvalidInput(format!(
-                "parent task '{parent_id}' does not exist"
+            None => Err(Error::InvalidInput(Detail::task(
+                parent_id,
+                "cannot be the parent: it does not exist",
             ))),
         }
     }

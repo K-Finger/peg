@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::db;
-use crate::error::{Conflict, Error, Result};
+use crate::error::{Detail, Error, Result};
 use crate::validate;
 
 use super::history::SYSTEM_ACTOR;
@@ -38,7 +38,7 @@ impl TaskRepository<'_> {
                 prerequisites: &self.list_dependencies(task_id)?,
             };
             if let Some(rule) = rules::broken_rule(&CLAIM_RULES, &candidate) {
-                return Err(Error::Conflict(Conflict::task(task_id, rule.reason)));
+                return Err(Error::Conflict(Detail::task(task_id, rule.reason)));
             }
             let expires_at = now + lease_duration_secs;
             self.start_lease(task_id, agent_id, &db::new_id(), expires_at, now)
@@ -227,7 +227,7 @@ impl TaskRepository<'_> {
                     Ok(stored)
                 }
                 Ok(None) => Ok(task),
-                Err(reason) => Err(Error::Conflict(Conflict::task(lease.task_id, reason))),
+                Err(reason) => Err(Error::Conflict(Detail::task(lease.task_id, reason))),
             }
         })
     }
@@ -282,14 +282,15 @@ impl TaskRepository<'_> {
 /// Fails with `InvalidInput` unless `secs` is between 1 and `MAX_LEASE_SECS`.
 fn check_lease_secs(secs: i64) -> Result<()> {
     if !(1..=MAX_LEASE_SECS).contains(&secs) {
-        return Err(Error::InvalidInput(format!(
-            "lease duration must be between 1 and {MAX_LEASE_SECS} seconds, got {secs}"
-        )));
+        return Err(Error::InvalidInput(
+            format!("lease duration must be between 1 and {MAX_LEASE_SECS} seconds, got {secs}")
+                .into(),
+        ));
     }
     Ok(())
 }
 
-/// Message for an agent ID that names no registered agent.
-fn unknown_agent(agent_id: &str) -> String {
-    format!("agent '{agent_id}' does not exist")
+/// Detail for an agent ID that names no registered agent.
+fn unknown_agent(agent_id: &str) -> Detail {
+    Detail::agent(agent_id, "does not exist")
 }

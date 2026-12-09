@@ -1,6 +1,8 @@
 // `task.rs` implements `peg task ...`. Output names tasks by key and agents by name, errors
 // included, and shows `BoardStatus`, so a task reads as ready only when an agent can claim it.
 
+use std::collections::HashMap;
+
 use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
 use serde_json::Value;
@@ -8,7 +10,7 @@ use serde_json::Value;
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
-use crate::error::{self, Conflict, Error};
+use crate::error::{self, Error};
 use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{
     BoardStatus, CreateTask, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask,
@@ -309,7 +311,7 @@ impl<'s> Handler<'s> {
         let (waiter, waited) = (self.names.key(&task), self.names.key(&prerequisite));
         if !self.tasks.remove_dependency(&task.id, &prerequisite.id)? {
             let msg = format!("{waiter} does not depend on {waited}");
-            return Err(Error::NotFound(msg).into());
+            return Err(Error::NotFound(msg.into()).into());
         }
         self.print_detail(&task, |_| format!("{waiter} no longer waits for {waited}"))
     }
@@ -318,7 +320,7 @@ impl<'s> Handler<'s> {
         let task = self.session.task(key)?;
         let key = self.names.key(&task);
         if !self.tasks.delete(&task.id)? {
-            return Err(Error::NotFound(format!("task {key}")).into());
+            return Err(Error::NotFound(format!("task {key}").into()).into());
         }
         let view = serde_json::json!({ "deleted": key });
         self.session.emit(&view, || format!("{key} deleted"))
@@ -326,12 +328,17 @@ impl<'s> Handler<'s> {
 
     fn history(&self, args: &HistoryArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.key)?;
-        let entries = self
-            .tasks
-            .history(&task.id, args.limit)?
+        let events = self.tasks.history(&task.id, args.limit)?;
+        // Dependency events name their prerequisite by ID; load them all in one query.
+        let linked: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event.detail.as_ref()?.get("depends_on")?.as_str())
+            .collect();
+        let linked = self.tasks.find_by_ids(&linked)?;
+        let entries: Vec<HistoryEntry> = events
             .into_iter()
-            .map(|event| HistoryEntry::new(&self.names, &self.tasks, event))
-            .collect::<error::Result<Vec<_>>>()?;
+            .map(|event| HistoryEntry::new(&self.names, &linked, event))
+            .collect();
         self.session.emit(&entries, || {
             entries
                 .iter()
@@ -341,29 +348,12 @@ impl<'s> Handler<'s> {
         })
     }
 
-    /// Rewrites an error that names a task by database ID to name it by key, and the agent
-    /// holding it by name.
+    /// Rewrites an error to name tasks by key, agents by name, and projects by prefix.
     fn explain(&self, e: CliError) -> CliError {
-        let reason = match e {
-            CliError::Peg(Error::Conflict(Conflict {
-                task_id: Some(id),
-                reason,
-            })) => format!("{} {reason}", self.task_key(&id)),
-            CliError::Peg(Error::HeldBy { task_id, agent_id }) => format!(
-                "{} is held by {}",
-                self.task_key(&task_id),
-                self.names.agent(&agent_id)
-            ),
-            other => return other,
-        };
-        Error::Conflict(reason.into()).into()
-    }
-
-    /// Returns the key of task `id`, or `id` when the task cannot be loaded.
-    fn task_key(&self, id: &str) -> String {
-        self.tasks
-            .find_by_id(id)
-            .map_or_else(|_| id.to_owned(), |task| self.names.key(&task))
+        match e {
+            CliError::Peg(e) => self.names.explain(e, &self.tasks).into(),
+            other => other,
+        }
     }
 
     fn print_list(&self, tasks: &[Task]) -> Result<(), CliError> {
@@ -528,7 +518,8 @@ struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    fn new(names: &Names, tasks: &TaskRepository, event: TaskEvent) -> error::Result<Self> {
+    /// Builds the entry for `event`, naming a prerequisite by its key in `linked`.
+    fn new(names: &Names, linked: &HashMap<String, Task>, event: TaskEvent) -> Self {
         let mut detail = event.detail.unwrap_or(Value::Null);
         if let Some(fields) = detail.as_object_mut() {
             if matches!(
@@ -544,23 +535,21 @@ impl HistoryEntry {
             }
             if let Some(id) = fields.get("depends_on").and_then(Value::as_str) {
                 // A deleted prerequisite has no key left, so its ID stands in.
-                let key = match tasks.find_by_id(id) {
-                    Ok(task) => names.key(&task),
-                    Err(Error::NotFound(_)) => id.to_owned(),
-                    Err(e) => return Err(e),
-                };
+                let key = linked
+                    .get(id)
+                    .map_or_else(|| id.to_owned(), |task| names.key(task));
                 fields.insert("depends_on".into(), key.into());
             }
             if let Some(Value::String(id)) = fields.remove("agent_id") {
                 fields.insert("agent".into(), names.agent(&id).into());
             }
         }
-        Ok(Self {
+        Self {
             at: event.created_at,
             actor: event.actor,
             event: event.event_type,
             detail,
-        })
+        }
     }
 
     /// Formats a history line: `2026-12-09 14:03  kieran     priority P2 -> P0`
