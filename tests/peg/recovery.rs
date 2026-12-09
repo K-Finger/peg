@@ -80,20 +80,22 @@ fn child_workload() {
             thread::park();
         }
     }
-    let mut prev: Option<String> = None;
+    // Tasks can only gain prerequisites before they start, and a started task's claim needs
+    // them finished, so each round links to the latest task the workload completed.
+    let mut finished: Option<String> = None;
     for i in 0..CRASH_ROUNDS {
         let agent = agents
             .register(new_agent(&format!("a{}", i % 3), &["rust", "go"]))
             .unwrap();
         let task = fx.task(&format!("t{i}"));
+        if let Some(finished) = &finished {
+            tasks.add_dependency(&task.id, finished).unwrap();
+        }
         let claimed = tasks.claim(&task.id, &agent.id, LEASE).unwrap();
         if i % 2 == 0 {
             tasks.complete(lease_of(&claimed)).unwrap();
+            finished = Some(task.id);
         }
-        if let Some(prev) = &prev {
-            tasks.add_dependency(&task.id, prev).unwrap();
-        }
-        prev = Some(task.id);
         println!("progress {i}");
     }
     println!("steps {}", STEPS.load(Ordering::Relaxed));
