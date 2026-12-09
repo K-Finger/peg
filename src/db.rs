@@ -6,9 +6,11 @@
 // tight write loops can starve another connection past its busy timeout (`SQLITE_BUSY`).
 
 use rusqlite::types::FromSql;
-use rusqlite::{Connection, Params, Row, Statement, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, Params, Row, Statement, Transaction, TransactionBehavior, TransactionState,
+};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::validate;
 
 const SCHEMA: &str = include_str!("../schema.sql");
@@ -190,15 +192,29 @@ pub(crate) fn first_row<T>(
 /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
 /// Taking the write lock up front serializes check-then-write sequences across connections.
 /// Inside an open transaction, such as a service composing several repository writes, `f`
-/// runs in a savepoint instead, so a failure undoes only its own writes.
+/// runs in a savepoint instead, so a failure undoes only its own writes. A caller's deferred
+/// transaction is upgraded to a write transaction first, so the savepoint's checks also run
+/// under the write lock.
 pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     if !conn.is_autocommit() {
+        if conn.transaction_state(None::<&str>)? != TransactionState::Write {
+            take_write_lock(conn)?;
+        }
         return savepoint(conn, f);
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let value = f()?;
     tx.commit()?;
     Ok(value)
+}
+
+/// Upgrades the open transaction to a write transaction, waiting for the write lock as
+/// `BEGIN IMMEDIATE` does. A write that matches no rows still takes the lock. Fails with
+/// `SQLITE_BUSY` when another connection committed since this transaction's snapshot.
+fn take_write_lock(conn: &Connection) -> Result<()> {
+    conn.prepare_cached("UPDATE projects SET id = id WHERE 0")?
+        .execute([])?;
+    Ok(())
 }
 
 /// Runs `f` in a deferred read transaction so its queries share one snapshot, then ends the
@@ -222,9 +238,11 @@ fn savepoint<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
             conn.execute_batch("RELEASE nested")?;
             Ok(value)
         }
+        // SQLite may already have rolled back the whole transaction, as it does on a full
+        // disk, taking the savepoint and the caller's earlier writes with it.
+        Err(e) if conn.is_autocommit() => Err(Error::TransactionAborted(Box::new(e))),
         Err(e) => {
-            // SQLite may already have rolled back the whole transaction, as it does on a full
-            // disk, so the savepoint can be gone. `f`'s error explains the failure either way.
+            // `f`'s error explains the failure even if undoing the savepoint fails too.
             let _ = conn.execute_batch("ROLLBACK TO nested; RELEASE nested");
             Err(e)
         }

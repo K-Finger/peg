@@ -148,5 +148,5 @@ fn claiming_a_done_task_reports_it_is_not_ready() {
     let Err(Error::Conflict(reason)) = claim else {
         panic!("{claim:?}");
     };
-    assert!(reason.contains("is not ready"), "{reason}");
+    assert!(reason.reason.contains("is not ready"), "{reason}");
 }

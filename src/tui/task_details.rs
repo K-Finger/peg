@@ -8,27 +8,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
 use super::Motion;
-use super::task_list::TaskRow;
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
+
+pub use super::view::TaskDetail;
+use super::view::TaskRow;
 
 /// Color of section headings.
 const HEADING: Color = Color::LightBlue;
 /// Prefixes whose wrapped lines indent to align with the text after them.
 const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
-
-/// `TaskDetail` is everything the panel shows about one task.
-#[derive(Debug, Clone)]
-pub struct TaskDetail {
-    pub row: TaskRow,
-    pub priority: Priority,
-    pub description: Option<String>,
-    pub acceptance_criteria: Option<String>,
-    /// Prerequisites, unfinished first.
-    pub dependencies: Vec<TaskRow>,
-    /// Tasks that depend on this one, each `waiting_on` its other unfinished prerequisites.
-    pub blocking: Vec<TaskRow>,
-}
 
 /// `Kind` is what a `DetailLine` holds. The cursor rests only on text and task rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +25,7 @@ enum Kind {
     Blank,
     Heading,
     Text,
-    /// A row naming another task, by display ID.
+    /// A row naming another task, by `TaskRow::key`.
     Task(String),
 }
 
@@ -70,7 +59,7 @@ impl DetailLine {
 
     fn task(row: &TaskRow, line: Line<'static>) -> Self {
         Self {
-            kind: Kind::Task(row.id.clone()),
+            kind: Kind::Task(row.key.clone()),
             line,
         }
     }
@@ -86,7 +75,7 @@ pub struct TaskDetails {
     state: ListState,
     /// Inner width from the last render, which `move_cursor` and `target` wrap to.
     width: u16,
-    /// ID of the shown task, so `show` resets the cursor only on a new task.
+    /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
 }
 
@@ -97,13 +86,25 @@ impl TaskDetails {
 
     /// Points the panel at `detail`, resetting the cursor when the task changes.
     pub fn show(&mut self, detail: Option<&TaskDetail>) {
-        let id = detail.map(|d| d.row.id.clone());
-        if id == self.shown {
+        let key = detail.map(|d| d.row.key.clone());
+        if key == self.shown {
             return;
         }
-        self.shown = id;
+        self.shown = key;
         self.state = ListState::default();
         self.state.select(Some(0));
+    }
+
+    /// Keeps the cursor on the task row it named before `before` was reloaded as `after`,
+    /// wherever that row moved. A cursor on any other line keeps its index.
+    pub fn reanchor(&mut self, before: &TaskDetail, after: &TaskDetail) {
+        let Some(key) = self.target(before) else {
+            return;
+        };
+        let target = Kind::Task(key);
+        if let Some(i) = self.lines(after).iter().position(|l| l.kind == target) {
+            self.state.select(Some(i));
+        }
     }
 
     /// Moves the cursor over `detail`'s selectable lines, staying put at either end.
@@ -122,7 +123,7 @@ impl TaskDetails {
         }
     }
 
-    /// Returns the ID of the task the cursor line names.
+    /// Returns the key of the task the cursor line names.
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match &lines.get(self.state.selected()?)?.kind {
@@ -194,7 +195,7 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
 fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
     let color = status_color(row.status);
     let left = vec![
-        Span::raw(row.id.clone()).fg(color),
+        Span::raw(row.label.clone()).fg(color),
         Span::raw("  "),
         Span::raw(status_label(row.status)).fg(color),
     ];

@@ -1,12 +1,14 @@
 // `widgets.rs` holds the drawing helpers `task_list.rs` and `task_details.rs` share: the
-// panel border, task row, status palette, and truncation.
+// panel border, task row, status palette, and padding and truncation by terminal column.
 
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding};
 
-use super::task_list::{TaskLink, TaskRow};
-use crate::task::model::TaskStatus;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::view::{TaskLink, TaskRow};
+use crate::task::model::BoardStatus;
 
 /// Border and title color of the focused panel.
 pub const FOCUS: Color = Color::Indexed(208);
@@ -39,11 +41,8 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
     let title_width = width.saturating_sub(indent + ID_WIDTH + 1 + CUE_WIDTH) as usize;
     let mut line = Line::from(vec![
         pad("", indent),
-        pad(&row.id, ID_WIDTH).fg(status_color(row.status)),
-        Span::raw(format!(
-            "{:title_width$} ",
-            truncate(&row.title, title_width)
-        )),
+        pad(&row.label, ID_WIDTH).fg(status_color(row.status)),
+        pad(&truncate(&row.title, title_width), title_width as u16 + 1),
     ]);
     line.spans.extend(truncate_spans(cue, CUE_WIDTH as usize));
     if finished {
@@ -61,63 +60,79 @@ fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
         if i > 0 {
             spans.push(Span::styled(", ", grey));
         }
-        spans.push(Span::raw(dep.id.clone()).fg(status_color(dep.status)));
+        spans.push(Span::raw(dep.label.clone()).fg(status_color(dep.status)));
     }
     spans
 }
 
-pub fn status_label(status: TaskStatus) -> &'static str {
+pub fn status_label(status: BoardStatus) -> &'static str {
     match status {
-        TaskStatus::Active => "In Progress",
-        TaskStatus::Ready => "Ready",
-        TaskStatus::Blocked => "Blocked",
-        TaskStatus::InReview => "Review",
-        TaskStatus::Done => "Completed",
-        TaskStatus::Canceled => "Canceled",
+        BoardStatus::Active => "In Progress",
+        BoardStatus::Ready => "Ready",
+        BoardStatus::Blocked => "Blocked",
+        BoardStatus::InReview => "Review",
+        BoardStatus::Done => "Completed",
+        BoardStatus::Canceled => "Canceled",
     }
 }
 
-pub fn status_color(status: TaskStatus) -> Color {
+pub fn status_color(status: BoardStatus) -> Color {
     match status {
-        TaskStatus::Active => Color::Yellow,
-        TaskStatus::Ready => Color::Green,
-        TaskStatus::Blocked => Color::Red,
-        TaskStatus::InReview => Color::Magenta,
-        TaskStatus::Done | TaskStatus::Canceled => Color::DarkGray,
+        BoardStatus::Active => Color::Yellow,
+        BoardStatus::Ready => Color::Green,
+        BoardStatus::Blocked => Color::Red,
+        BoardStatus::InReview => Color::Magenta,
+        BoardStatus::Done | BoardStatus::Canceled => Color::DarkGray,
     }
 }
 
+/// Pads `text` with spaces to `width` terminal columns. Wide characters such as CJK and
+/// emoji take two columns each, so counting chars would misalign the columns after them.
 pub fn pad(text: &str, width: u16) -> Span<'static> {
-    Span::raw(format!("{text:width$}", width = width as usize))
+    let gap = (width as usize).saturating_sub(text.width());
+    Span::raw(format!("{text}{}", " ".repeat(gap)))
 }
 
-/// Shortens `spans` to `width` characters, ending in `…` when cut.
+/// Shortens `spans` to `width` columns, ending in `…` when cut.
 fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let total: usize = spans.iter().map(|s| s.content.width()).sum();
     if total <= width {
         return spans;
     }
     let mut room = width.saturating_sub(1);
     let mut kept = Vec::new();
     for span in spans {
-        let len = span.content.chars().count();
+        let len = span.content.width();
         if len < room {
             room -= len;
             kept.push(span);
             continue;
         }
-        let head: String = span.content.chars().take(room).collect();
-        kept.push(Span::styled(format!("{head}…"), span.style));
+        kept.push(Span::styled(
+            format!("{}…", take_columns(&span.content, room)),
+            span.style,
+        ));
         break;
     }
     kept
 }
 
-/// Shortens `text` to `width` characters, ending in `…` when cut.
+/// Shortens `text` to `width` columns, ending in `…` when cut.
 pub fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if text.width() <= width {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
+    format!("{}…", take_columns(text, width.saturating_sub(1)))
+}
+
+/// Returns the longest prefix of `text` that fits in `width` columns.
+fn take_columns(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += c.width().unwrap_or(0);
+        if used > width {
+            return &text[..i];
+        }
+    }
+    text
 }

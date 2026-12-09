@@ -70,7 +70,7 @@ impl<'a> AgentRepository<'a> {
                  RETURNING *",
                 params![db::new_id(), input.name, input.machine, input.token_budget, input.execution_limit, self.clock.now()],
             )?
-            .ok_or_else(|| Error::Conflict(format!("agent name '{}' is registered from another machine", input.name)))?;
+            .ok_or_else(|| Error::Conflict(format!("agent name '{}' is registered from another machine", input.name).into()))?;
             db::execute(
                 self.conn,
                 "DELETE FROM agent_capabilities WHERE agent_id = ?1",
@@ -165,9 +165,9 @@ impl<'a> AgentRepository<'a> {
             match (deleted, self.lookup(id)?) {
                 (1, _) => Ok(true),
                 (_, None) => Ok(false),
-                (_, Some(_)) => Err(Error::Conflict(format!(
-                    "agent '{id}' holds a lease on an active task"
-                ))),
+                (_, Some(_)) => Err(Error::Conflict(
+                    format!("agent '{id}' holds a lease on an active task").into(),
+                )),
             }
         })
     }

@@ -140,7 +140,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at          INTEGER NOT NULL,
     completed_at        INTEGER,
 
-    UNIQUE (project_id, sequence_number)
+    UNIQUE (project_id, sequence_number),
+    -- An active task has a live lease; done records when it finished; nothing else has either.
+    -- Done and in_review keep claimed_by as a record of who did the work.
+    CHECK (CASE status
+        WHEN 'active' THEN claimed_by IS NOT NULL AND lease_id IS NOT NULL
+            AND lease_expires_at IS NOT NULL AND completed_at IS NULL
+        WHEN 'done' THEN lease_expires_at IS NULL AND completed_at IS NOT NULL
+        ELSE lease_expires_at IS NULL AND completed_at IS NULL
+    END)
 );
 
 -- Board view: a project's tasks by status, then priority. Serves `peg task list`,

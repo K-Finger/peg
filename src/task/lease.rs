@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use crate::db;
-use crate::error::{Error, Result};
+use crate::error::{Conflict, Error, Result};
 use crate::validate;
 
 use super::history::SYSTEM_ACTOR;
@@ -38,7 +38,7 @@ impl TaskRepository<'_> {
                 prerequisites: &self.list_dependencies(task_id)?,
             };
             if let Some(rule) = rules::broken_rule(&CLAIM_RULES, &candidate) {
-                return Err(Error::Conflict(format!("task '{task_id}' {}", rule.reason)));
+                return Err(Error::Conflict(Conflict::task(task_id, rule.reason)));
             }
             let expires_at = now + lease_duration_secs;
             self.start_lease(task_id, agent_id, &db::new_id(), expires_at, now)
@@ -198,9 +198,9 @@ impl TaskRepository<'_> {
         if task.project_id == project_id && task.lease_state(lease, now) == LeaseState::Live {
             return Ok(Some(task));
         }
-        Err(Error::Conflict(format!(
-            "lease id '{lease_id}' was already used (claim again with a fresh one)"
-        )))
+        Err(Error::Conflict(
+            format!("lease id '{lease_id}' was already used (claim again with a fresh one)").into(),
+        ))
     }
 
     /// Loads `lease.task_id`, classifies it against `lease`, and applies `decide`'s choice in
@@ -227,10 +227,7 @@ impl TaskRepository<'_> {
                     Ok(stored)
                 }
                 Ok(None) => Ok(task),
-                Err(reason) => Err(Error::Conflict(format!(
-                    "task '{}' {reason}",
-                    lease.task_id
-                ))),
+                Err(reason) => Err(Error::Conflict(Conflict::task(lease.task_id, reason))),
             }
         })
     }

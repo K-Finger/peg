@@ -1,16 +1,20 @@
 // `tui/mod.rs` defines `Board`, the TUI that `peg board` opens. `Board` routes keys to the
-// focused panel, and `run` owns the terminal loop. Panels render plain view data, so tests
-// draw them without a terminal.
+// focused panel, and `run` owns the terminal loop. Panels render the plain view data in
+// `view.rs`, so tests draw them without a terminal.
 
 pub mod task_details;
 pub mod task_list;
+pub mod view;
 mod widgets;
 
+use std::fmt::Display;
 use std::io;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Stylize};
+use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
 use task_details::{TaskDetail, TaskDetails};
@@ -58,6 +62,8 @@ pub struct Board {
     focus: Focus,
     /// The first key of a two-key chord such as `za`.
     pending: Option<char>,
+    /// Why the last reload failed, shown under the panels until a reload succeeds.
+    error: Option<String>,
     quit: bool,
 }
 
@@ -69,6 +75,7 @@ impl Board {
             data,
             focus: Focus::Tasks,
             pending: None,
+            error: None,
             quit: false,
         };
         board.sync_details();
@@ -76,11 +83,27 @@ impl Board {
     }
 
     /// Swaps in reloaded data, keeping the selection, collapsed sections, and details cursor.
+    /// A details cursor on a task row follows that row if the reload moved it.
     pub fn update(&mut self, data: Vec<TaskDetail>) {
+        let before = self.selected_detail().cloned();
         self.tasks
             .set_rows(data.iter().map(|d| d.row.clone()).collect());
         self.data = data;
+        if let (Some(before), Some(after)) = (before, find_detail(&self.data, &self.tasks))
+            && before.row.key == after.row.key
+        {
+            self.details.reanchor(&before, after);
+        }
         self.sync_details();
+    }
+
+    /// Shows why a reload failed until `clear_error`. The board keeps its last data.
+    pub fn show_error(&mut self, message: String) {
+        self.error = Some(message);
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
     }
 
     pub fn focus(&self) -> Focus {
@@ -97,11 +120,19 @@ impl Board {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        let error_height = u16::from(self.error.is_some());
+        let [panels, status] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(error_height)])
+                .areas(frame.area());
+        if let Some(error) = &self.error {
+            let line = Line::from(format!("reload failed: {error}")).fg(Color::Red);
+            frame.render_widget(line, status);
+        }
         let [left, right] = Layout::horizontal([
             Constraint::Percentage(TASKS_PERCENT),
             Constraint::Percentage(100 - TASKS_PERCENT),
         ])
-        .areas(frame.area());
+        .areas(panels);
         self.tasks.render(frame, left, self.focus == Focus::Tasks);
         let detail = find_detail(&self.data, &self.tasks);
         self.details
@@ -143,8 +174,8 @@ impl Board {
     /// Selects the task named by the details row under the cursor, if any.
     fn jump_to_target(&mut self) {
         let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
-        if let Some(id) = target {
-            self.tasks.select(&id);
+        if let Some(key) = target {
+            self.tasks.select(&key);
         }
     }
 
@@ -156,14 +187,15 @@ impl Board {
 
 /// Returns the details of the task under `tasks`' cursor.
 fn find_detail<'a>(data: &'a [TaskDetail], tasks: &TaskList) -> Option<&'a TaskDetail> {
-    let id = &tasks.selected()?.id;
-    data.iter().find(|d| d.row.id == *id)
+    let key = &tasks.selected()?.key;
+    data.iter().find(|d| d.row.key == *key)
 }
 
 /// Runs `board` until the user quits, calling `reload` after each idle `RELOAD_INTERVAL`.
-/// `reload` returns `None` when nothing changed. Ratatui restores the terminal on return
-/// and on panic.
-pub fn run<E: From<io::Error>>(
+/// `reload` returns `None` when nothing changed. A failed reload shows its error and keeps
+/// the last data, so a briefly locked or unreachable database never closes the board; only
+/// terminal errors end it. Ratatui restores the terminal on return and on panic.
+pub fn run<E: From<io::Error> + Display>(
     board: Board,
     reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,
 ) -> Result<(), E> {
@@ -173,7 +205,7 @@ pub fn run<E: From<io::Error>>(
     result
 }
 
-fn event_loop<E: From<io::Error>>(
+fn event_loop<E: From<io::Error> + Display>(
     mut terminal: DefaultTerminal,
     mut board: Board,
     mut reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,
@@ -190,8 +222,14 @@ fn event_loop<E: From<io::Error>>(
             board.handle_key(key);
         }
         if Instant::now() >= next_reload {
-            if let Some(data) = reload()? {
-                board.update(data);
+            match reload() {
+                Ok(data) => {
+                    board.clear_error();
+                    if let Some(data) = data {
+                        board.update(data);
+                    }
+                }
+                Err(e) => board.show_error(e.to_string()),
             }
             next_reload = Instant::now() + RELOAD_INTERVAL;
         }

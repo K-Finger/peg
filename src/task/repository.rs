@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row};
-use crate::error::{Error, Result};
+use crate::error::{Conflict, Error, Result};
 use crate::store::Store;
 use crate::time::{self, Clock};
 use crate::validate;
@@ -119,9 +119,17 @@ impl<'a> TaskRepository<'a> {
     /// Returns up to `limit` claimable tasks by priority, then creation time. Subtasks do
     /// not block their parent.
     pub fn list_ready(&self, project_id: &str, limit: u32) -> Result<Vec<Task>> {
-        // Only stored-ready tasks can pass `CLAIM_RULES`, so the board index narrows the scan.
+        // Only stored-ready tasks can pass `CLAIM_RULES`, so the board index narrows the scan,
+        // and the SQL skips milestones and waiting tasks so `claim_next` loads prerequisites
+        // under the write lock only for tasks it can claim. `CLAIM_RULES` still decide.
         self.filter_with_prerequisites(
-            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'ready' ORDER BY priority, created_at",
+            "SELECT * FROM tasks WHERE project_id = ?1 AND status = 'ready' AND is_milestone = 0
+             AND NOT EXISTS (
+                SELECT 1 FROM task_dependencies td JOIN tasks p ON p.id = td.depends_on_id
+                WHERE td.task_id = tasks.id
+                  AND NOT (p.status = 'done' OR (p.status = 'canceled' AND p.is_milestone = 0))
+             )
+             ORDER BY priority, created_at",
             project_id,
             limit as usize,
             |candidate| rules::broken_rule(&CLAIM_RULES, candidate).is_none(),
@@ -163,7 +171,7 @@ impl<'a> TaskRepository<'a> {
                 dependents: &self.list_dependents(id)?,
             };
             if let Some(rule) = rules::broken_rule(&UPDATE_RULES, &transition) {
-                return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
+                return Err(Error::Conflict(Conflict::task(id, rule.reason)));
             }
             let stored = self.write(&after)?;
             self.record_update(&before, &stored)?;
@@ -185,7 +193,7 @@ impl<'a> TaskRepository<'a> {
                 subtask_count: self.list_subtasks(id)?.len(),
             };
             if let Some(rule) = rules::broken_rule(&DELETE_RULES, &doomed) {
-                return Err(Error::Conflict(format!("task '{id}' {}", rule.reason)));
+                return Err(Error::Conflict(Conflict::task(id, rule.reason)));
             }
             db::execute(self.conn, "DELETE FROM tasks WHERE id = ?1", [id])?;
             let detail = json!({
@@ -227,9 +235,10 @@ impl<'a> TaskRepository<'a> {
             && existing.title == input.title
             && existing.is_milestone == input.is_milestone;
         if !same {
-            return Err(Error::Conflict(format!(
-                "task id '{id}' exists with a different project, title, or milestone flag"
-            )));
+            return Err(Error::Conflict(
+                format!("task id '{id}' exists with a different project, title, or milestone flag")
+                    .into(),
+            ));
         }
         Ok(Some(existing))
     }

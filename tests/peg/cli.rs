@@ -53,10 +53,10 @@ impl Peg {
         serde_json::from_str(&self.ok(&args)).unwrap()
     }
 
-    /// Runs `args`, asserts it fails with exit code 1, and returns stderr.
+    /// Runs `args`, asserts it fails, and returns stderr.
     fn fails(&self, args: &[&str]) -> String {
         let output = self.run(args);
-        assert_eq!(output.status.code(), Some(1), "peg {args:?} should fail");
+        assert!(!output.status.success(), "peg {args:?} should fail");
         String::from_utf8(output.stderr).unwrap()
     }
 }
@@ -247,6 +247,37 @@ fn claim_registers_the_agent_and_only_that_agent_completes_the_task() {
     let done = peg.json(&["task", "show", "PEG-1"]);
     assert_eq!(done["status"], "done");
     assert!(done.get("lease_expires_at").is_none());
+}
+
+#[test]
+fn errors_name_tasks_by_key_and_exit_with_a_code_per_kind() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+    peg.ok(&["task", "status", "PEG-1", "done"]);
+
+    let refused = peg.run(&["--agent", "claude", "task", "claim", "PEG-1"]);
+    assert_eq!(refused.status.code(), Some(4));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("PEG-1 is not ready"), "{stderr}");
+
+    let missing = peg.run(&["task", "show", "PEG-9", "--json"]);
+    assert_eq!(missing.status.code(), Some(3));
+    let error: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("PEG-9"), "{message}");
+
+    assert_eq!(peg.run(&["task", "list"]).status.code(), Some(2));
+}
+
+#[test]
+fn prefixes_are_case_insensitive() {
+    let peg = Peg::new();
+
+    assert_eq!(peg.ok(&["project", "create", "peg"]), "PEG\n");
+    peg.ok(&["--project", "peg", "task", "create", "parser"]);
+
+    assert_eq!(peg.json(&["task", "show", "peg-1"])["key"], "PEG-1");
 }
 
 #[test]

@@ -2,7 +2,9 @@
 // transaction, loading task contexts, and resolving agents by name.
 
 use peg::error::Error;
-use peg::task::model::TaskStatus;
+use peg::task::model::UpdateTask;
+use peg::task::model::{BoardStatus, TaskStatus};
+use rusqlite::TransactionState;
 
 use crate::common::{Fx, ids, new_task, status};
 
@@ -66,22 +68,28 @@ fn context_loads_edges_and_board_status() {
     let service = fx.task_service();
 
     let waiting = service.context(b.clone()).unwrap();
-    assert_eq!(waiting.status, TaskStatus::Blocked);
+    assert_eq!(waiting.status, BoardStatus::Blocked);
     assert_eq!(ids(&waiting.prerequisites), [a.id.as_str()]);
     assert!(waiting.dependents.is_empty());
 
     let blocking = service.context(a.clone()).unwrap();
-    assert_eq!(blocking.status, TaskStatus::Ready);
+    assert_eq!(blocking.status, BoardStatus::Ready);
     assert_eq!(ids(&blocking.dependents), [b.id.as_str()]);
 
     fx.tasks().update(&a.id, status(TaskStatus::Done)).unwrap();
-    assert_eq!(service.board_status(&b).unwrap(), TaskStatus::Ready);
+    assert_eq!(
+        service.board_statuses(std::slice::from_ref(&b)).unwrap(),
+        [BoardStatus::Ready]
+    );
     let contexts = service.project_contexts(&fx.project.id).unwrap();
     let statuses: Vec<_> = contexts
         .iter()
         .map(|c| (c.task.title.as_str(), c.status))
         .collect();
-    assert!(statuses.contains(&("b", TaskStatus::Ready)), "{statuses:?}");
+    assert!(
+        statuses.contains(&("b", BoardStatus::Ready)),
+        "{statuses:?}"
+    );
 }
 
 #[test]
@@ -133,6 +141,23 @@ fn a_failed_nested_write_keeps_the_caller_transaction_usable() {
     assert_eq!(titles, ["kept"]);
     assert_eq!(kept.sequence_number, 1);
     assert_eq!(fx.task("next").sequence_number, 2);
+}
+
+#[test]
+fn a_nested_write_takes_the_write_lock_before_its_checks() {
+    let fx = Fx::new();
+    let state = || fx.conn.transaction_state(None::<&str>).unwrap();
+
+    fx.conn.execute_batch("BEGIN").unwrap();
+    fx.tasks().list_by_project(&fx.project.id).unwrap();
+    assert_eq!(state(), TransactionState::Read);
+    // The write is refused, but its checks already ran under the write lock.
+    let refused = fx.tasks().update("missing", UpdateTask::default());
+    let held = state();
+    fx.conn.execute_batch("COMMIT").unwrap();
+
+    assert!(matches!(refused, Err(Error::NotFound(_))), "{refused:?}");
+    assert_eq!(held, TransactionState::Write);
 }
 
 #[test]

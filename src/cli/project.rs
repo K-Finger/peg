@@ -3,8 +3,9 @@
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
+use super::key::Prefix;
 use super::session::Session;
-use super::{CliError, GlobalArgs, key};
+use super::{CliError, GlobalArgs};
 use crate::project::model::{CreateProject, Project};
 
 #[derive(Debug, Subcommand)]
@@ -18,8 +19,7 @@ pub enum ProjectCommand {
 #[derive(Debug, Args)]
 pub struct CreateArgs {
     /// Task key prefix, e.g. `PEG` for tasks PEG-1, PEG-2, ...
-    #[arg(value_parser = key::parse_project)]
-    pub prefix: String,
+    pub prefix: Prefix,
     /// Project name. Defaults to the prefix.
     pub name: Option<String>,
     /// What the project is for.
@@ -51,9 +51,10 @@ pub fn run(global: &GlobalArgs, cmd: ProjectCommand) -> Result<(), CliError> {
     let projects = session.store().projects();
     match cmd {
         ProjectCommand::Create(args) => {
+            let prefix = args.prefix.into_string();
             let project = projects.create(CreateProject {
-                name: args.name.unwrap_or_else(|| args.prefix.clone()),
-                prefix: args.prefix,
+                name: args.name.unwrap_or_else(|| prefix.clone()),
+                prefix,
                 description: args.description,
             })?;
             session.emit(&ProjectView::from(&project), || project.prefix.clone())

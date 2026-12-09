@@ -11,9 +11,9 @@ use super::{CliError, GlobalArgs};
 use crate::error;
 use crate::project::model::Project;
 use crate::store::Store;
-use crate::task::model::{Task, TaskStatus};
-use crate::tui::task_list::{TaskLink, TaskRow};
-use crate::tui::{self, Board, task_details::TaskDetail};
+use crate::task::model::{BoardStatus, Task};
+use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
+use crate::tui::{self, Board};
 
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let session = Session::open(global)?;
@@ -50,7 +50,7 @@ fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
     for context in &mut contexts {
         context.prerequisites.sort_by_key(Task::is_finished);
     }
-    let statuses: HashMap<&str, TaskStatus> = contexts
+    let statuses: HashMap<&str, BoardStatus> = contexts
         .iter()
         .map(|c| (c.task.id.as_str(), c.status))
         .collect();
@@ -60,10 +60,11 @@ fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
         statuses
             .get(task.id.as_str())
             .copied()
-            .unwrap_or(task.status)
+            .unwrap_or(task.status.into())
     };
     let row = |task: &Task, waiting_on: Vec<TaskLink>| TaskRow {
-        id: label(task),
+        key: task.id.clone(),
+        label: label(task),
         title: task.title.clone(),
         status: status(task),
         assignee: names.assignee(task),
@@ -78,7 +79,7 @@ fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
                 .iter()
                 .filter(|dep| !dep.is_finished())
                 .map(|dep| TaskLink {
-                    id: label(dep),
+                    label: label(dep),
                     status: status(dep),
                 })
                 .collect();
@@ -101,7 +102,7 @@ fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
                 .iter()
                 .map(|dependent| {
                     let mut row = row_of(dependent);
-                    row.waiting_on.retain(|dep| dep.id != own);
+                    row.waiting_on.retain(|dep| dep.label != own);
                     row
                 })
                 .collect();

@@ -10,7 +10,7 @@ use crate::db::sql_enum;
 
 sql_enum! {
     /// `TaskStatus` lists the stored lifecycle states. Only `claim` enters `Active`, and
-    /// leaving `Active` ends the lease. Users see `Task::board_status` instead.
+    /// leaving `Active` ends the lease. Users see `BoardStatus` instead.
     pub enum TaskStatus {
         Ready => "ready",
         Active => "active",
@@ -42,6 +42,58 @@ impl TaskStatus {
     /// of who did the work. Other statuses unassign it.
     fn keeps_assignee(self) -> bool {
         matches!(self, Self::InReview | Self::Done)
+    }
+}
+
+/// `BoardStatus` is the status users see, which `Task::board_status` derives from the stored
+/// `TaskStatus` and the task's prerequisites. A stored-ready task waiting on prerequisites
+/// shows `Blocked`, and a milestone ready for sign-off shows `InReview`, so `Ready` always
+/// means an agent can claim it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardStatus {
+    Ready,
+    Active,
+    InReview,
+    Blocked,
+    Done,
+    Canceled,
+}
+
+impl BoardStatus {
+    pub fn as_str(self) -> &'static str {
+        TaskStatus::from(self).as_str()
+    }
+
+    /// Returns whether the task is done or canceled.
+    pub fn is_closed(self) -> bool {
+        TaskStatus::from(self).is_closed()
+    }
+}
+
+impl From<TaskStatus> for BoardStatus {
+    fn from(status: TaskStatus) -> Self {
+        match status {
+            TaskStatus::Ready => Self::Ready,
+            TaskStatus::Active => Self::Active,
+            TaskStatus::InReview => Self::InReview,
+            TaskStatus::Blocked => Self::Blocked,
+            TaskStatus::Done => Self::Done,
+            TaskStatus::Canceled => Self::Canceled,
+        }
+    }
+}
+
+impl From<BoardStatus> for TaskStatus {
+    fn from(status: BoardStatus) -> Self {
+        match status {
+            BoardStatus::Ready => Self::Ready,
+            BoardStatus::Active => Self::Active,
+            BoardStatus::InReview => Self::InReview,
+            BoardStatus::Blocked => Self::Blocked,
+            BoardStatus::Done => Self::Done,
+            BoardStatus::Canceled => Self::Canceled,
+        }
     }
 }
 
@@ -141,15 +193,15 @@ impl Task {
     /// Returns the status users see. An unstarted task waiting on `prerequisites` shows
     /// `Blocked` and an unstarted milestone ready for sign-off shows `InReview`, so `Ready`
     /// always means claimable.
-    pub fn board_status(&self, prerequisites: &[Task]) -> TaskStatus {
+    pub fn board_status(&self, prerequisites: &[Task]) -> BoardStatus {
         if self.status != TaskStatus::Ready {
-            self.status
+            self.status.into()
         } else if !prerequisites_finished(prerequisites) {
-            TaskStatus::Blocked
+            BoardStatus::Blocked
         } else if self.is_milestone {
-            TaskStatus::InReview
+            BoardStatus::InReview
         } else {
-            TaskStatus::Ready
+            BoardStatus::Ready
         }
     }
 
