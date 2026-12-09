@@ -20,7 +20,7 @@ fn types(fx: &Fx, task: &Task) -> Vec<EventType> {
 }
 
 fn as_user(fx: &Fx) -> TaskRepository<'_> {
-    fx.tasks().acting_as(Actor::User("kieran".into()))
+    TaskRepository::with_clock(&fx.conn, &fx.clock, Actor::User("kieran".into()))
 }
 
 fn count_events(fx: &Fx) -> i64 {
@@ -391,7 +391,9 @@ fn events_persist_across_reopening_the_database() {
     };
 
     let conn = peg::db::open(&path).unwrap();
-    let history = TaskRepository::new(&conn).history(&task.id, 10).unwrap();
+    let history = TaskRepository::new(&conn, Actor::System)
+        .history(&task.id, 10)
+        .unwrap();
     let summary: Vec<_> = history
         .iter()
         .map(|e| (e.event_type, e.actor.as_str()))

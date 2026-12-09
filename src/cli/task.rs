@@ -183,7 +183,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 .iter()
                 .map(|key| session.task(key))
                 .collect::<Result<Vec<_>, _>>()?;
-            let writer = session.task_writer()?;
+            let writer = session.tasks();
             let task = writer.create(CreateTask {
                 id: None,
                 project_id: project.id,
@@ -215,9 +215,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
-            session
-                .task_writer()?
-                .add_dependency(&task.id, &prerequisite.id)?;
+            session.tasks().add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
             print_detail(&session, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
@@ -241,7 +239,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         }
         TaskCommand::Edit(args) => {
             let task = session.task(&args.key)?;
-            let task = session.task_writer()?.update(
+            let task = session.tasks().update(
                 &task.id,
                 UpdateTask {
                     title: args.title,
@@ -260,7 +258,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 status: Some(args.status),
                 ..Default::default()
             };
-            let task = session.task_writer()?.update(&task.id, update)?;
+            let task = session.tasks().update(&task.id, update)?;
             print_detail(&session, &names, &task, |view| view.summary.line())
         }
         TaskCommand::Undepend(args) => {
@@ -268,7 +266,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             let prerequisite = session.task(&args.depends_on)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
             if !session
-                .task_writer()?
+                .tasks()
                 .remove_dependency(&task.id, &prerequisite.id)?
             {
                 let msg = format!("{waiter} does not depend on {waited}");
@@ -281,7 +279,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         TaskCommand::Delete(r) => {
             let task = session.task(&r.key)?;
             let key = names.key(&task);
-            session.task_writer()?.delete(&task.id)?;
+            session.tasks().delete(&task.id)?;
             session.emit(&serde_json::json!({ "deleted": key }), || {
                 format!("{key} deleted")
             })
@@ -312,7 +310,7 @@ fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliE
             status: Some(TaskStatus::Done),
             ..Default::default()
         };
-        return Ok(session.task_writer()?.update(&task.id, done)?);
+        return Ok(session.tasks().update(&task.id, done)?);
     }
     let me = session.agent()?;
     names.remember(&me);

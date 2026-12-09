@@ -52,23 +52,13 @@ pub struct TaskRepository<'a> {
 }
 
 impl<'a> TaskRepository<'a> {
-    pub fn new(conn: &'a Connection) -> Self {
-        Self::with_clock(conn, &time::SYSTEM)
+    /// Builds a repository whose changes history credits to `actor`.
+    pub fn new(conn: &'a Connection, actor: Actor) -> Self {
+        Self::with_clock(conn, &time::SYSTEM, actor)
     }
 
-    /// Builds a repository whose changes history credits to `Actor::System` until
-    /// `acting_as` names someone.
-    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
-        Self {
-            conn,
-            clock,
-            actor: Actor::System,
-        }
-    }
-
-    /// Credits this repository's later changes to `actor` in task history.
-    pub fn acting_as(self, actor: Actor) -> Self {
-        Self { actor, ..self }
+    pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock, actor: Actor) -> Self {
+        Self { conn, clock, actor }
     }
 
     /// Inserts a task with the project's next sequence number in one transaction, so a failed

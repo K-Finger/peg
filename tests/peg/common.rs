@@ -8,7 +8,7 @@ use peg::agent::model::{Agent, RegisterAgent};
 use peg::agent::repository::AgentRepository;
 use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
-use peg::task::model::{CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
+use peg::task::model::{Actor, CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
 use rusqlite::Connection;
@@ -77,7 +77,7 @@ impl Fx {
     }
 
     pub fn tasks(&self) -> TaskRepository<'_> {
-        TaskRepository::with_clock(&self.conn, &self.clock)
+        TaskRepository::with_clock(&self.conn, &self.clock, Actor::System)
     }
 
     /// Creates a medium-priority top-level task in the `PEG` project.

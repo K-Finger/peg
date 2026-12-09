@@ -11,7 +11,6 @@ use super::{CliError, GlobalArgs};
 use crate::error;
 use crate::project::model::Project;
 use crate::task::model::{Task, TaskStatus};
-use crate::task::repository::TaskRepository;
 use crate::tui::task_list::{TaskLink, TaskRow};
 use crate::tui::{self, Board, task_details::TaskDetail};
 
@@ -20,16 +19,16 @@ pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let project = session.project()?;
     let conn = &session.conn;
     let mut version = data_version(conn)?;
-    let board = Board::new(load(conn, &project)?);
+    let board = Board::new(load(&session, &project)?);
     tui::run(board, || -> Result<_, CliError> {
         // Recovery commits on this connection, which `data_version` does not count.
-        let recovered = TaskRepository::new(conn).recover_expired_leases()? > 0;
+        let recovered = session.tasks().recover_expired_leases()? > 0;
         let current = data_version(conn)?;
         if current == version && !recovered {
             return Ok(None);
         }
         version = current;
-        Ok(Some(load(conn, &project)?))
+        Ok(Some(load(&session, &project)?))
     })
 }
 
@@ -40,9 +39,9 @@ fn data_version(conn: &Connection) -> error::Result<i64> {
 
 /// Builds the details of every task in `project`. Tasks from other projects show their
 /// stored status, since their prerequisites are not loaded.
-fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> {
-    let names = Names::load(conn)?;
-    let repo = TaskRepository::new(conn);
+fn load(session: &Session, project: &Project) -> error::Result<Vec<TaskDetail>> {
+    let names = Names::load(&session.conn)?;
+    let repo = session.tasks();
     let tasks = repo.list_by_project(&project.id)?;
     let mut prerequisites: HashMap<String, Vec<Task>> = HashMap::new();
     for task in &tasks {

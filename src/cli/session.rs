@@ -23,15 +23,18 @@ use crate::task::repository::TaskRepository;
 /// lets a board span every project.
 const DEFAULT_DB: &str = ".peg/peg.db";
 
-/// `Session` is one command's global options and open database.
+/// `Session` is one command's global options, open database, and the actor its changes
+/// are credited to: the `--agent`, or else the user logged in to this machine.
 pub struct Session<'a> {
     pub global: &'a GlobalArgs,
     pub conn: Connection,
+    actor: Actor,
 }
 
 impl<'a> Session<'a> {
-    /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
-    /// leases because no server runs to do it. Fails with `CliError::NoHome` when neither is set.
+    /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, recovers expired leases
+    /// because no server runs to do it, and registers `--agent` on first use. Fails with
+    /// `CliError::NoHome` when neither is set.
     pub fn open(global: &'a GlobalArgs) -> Result<Self, CliError> {
         let path = match &global.db {
             Some(path) => path.clone(),
@@ -47,26 +50,21 @@ impl<'a> Session<'a> {
             }
         };
         let conn = db::open(&path.to_string_lossy())?;
-        TaskRepository::new(&conn).recover_expired_leases()?;
-        Ok(Self { global, conn })
+        TaskRepository::new(&conn, Actor::System).recover_expired_leases()?;
+        let actor = match global.agent.as_deref() {
+            Some(name) => Actor::Agent(agent_named(&conn, name)?.id),
+            None => Actor::User(user_name()),
+        };
+        Ok(Self {
+            global,
+            conn,
+            actor,
+        })
     }
 
+    /// Returns a task repository that credits its changes to this session's actor.
     pub fn tasks(&self) -> TaskRepository<'_> {
-        TaskRepository::new(&self.conn)
-    }
-
-    /// Returns a task repository that credits its changes to `actor` in task history.
-    pub fn task_writer(&self) -> Result<TaskRepository<'_>, CliError> {
-        Ok(self.tasks().acting_as(self.actor()?))
-    }
-
-    /// Returns who this command acts as: the `--agent`, registering it on first use, or
-    /// else the user logged in to this machine.
-    pub fn actor(&self) -> Result<Actor, CliError> {
-        if self.global.agent.is_some() {
-            return Ok(Actor::Agent(self.agent()?.id));
-        }
-        Ok(Actor::User(user_name()))
+        TaskRepository::new(&self.conn, self.actor.clone())
     }
 
     /// Returns the project `--project` names.
@@ -92,17 +90,7 @@ impl<'a> Session<'a> {
             .agent
             .as_deref()
             .ok_or(CliError::MissingOption("--agent"))?;
-        let agents = AgentRepository::new(&self.conn);
-        match agents.find_by_name(name) {
-            Err(Error::NotFound(_)) => Ok(agents.register(RegisterAgent {
-                name: name.to_owned(),
-                machine: machine_name(),
-                token_budget: None,
-                execution_limit: None,
-                capabilities: Vec::new(),
-            })?),
-            found => Ok(found?),
-        }
+        Ok(agent_named(&self.conn, name)?)
     }
 
     /// Prints `value` as JSON with `--json`, else the compact `text`.
@@ -120,6 +108,21 @@ impl<'a> Session<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Returns the agent called `name`, registering it on this machine on first use.
+fn agent_named(conn: &Connection, name: &str) -> error::Result<Agent> {
+    let agents = AgentRepository::new(conn);
+    match agents.find_by_name(name) {
+        Err(Error::NotFound(_)) => agents.register(RegisterAgent {
+            name: name.to_owned(),
+            machine: machine_name(),
+            token_budget: None,
+            execution_limit: None,
+            capabilities: Vec::new(),
+        }),
+        found => found,
     }
 }
 
