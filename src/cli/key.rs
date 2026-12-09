@@ -72,7 +72,10 @@ mod tests {
     fn parses_full_and_bare() {
         assert_eq!(
             "PEG-14".parse(),
-            Ok(TaskKey::Full { prefix: "PEG".into(), sequence: 14 })
+            Ok(TaskKey::Full {
+                prefix: "PEG".into(),
+                sequence: 14
+            })
         );
         assert_eq!("14".parse(), Ok(TaskKey::Bare(14)));
     }
@@ -80,7 +83,18 @@ mod tests {
     #[test]
     fn rejects_malformed() {
         for s in [
-            "", "PEG-", "-3", "PEG-x", "0", "PEG-0", "-1", "+1", "PEG-+1", "PEG--3", "1abc-3", "!-3",
+            "",
+            "PEG-",
+            "-3",
+            "PEG-x",
+            "0",
+            "PEG-0",
+            "-1",
+            "+1",
+            "PEG-+1",
+            "PEG--3",
+            "1abc-3",
+            "!-3",
             "PEG-99999999999999999999",
         ] {
             assert!(s.parse::<TaskKey>().is_err(), "{s}");

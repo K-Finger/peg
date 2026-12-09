@@ -38,12 +38,20 @@ fn bare_task_number_parses_and_bad_key_is_rejected() {
         .output()
         .unwrap();
     assert_eq!(ok.status.code(), Some(1));
-    assert!(String::from_utf8(ok.stderr).unwrap().contains("not implemented"));
+    assert!(
+        String::from_utf8(ok.stderr)
+            .unwrap()
+            .contains("not implemented")
+    );
 
     let bad = Command::new(env!("CARGO_BIN_EXE_peg"))
         .args(["task", "show", "PEG-x"])
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
-    assert!(String::from_utf8(bad.stderr).unwrap().contains("invalid task key"));
+    assert!(
+        String::from_utf8(bad.stderr)
+            .unwrap()
+            .contains("invalid task key")
+    );
 }
