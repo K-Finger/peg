@@ -1,5 +1,5 @@
-// `task.rs` implements `peg task ...`. Output names tasks by key and agents by name and
-// shows `Task::board_status`, so a task reads as ready only when an agent can claim it.
+// `task.rs` implements `peg task ...`. Output names tasks by key and agents by name, errors
+// included, and shows `BoardStatus`, so a task reads as ready only when an agent can claim it.
 
 use clap::{ArgGroup, Args, Subcommand};
 use serde::Serialize;
@@ -8,10 +8,10 @@ use serde_json::Value;
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
-use crate::error::{self, Error};
+use crate::error::{self, Conflict, Error};
 use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{
-    CreateTask, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask,
+    BoardStatus, CreateTask, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask,
 };
 use crate::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
 use crate::time;
@@ -172,186 +172,226 @@ fn clearable(value: Option<String>) -> Option<Option<String>> {
 
 pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     let session = Session::open(global)?;
-    let store = session.store();
-    let tasks = store.tasks();
-    let service = store.task_service();
-    let mut names = Names::load(store)?;
-    match cmd {
-        TaskCommand::Create(args) => {
-            let project = session.project()?;
-            let prerequisites = args
-                .depends_on
-                .iter()
-                .map(|key| session.task(key))
-                .collect::<Result<Vec<_>, _>>()?;
-            let prerequisite_ids: Vec<&str> = prerequisites.iter().map(|t| t.id.as_str()).collect();
-            let input = CreateTask {
-                id: None,
-                project_id: project.id,
-                parent_task_id: None,
-                title: args.title,
-                description: args.description,
-                acceptance_criteria: args.criteria,
-                priority: args.priority,
-                is_milestone: args.milestone,
-            };
-            let task = service.create(input, &prerequisite_ids)?;
-            let view = TaskSummary::with_status(&names, &task, task.board_status(&prerequisites));
-            session.emit(&view, || view.key.clone())
-        }
-        TaskCommand::List => {
-            let list = tasks.list_by_project(&session.project()?.id)?;
-            print_list(&session, &service, &names, &list)
-        }
-        TaskCommand::Ready => {
-            let ready = tasks.list_ready(&session.project()?.id, DEFAULT_READY_LIMIT)?;
-            print_list(&session, &service, &names, &ready)
-        }
-        TaskCommand::Show(r) => {
-            let task = session.task(&r.key)?;
-            print_detail(&session, &service, &names, &task, TaskDetail::text)
-        }
-        TaskCommand::Depend(args) => {
-            let task = session.task(&args.task)?;
-            let prerequisite = session.task(&args.depends_on)?;
-            tasks.add_dependency(&task.id, &prerequisite.id)?;
-            let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            print_detail(&session, &service, &names, &task, |_| {
-                format!("{waiter} waits for {waited}")
-            })
-        }
-        TaskCommand::Claim(args) => {
-            let task = session.task(&args.key)?;
-            let me = session.agent()?;
-            names.remember(&me);
-            let task = tasks.claim(&task.id, &me.id, args.lease)?;
-            print_detail(&session, &service, &names, &task, |view| {
-                let key = &view.summary.key;
-                format!("{key} claimed by {} for {}s", me.name, args.lease)
-            })
-        }
-        TaskCommand::Done(r) => {
-            let task = session.task(&r.key)?;
-            let actor = session.known_agent()?;
-            let actor = actor.as_ref().map(|agent| agent.id.as_str());
-            let task = service
-                .finish(&task.id, actor)
-                .map_err(|e| name_holder(e, &names, &task))?;
-            print_detail(&session, &service, &names, &task, |view| {
-                format!("{} done", view.summary.key)
-            })
-        }
-        TaskCommand::Edit(args) => {
-            let task = session.task(&args.key)?;
-            let task = tasks.update(
-                &task.id,
-                UpdateTask {
-                    title: args.title,
-                    description: clearable(args.description),
-                    acceptance_criteria: clearable(args.criteria),
-                    priority: args.priority,
-                    is_milestone: (args.milestone || args.no_milestone).then_some(args.milestone),
-                    ..Default::default()
-                },
-            )?;
-            print_detail(&session, &service, &names, &task, |view| {
-                view.summary.line()
-            })
-        }
-        TaskCommand::Status(args) => {
-            // A human may move any task, which ends an agent's lease; only `done` asks
-            // for the holder.
-            let task = session.task(&args.key)?;
-            let update = UpdateTask {
-                status: Some(args.status),
-                ..Default::default()
-            };
-            let task = tasks.update(&task.id, update)?;
-            print_detail(&session, &service, &names, &task, |view| {
-                view.summary.line()
-            })
-        }
-        TaskCommand::Undepend(args) => {
-            let task = session.task(&args.task)?;
-            let prerequisite = session.task(&args.depends_on)?;
-            let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            if !tasks.remove_dependency(&task.id, &prerequisite.id)? {
-                let msg = format!("{waiter} does not depend on {waited}");
-                return Err(Error::NotFound(msg).into());
-            }
-            print_detail(&session, &service, &names, &task, |_| {
-                format!("{waiter} no longer waits for {waited}")
-            })
-        }
-        TaskCommand::Delete(r) => {
-            let task = session.task(&r.key)?;
-            let key = names.key(&task);
-            if !tasks.delete(&task.id)? {
-                return Err(Error::NotFound(format!("task {key}")).into());
-            }
-            session.emit(&serde_json::json!({ "deleted": key }), || {
-                format!("{key} deleted")
-            })
-        }
-        TaskCommand::History(args) => {
-            let task = session.task(&args.key)?;
-            let entries = tasks
-                .history(&task.id, args.limit)?
-                .into_iter()
-                .map(|event| HistoryEntry::new(&names, &tasks, event))
-                .collect::<error::Result<Vec<_>>>()?;
-            session.emit(&entries, || {
-                entries
-                    .iter()
-                    .map(HistoryEntry::line)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-        }
-    }
+    let mut handler = Handler::new(&session)?;
+    let result = match cmd {
+        TaskCommand::Create(args) => handler.create(args),
+        TaskCommand::List => handler.list(),
+        TaskCommand::Ready => handler.ready(),
+        TaskCommand::Show(r) => handler.show(&r.key),
+        TaskCommand::Depend(args) => handler.depend(&args),
+        TaskCommand::Claim(args) => handler.claim(&args),
+        TaskCommand::Done(r) => handler.done(&r.key),
+        TaskCommand::Edit(args) => handler.edit(args),
+        TaskCommand::Status(args) => handler.status(&args),
+        TaskCommand::Undepend(args) => handler.undepend(&args),
+        TaskCommand::Delete(r) => handler.delete(&r.key),
+        TaskCommand::History(args) => handler.history(&args),
+    };
+    result.map_err(|e| handler.explain(e))
 }
 
-/// Rewrites a `HeldBy` error from finishing `task` to name the task key and holding agent.
-fn name_holder(e: Error, names: &Names, task: &Task) -> Error {
-    match e {
-        Error::HeldBy { agent_id, .. } => Error::Conflict(format!(
-            "{} is held by {}",
-            names.key(task),
-            names.agent(&agent_id)
-        )),
-        other => other,
-    }
+/// `Handler` runs one `peg task` command. Each command is a method, sharing the session and
+/// the names output uses.
+struct Handler<'s> {
+    session: &'s Session<'s>,
+    tasks: TaskRepository<'s>,
+    service: TaskService<'s>,
+    names: Names,
 }
 
-fn print_list(
-    session: &Session,
-    service: &TaskService,
-    names: &Names,
-    tasks: &[Task],
-) -> Result<(), CliError> {
-    let views = tasks
-        .iter()
-        .map(|t| TaskSummary::new(names, service, t))
-        .collect::<error::Result<Vec<_>>>()?;
-    session.emit(&views, || {
-        views
+impl<'s> Handler<'s> {
+    fn new(session: &'s Session<'s>) -> Result<Self, CliError> {
+        let store = session.store();
+        Ok(Self {
+            session,
+            tasks: store.tasks(),
+            service: store.task_service(),
+            names: Names::load(store)?,
+        })
+    }
+
+    fn create(&self, args: CreateArgs) -> Result<(), CliError> {
+        let project = self.session.project()?;
+        let prerequisites = args
+            .depends_on
             .iter()
-            .map(TaskSummary::line)
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
-}
+            .map(|key| self.session.task(key))
+            .collect::<Result<Vec<_>, _>>()?;
+        let prerequisite_ids: Vec<&str> = prerequisites.iter().map(|t| t.id.as_str()).collect();
+        let input = CreateTask {
+            id: None,
+            project_id: project.id,
+            parent_task_id: None,
+            title: args.title,
+            description: args.description,
+            acceptance_criteria: args.criteria,
+            priority: args.priority,
+            is_milestone: args.milestone,
+        };
+        let task = self.service.create(input, &prerequisite_ids)?;
+        let status = task.board_status(&prerequisites);
+        let view = TaskSummary::with_status(&self.names, &task, status);
+        self.session.emit(&view, || view.key.clone())
+    }
 
-/// Prints `task`'s details as JSON with `--json`, else as `text` renders them.
-fn print_detail(
-    session: &Session,
-    tasks: &TaskService,
-    names: &Names,
-    task: &Task,
-    text: impl FnOnce(&TaskDetail) -> String,
-) -> Result<(), CliError> {
-    let view = TaskDetail::load(names, tasks, tasks.context(task.clone())?)?;
-    session.emit(&view, || text(&view))
+    fn list(&self) -> Result<(), CliError> {
+        let list = self.tasks.list_by_project(&self.session.project()?.id)?;
+        self.print_list(&list)
+    }
+
+    fn ready(&self) -> Result<(), CliError> {
+        let project = self.session.project()?;
+        let ready = self.tasks.list_ready(&project.id, DEFAULT_READY_LIMIT)?;
+        self.print_list(&ready)
+    }
+
+    fn show(&self, key: &TaskKey) -> Result<(), CliError> {
+        let task = self.session.task(key)?;
+        self.print_detail(&task, TaskDetail::text)
+    }
+
+    fn depend(&self, args: &DependArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.task)?;
+        let prerequisite = self.session.task(&args.depends_on)?;
+        self.tasks.add_dependency(&task.id, &prerequisite.id)?;
+        let (waiter, waited) = (self.names.key(&task), self.names.key(&prerequisite));
+        self.print_detail(&task, |_| format!("{waiter} waits for {waited}"))
+    }
+
+    fn claim(&mut self, args: &ClaimArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.key)?;
+        let me = self.session.agent()?;
+        self.names.remember(&me);
+        let task = self.tasks.claim(&task.id, &me.id, args.lease)?;
+        self.print_detail(&task, |view| {
+            let key = &view.summary.key;
+            format!("{key} claimed by {} for {}s", me.name, args.lease)
+        })
+    }
+
+    fn done(&self, key: &TaskKey) -> Result<(), CliError> {
+        let task = self.session.task(key)?;
+        let actor = self.session.known_agent()?;
+        let actor = actor.as_ref().map(|agent| agent.id.as_str());
+        let task = self.service.finish(&task.id, actor)?;
+        self.print_detail(&task, |view| format!("{} done", view.summary.key))
+    }
+
+    fn edit(&self, args: EditArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.key)?;
+        let update = UpdateTask {
+            title: args.title,
+            description: clearable(args.description),
+            acceptance_criteria: clearable(args.criteria),
+            priority: args.priority,
+            is_milestone: (args.milestone || args.no_milestone).then_some(args.milestone),
+            ..Default::default()
+        };
+        let task = self.tasks.update(&task.id, update)?;
+        self.print_detail(&task, |view| view.summary.line())
+    }
+
+    /// Sets a status as a human, who may move any task and so end an agent's lease. Only
+    /// `done` asks for the holder.
+    fn status(&self, args: &StatusArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.key)?;
+        let update = UpdateTask {
+            status: Some(args.status),
+            ..Default::default()
+        };
+        let task = self.tasks.update(&task.id, update)?;
+        self.print_detail(&task, |view| view.summary.line())
+    }
+
+    fn undepend(&self, args: &DependArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.task)?;
+        let prerequisite = self.session.task(&args.depends_on)?;
+        let (waiter, waited) = (self.names.key(&task), self.names.key(&prerequisite));
+        if !self.tasks.remove_dependency(&task.id, &prerequisite.id)? {
+            let msg = format!("{waiter} does not depend on {waited}");
+            return Err(Error::NotFound(msg).into());
+        }
+        self.print_detail(&task, |_| format!("{waiter} no longer waits for {waited}"))
+    }
+
+    fn delete(&self, key: &TaskKey) -> Result<(), CliError> {
+        let task = self.session.task(key)?;
+        let key = self.names.key(&task);
+        if !self.tasks.delete(&task.id)? {
+            return Err(Error::NotFound(format!("task {key}")).into());
+        }
+        let view = serde_json::json!({ "deleted": key });
+        self.session.emit(&view, || format!("{key} deleted"))
+    }
+
+    fn history(&self, args: &HistoryArgs) -> Result<(), CliError> {
+        let task = self.session.task(&args.key)?;
+        let entries = self
+            .tasks
+            .history(&task.id, args.limit)?
+            .into_iter()
+            .map(|event| HistoryEntry::new(&self.names, &self.tasks, event))
+            .collect::<error::Result<Vec<_>>>()?;
+        self.session.emit(&entries, || {
+            entries
+                .iter()
+                .map(HistoryEntry::line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+
+    /// Rewrites an error that names a task by database ID to name it by key, and the agent
+    /// holding it by name.
+    fn explain(&self, e: CliError) -> CliError {
+        let reason = match e {
+            CliError::Peg(Error::Conflict(Conflict {
+                task_id: Some(id),
+                reason,
+            })) => format!("{} {reason}", self.task_key(&id)),
+            CliError::Peg(Error::HeldBy { task_id, agent_id }) => format!(
+                "{} is held by {}",
+                self.task_key(&task_id),
+                self.names.agent(&agent_id)
+            ),
+            other => return other,
+        };
+        Error::Conflict(reason.into()).into()
+    }
+
+    /// Returns the key of task `id`, or `id` when the task cannot be loaded.
+    fn task_key(&self, id: &str) -> String {
+        self.tasks
+            .find_by_id(id)
+            .map_or_else(|_| id.to_owned(), |task| self.names.key(&task))
+    }
+
+    fn print_list(&self, tasks: &[Task]) -> Result<(), CliError> {
+        let statuses = self.service.board_statuses(tasks)?;
+        let views: Vec<TaskSummary> = tasks
+            .iter()
+            .zip(statuses)
+            .map(|(task, status)| TaskSummary::with_status(&self.names, task, status))
+            .collect();
+        self.session.emit(&views, || {
+            views
+                .iter()
+                .map(TaskSummary::line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+
+    /// Prints `task`'s details as JSON with `--json`, else as `text` renders them.
+    fn print_detail(
+        &self,
+        task: &Task,
+        text: impl FnOnce(&TaskDetail) -> String,
+    ) -> Result<(), CliError> {
+        let context = self.service.context(task.clone())?;
+        let view = TaskDetail::load(&self.names, &self.service, context)?;
+        self.session.emit(&view, || text(&view))
+    }
 }
 
 /// `TaskSummary` is one task in a list.
@@ -359,7 +399,7 @@ fn print_detail(
 struct TaskSummary {
     key: String,
     title: String,
-    status: TaskStatus,
+    status: BoardStatus,
     priority: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     assignee: Option<String>,
@@ -368,11 +408,7 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
-    fn new(names: &Names, tasks: &TaskService, task: &Task) -> error::Result<Self> {
-        Ok(Self::with_status(names, task, tasks.board_status(task)?))
-    }
-
-    fn with_status(names: &Names, task: &Task, status: TaskStatus) -> Self {
+    fn with_status(names: &Names, task: &Task, status: BoardStatus) -> Self {
         Self {
             key: names.key(task),
             title: task.title.clone(),
@@ -406,7 +442,7 @@ impl TaskSummary {
 #[derive(Serialize)]
 struct TaskLink {
     key: String,
-    status: TaskStatus,
+    status: BoardStatus,
 }
 
 /// `TaskDetail` is everything `show` prints about one task.
@@ -430,14 +466,15 @@ struct TaskDetail {
 impl TaskDetail {
     fn load(names: &Names, tasks: &TaskService, context: TaskContext) -> error::Result<Self> {
         let links = |list: &[Task]| -> error::Result<Vec<TaskLink>> {
-            list.iter()
-                .map(|t| {
-                    Ok(TaskLink {
-                        key: names.key(t),
-                        status: tasks.board_status(t)?,
-                    })
+            let statuses = tasks.board_statuses(list)?;
+            Ok(list
+                .iter()
+                .zip(statuses)
+                .map(|(t, status)| TaskLink {
+                    key: names.key(t),
+                    status,
                 })
-                .collect()
+                .collect())
         };
         let task = context.task;
         Ok(Self {

@@ -141,6 +141,26 @@ fn corrupt_stored_values_fail_to_read_instead_of_defaulting() {
 }
 
 #[test]
+fn schema_rejects_lease_and_completion_columns_that_contradict_the_status() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    for sql in [
+        "UPDATE tasks SET status = 'active' WHERE id = ?1",
+        "UPDATE tasks SET status = 'done' WHERE id = ?1",
+        "UPDATE tasks SET lease_expires_at = 1 WHERE id = ?1",
+        "UPDATE tasks SET completed_at = 1 WHERE id = ?1",
+    ] {
+        let err = fx.conn.execute(sql, [&task.id]).unwrap_err();
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn default_constructors_stamp_rows_with_system_time() {
     let conn = peg::db::open_in_memory().unwrap();
     let unix_now = || {

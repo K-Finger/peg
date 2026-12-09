@@ -9,45 +9,26 @@ use ratatui::widgets::{List, ListItem, ListState};
 
 use super::Motion;
 use super::widgets::{SELECTED, panel, status_color, status_label, task_row};
-use crate::task::model::TaskStatus;
+use crate::task::model::BoardStatus;
+
+pub use super::view::{TaskLink, TaskRow};
 
 /// Indent of task rows under their section header.
 const ROW_INDENT: u16 = 3;
 
 /// Status sections in display order, with whether each starts collapsed.
-const SECTIONS: [(TaskStatus, bool); 6] = [
-    (TaskStatus::InReview, false),
-    (TaskStatus::Active, false),
-    (TaskStatus::Ready, false),
-    (TaskStatus::Blocked, false),
-    (TaskStatus::Done, false),
-    (TaskStatus::Canceled, true),
+const SECTIONS: [(BoardStatus, bool); 6] = [
+    (BoardStatus::InReview, false),
+    (BoardStatus::Active, false),
+    (BoardStatus::Ready, false),
+    (BoardStatus::Blocked, false),
+    (BoardStatus::Done, false),
+    (BoardStatus::Canceled, true),
 ];
-
-/// `TaskRow` is the slice of a task the list displays.
-#[derive(Debug, Clone)]
-pub struct TaskRow {
-    /// Short ID such as `#14`, since every row shares the board's project.
-    pub id: String,
-    pub title: String,
-    pub status: TaskStatus,
-    /// Name of the agent holding the task, if any.
-    pub assignee: Option<String>,
-    /// Unfinished prerequisites, shown as `← #8, #24` when unassigned.
-    pub waiting_on: Vec<TaskLink>,
-}
-
-/// `TaskLink` names another task, colored by its status. A task in another project keeps
-/// its prefix, such as `API-3`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskLink {
-    pub id: String,
-    pub status: TaskStatus,
-}
 
 /// `Section` holds the rows of one status and whether they are hidden.
 struct Section {
-    status: TaskStatus,
+    status: BoardStatus,
     rows: Vec<TaskRow>,
     collapsed: bool,
 }
@@ -84,7 +65,7 @@ impl TaskList {
     /// header. When that entry is gone, the cursor keeps its index.
     pub fn set_rows(&mut self, rows: Vec<TaskRow>) {
         let cursor = self.cursor_entry().map(|entry| match entry {
-            Entry::Task(s, r) => Ok(self.sections[s].rows[r].id.clone()),
+            Entry::Task(s, r) => Ok(self.sections[s].rows[r].key.clone()),
             Entry::Header(s) => Err(self.sections[s].status),
         });
         let collapsed: Vec<_> = self
@@ -96,7 +77,7 @@ impl TaskList {
         let entries = self.entries();
         let same = cursor.and_then(|cursor| {
             entries.iter().position(|&entry| match (&cursor, entry) {
-                (Ok(id), Entry::Task(s, r)) => self.sections[s].rows[r].id == *id,
+                (Ok(key), Entry::Task(s, r)) => self.sections[s].rows[r].key == *key,
                 (Err(status), Entry::Header(s)) => self.sections[s].status == *status,
                 _ => false,
             })
@@ -108,10 +89,11 @@ impl TaskList {
         self.state.select(same.or(clamped));
     }
 
-    /// Selects the task with ID `id`, expanding its section. Returns false when no row has it.
-    pub fn select(&mut self, id: &str) -> bool {
+    /// Selects the task with key `key`, expanding its section. Returns false when no row
+    /// has it.
+    pub fn select(&mut self, key: &str) -> bool {
         let found = self.sections.iter().enumerate().find_map(|(s, section)| {
-            let r = section.rows.iter().position(|row| row.id == id)?;
+            let r = section.rows.iter().position(|row| row.key == key)?;
             Some((s, r))
         });
         let Some((s, r)) = found else {
@@ -198,7 +180,7 @@ impl TaskList {
 
 /// Splits `rows` into non-empty sections, taking each one's collapsed state from
 /// `collapsed` or `SECTIONS`.
-fn group(rows: Vec<TaskRow>, collapsed: &[(TaskStatus, bool)]) -> Vec<Section> {
+fn group(rows: Vec<TaskRow>, collapsed: &[(BoardStatus, bool)]) -> Vec<Section> {
     SECTIONS
         .iter()
         .map(|&(status, default)| Section {

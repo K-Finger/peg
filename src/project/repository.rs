@@ -59,10 +59,7 @@ impl<'a> ProjectRepository<'a> {
             ],
         )?
         .ok_or_else(|| {
-            Error::Conflict(format!(
-                "prefix '{}' belongs to another project",
-                input.prefix
-            ))
+            Error::Conflict(format!("prefix '{}' belongs to another project", input.prefix).into())
         })
     }
 

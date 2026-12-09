@@ -15,7 +15,7 @@ pub enum Error {
     NotFound(String),
 
     #[error("conflict: {0}")]
-    Conflict(String),
+    Conflict(Conflict),
 
     /// An agent other than the caller holds the task's lease. Callers name both for users.
     #[error("conflict: task '{task_id}' is held by agent '{agent_id}'")]
@@ -31,6 +31,47 @@ pub enum Error {
 
     #[error("cycle detected: adding this dependency would create a circular chain")]
     CyclicDependency,
+
+    /// A nested write failed and SQLite rolled back the caller's whole transaction with it,
+    /// as it does on a full disk. The caller's earlier writes are gone too.
+    #[error("{0} (the enclosing transaction was rolled back)")]
+    TransactionAborted(Box<Error>),
+}
+
+/// `Conflict` is why a write was refused, with the task it concerns when there is one, so
+/// the CLI can name the task by key instead of by ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub task_id: Option<String>,
+    pub reason: String,
+}
+
+impl Conflict {
+    /// Returns a conflict about `task_id`, displayed as `task '<id>' <reason>`.
+    pub(crate) fn task(task_id: &str, reason: impl Into<String>) -> Self {
+        Self {
+            task_id: Some(task_id.to_owned()),
+            reason: reason.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.task_id {
+            Some(id) => write!(f, "task '{id}' {}", self.reason),
+            None => f.write_str(&self.reason),
+        }
+    }
+}
+
+impl From<String> for Conflict {
+    fn from(reason: String) -> Self {
+        Self {
+            task_id: None,
+            reason,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for Error {
@@ -59,7 +100,7 @@ impl Error {
     /// succeeds once those references are gone. Every other error passes through unchanged.
     pub(crate) fn still_referenced(self, reason: String) -> Self {
         match self {
-            Self::ForeignKey(_) => Self::Conflict(reason),
+            Self::ForeignKey(_) => Self::Conflict(reason.into()),
             other => other,
         }
     }

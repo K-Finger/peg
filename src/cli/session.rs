@@ -31,7 +31,8 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
-    /// leases because no server runs to do it. Recovery writes only when a lease expired. Fails with `CliError::NoHome` when neither is set.
+    /// leases because no server runs to do it. Recovery writes only when a lease expired.
+    /// Fails with `CliError::NoHome` when neither is set.
     ///
     /// The session acts as the registered `--agent`, else as the `--agent` name or the
     /// logged-in user by name. Opening never registers an agent; `agent` does that.
@@ -77,15 +78,18 @@ impl<'a> Session<'a> {
         let prefix = self
             .global
             .project
-            .as_deref()
+            .as_ref()
             .ok_or(CliError::MissingOption("--project"))?;
-        Ok(self.store().projects().find_by_prefix(prefix)?)
+        Ok(self.store().projects().find_by_prefix(prefix.as_str())?)
     }
 
     /// Returns the task `key` names, resolving a bare number against `--project`.
     pub fn task(&self, key: &TaskKey) -> Result<Task, CliError> {
-        let (prefix, sequence) = key.resolve(self.global.project.as_deref())?;
-        Ok(self.store().tasks().find_by_display_id(&prefix, sequence)?)
+        let (prefix, sequence) = key.resolve(self.global.project.as_ref())?;
+        Ok(self
+            .store()
+            .tasks()
+            .find_by_display_id(prefix.as_str(), sequence)?)
     }
 
     /// Returns the agent `--agent` names, registering it on this machine on first use.

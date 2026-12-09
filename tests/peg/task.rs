@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use peg::error::Error;
-use peg::task::model::{CreateTask, Priority, TaskStatus, UpdateTask};
+use peg::task::model::{BoardStatus, CreateTask, Priority, TaskStatus, UpdateTask};
 use peg::task::repository::DEFAULT_READY_LIMIT;
 
 use crate::common::{Fx, LEASE, T0, ids, lease_of, new_project, new_task, status};
@@ -347,15 +347,15 @@ fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries
         task.board_status(&tasks.list_dependencies(id).unwrap())
     };
     for (title, want) in [
-        ("after done", TaskStatus::Ready),
-        ("after canceled", TaskStatus::Ready),
-        ("after rejected milestone", TaskStatus::Blocked),
-        ("after review", TaskStatus::Blocked),
-        ("sign-off", TaskStatus::InReview),
-        ("sign-off waiting", TaskStatus::Blocked),
-        ("claimed", TaskStatus::Active),
-        ("parked", TaskStatus::Blocked),
-        ("reviewing", TaskStatus::InReview),
+        ("after done", BoardStatus::Ready),
+        ("after canceled", BoardStatus::Ready),
+        ("after rejected milestone", BoardStatus::Blocked),
+        ("after review", BoardStatus::Blocked),
+        ("sign-off", BoardStatus::InReview),
+        ("sign-off waiting", BoardStatus::Blocked),
+        ("claimed", BoardStatus::Active),
+        ("parked", BoardStatus::Blocked),
+        ("reviewing", BoardStatus::InReview),
     ] {
         assert_eq!(board_status(&by_title[title]), want, "{title}");
     }
@@ -370,9 +370,10 @@ fn board_status_blocks_on_unfinished_prerequisites_and_agrees_with_ready_queries
     for task in &all {
         let shown = board_status(&task.id);
         let in_ready = ids(&ready).contains(&task.id.as_str());
-        assert_eq!(shown == TaskStatus::Ready, in_ready, "{}", task.title);
+        assert_eq!(shown == BoardStatus::Ready, in_ready, "{}", task.title);
         let in_awaiting = ids(&awaiting).contains(&task.id.as_str());
-        let milestone_in_review = task.status == TaskStatus::Ready && shown == TaskStatus::InReview;
+        let milestone_in_review =
+            task.status == TaskStatus::Ready && shown == BoardStatus::InReview;
         assert_eq!(milestone_in_review, in_awaiting, "{}", task.title);
     }
 }

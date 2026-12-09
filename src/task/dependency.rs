@@ -1,11 +1,13 @@
 // `dependency.rs` adds the dependency-edge methods to `TaskRepository`: adding an edge with
 // cycle detection, removing one, and listing a task's prerequisites and dependents.
 
+use std::collections::HashMap;
+
 use rusqlite::params;
 use serde_json::json;
 
-use crate::db::{self, impl_from_row};
-use crate::error::{Error, Result};
+use crate::db::{self, FromRow, impl_from_row};
+use crate::error::{Conflict, Error, Result};
 
 use super::model::{EventType, Task, TaskDependency};
 use super::repository::TaskRepository;
@@ -48,7 +50,7 @@ impl TaskRepository<'_> {
                 prerequisite: &prerequisite,
             };
             if let Some(rule) = rules::broken_rule(&DEPENDENCY_RULES, &edge) {
-                return Err(Error::Conflict(format!("task '{task_id}' {}", rule.reason)));
+                return Err(Error::Conflict(Conflict::task(task_id, rule.reason)));
             }
             // Walks prerequisites up from `depends_on_id`; reaching `task_id` means a cycle.
             // The walk can only reach `task_id` through a task that depends on it, so it skips
@@ -125,5 +127,46 @@ impl TaskRepository<'_> {
              ORDER BY priority, created_at",
             [task_id],
         )
+    }
+
+    /// Returns the prerequisites of each of `task_ids` in one query, keyed by the waiting
+    /// task's ID, each by priority then creation time. Tasks without any are absent.
+    pub fn prerequisites_of(&self, task_ids: &[&str]) -> Result<HashMap<String, Vec<Task>>> {
+        self.linked_tasks(
+            "SELECT t.*, td.task_id AS linked FROM task_dependencies td
+             JOIN tasks t ON t.id = td.depends_on_id
+             WHERE td.task_id IN (SELECT value FROM json_each(?1))
+             ORDER BY t.priority, t.created_at",
+            task_ids,
+        )
+    }
+
+    /// Returns the dependents of each of `task_ids` in one query, keyed by the prerequisite's
+    /// ID, each by priority then creation time. Tasks without any are absent.
+    pub fn dependents_of(&self, task_ids: &[&str]) -> Result<HashMap<String, Vec<Task>>> {
+        self.linked_tasks(
+            "SELECT t.*, td.depends_on_id AS linked FROM task_dependencies td
+             JOIN tasks t ON t.id = td.task_id
+             WHERE td.depends_on_id IN (SELECT value FROM json_each(?1))
+             ORDER BY t.priority, t.created_at",
+            task_ids,
+        )
+    }
+
+    /// Runs `sql`, which selects `t.*` and a `linked` task ID for the IDs bound as a JSON array,
+    /// and groups the tasks by `linked`.
+    fn linked_tasks(&self, sql: &str, task_ids: &[&str]) -> Result<HashMap<String, Vec<Task>>> {
+        let ids = serde_json::to_string(task_ids).expect("a list of strings serializes");
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let mut rows = stmt.query([ids])?;
+        let mut grouped: HashMap<String, Vec<Task>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let linked: String = row.get("linked")?;
+            grouped
+                .entry(linked)
+                .or_default()
+                .push(Task::from_row(row)?);
+        }
+        Ok(grouped)
     }
 }

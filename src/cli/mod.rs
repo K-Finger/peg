@@ -25,8 +25,8 @@ pub struct GlobalArgs {
     pub db: Option<PathBuf>,
 
     /// Default project prefix, so tasks can be given as `14` instead of `PEG-14`.
-    #[arg(long, global = true, env = "PEG_PROJECT", value_name = "PREFIX", value_parser = key::parse_project)]
-    pub project: Option<String>,
+    #[arg(long, global = true, env = "PEG_PROJECT", value_name = "PREFIX")]
+    pub project: Option<key::Prefix>,
 
     /// Agent name to claim and complete tasks as. Registered on first use.
     #[arg(long, global = true, env = "PEG_AGENT", value_name = "NAME")]
@@ -63,7 +63,8 @@ pub enum Command {
     Connect(network::ConnectArgs),
 }
 
-/// `CliError` is why a command failed. `main` prints it to stderr and exits non-zero.
+/// `CliError` is why a command failed. `main` prints it to stderr, as JSON with `--json`,
+/// and exits with `exit_code`.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(transparent)]
@@ -83,6 +84,35 @@ pub enum CliError {
 
     #[error("`peg {0}` is not implemented yet")]
     NotImplemented(&'static str),
+}
+
+impl CliError {
+    /// Returns the process exit status: 2 for bad input, as clap uses for usage errors, 3 when
+    /// something named does not exist, 4 for a refused write that may succeed once the
+    /// conflicting state changes, and 1 for everything else.
+    pub fn exit_code(&self) -> u8 {
+        match self.kind() {
+            "invalid_input" => 2,
+            "not_found" => 3,
+            "conflict" => 4,
+            _ => 1,
+        }
+    }
+
+    /// Returns a stable name for the kind of failure, for scripts reading `--json` errors.
+    pub fn kind(&self) -> &'static str {
+        use crate::error::Error;
+        match self {
+            Self::Peg(Error::NotFound(_)) => "not_found",
+            Self::Peg(Error::Conflict(_) | Error::HeldBy { .. }) => "conflict",
+            Self::Peg(Error::InvalidInput(_) | Error::ForeignKey(_) | Error::CyclicDependency)
+            | Self::MissingOption(_) => "invalid_input",
+            Self::Peg(Error::Database(_) | Error::TransactionAborted(_)) => "database",
+            Self::Io(_) | Self::NoHome => "environment",
+            Self::Json(_) => "internal",
+            Self::NotImplemented(_) => "not_implemented",
+        }
+    }
 }
 
 /// Routes a parsed command to its handler.

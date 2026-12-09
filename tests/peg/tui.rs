@@ -1,7 +1,7 @@
 // Tests for the TUI panels (`peg::tui::task_list`, `peg::tui::task_details`) and the keys,
 // focus, and live updates of `peg::tui::Board`. Panels render into ratatui's `TestBackend`.
 
-use peg::task::model::{Priority, TaskStatus};
+use peg::task::model::{BoardStatus, Priority};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
 use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
 use peg::tui::{Board, Focus};
@@ -11,9 +11,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Color;
 use ratatui::{Frame, Terminal};
 
-fn row(seq: i64, status: TaskStatus) -> TaskRow {
+fn row(seq: i64, status: BoardStatus) -> TaskRow {
     TaskRow {
-        id: format!("#{seq}"),
+        key: format!("#{seq}"),
+        label: format!("#{seq}"),
         title: format!("Task {seq}"),
         status,
         assignee: None,
@@ -21,9 +22,9 @@ fn row(seq: i64, status: TaskStatus) -> TaskRow {
     }
 }
 
-fn task_link(id: &str, status: TaskStatus) -> TaskLink {
+fn task_link(label: &str, status: BoardStatus) -> TaskLink {
     TaskLink {
-        id: id.into(),
+        label: label.into(),
         status,
     }
 }
@@ -99,7 +100,7 @@ fn press_enter(board: &mut Board) {
 }
 
 fn selected_key(board: &Board) -> Option<&str> {
-    board.tasks.selected().map(|r| r.id.as_str())
+    board.tasks.selected().map(|r| r.key.as_str())
 }
 
 // Tasks panel
@@ -107,12 +108,12 @@ fn selected_key(board: &Board) -> Option<&str> {
 #[test]
 fn groups_sections_in_workflow_order_and_omits_empty_ones() {
     let mut list = TaskList::new(vec![
-        row(1, TaskStatus::Done),
-        row(2, TaskStatus::Ready),
-        row(3, TaskStatus::Active),
-        row(4, TaskStatus::Ready),
-        row(5, TaskStatus::InReview),
-        row(6, TaskStatus::Blocked),
+        row(1, BoardStatus::Done),
+        row(2, BoardStatus::Ready),
+        row(3, BoardStatus::Active),
+        row(4, BoardStatus::Ready),
+        row(5, BoardStatus::InReview),
+        row(6, BoardStatus::Blocked),
     ]);
     let headers: Vec<String> = render_list(&mut list, 60, 16)
         .into_iter()
@@ -134,8 +135,8 @@ fn groups_sections_in_workflow_order_and_omits_empty_ones() {
 #[test]
 fn starts_with_canceled_section_collapsed() {
     let mut list = TaskList::new(vec![
-        row(1, TaskStatus::Ready),
-        row(2, TaskStatus::Canceled),
+        row(1, BoardStatus::Ready),
+        row(2, BoardStatus::Canceled),
     ]);
     let screen = render_list(&mut list, 60, 10).join("\n");
     assert!(screen.contains("▶ Canceled"));
@@ -144,16 +145,16 @@ fn starts_with_canceled_section_collapsed() {
 
 #[test]
 fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
-    let mut assigned = row(1, TaskStatus::Active);
+    let mut assigned = row(1, BoardStatus::Active);
     assigned.assignee = Some("claude@devbox".into());
-    let mut waiting = row(2, TaskStatus::Blocked);
+    let mut waiting = row(2, BoardStatus::Blocked);
     waiting.waiting_on = vec![
-        task_link("#1", TaskStatus::Active),
-        task_link("API-3", TaskStatus::Ready),
+        task_link("#1", BoardStatus::Active),
+        task_link("API-3", BoardStatus::Ready),
     ];
-    let free = row(3, TaskStatus::Ready);
-    let mut done = row(4, TaskStatus::Done);
-    done.waiting_on = vec![task_link("#9", TaskStatus::Ready)];
+    let free = row(3, BoardStatus::Ready);
+    let mut done = row(4, BoardStatus::Done);
+    done.waiting_on = vec![task_link("#9", BoardStatus::Ready)];
     let mut list = TaskList::new(vec![assigned, waiting, free, done]);
     let screen = render_list(&mut list, 60, 12);
     let assigned_line = screen.iter().find(|l| l.contains("#1 ")).unwrap();
@@ -176,10 +177,10 @@ fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
 
 #[test]
 fn cue_colors_each_waiting_id_by_its_status_after_a_grey_arrow() {
-    let mut waiting = row(1, TaskStatus::Blocked);
+    let mut waiting = row(1, BoardStatus::Blocked);
     waiting.waiting_on = vec![
-        task_link("#8", TaskStatus::InReview),
-        task_link("#24", TaskStatus::Ready),
+        task_link("#8", BoardStatus::InReview),
+        task_link("#24", BoardStatus::Ready),
     ];
     let mut list = TaskList::new(vec![waiting]);
     let buffer = draw(60, 4, |f| list.render(f, f.area(), true));
@@ -193,7 +194,7 @@ fn cue_colors_each_waiting_id_by_its_status_after_a_grey_arrow() {
 
 #[test]
 fn truncates_long_titles_to_keep_the_assignee_column() {
-    let mut long = row(1, TaskStatus::Active);
+    let mut long = row(1, BoardStatus::Active);
     long.title = "A very long title that cannot possibly fit".into();
     long.assignee = Some("codex".into());
     let mut list = TaskList::new(vec![long]);
@@ -204,8 +205,28 @@ fn truncates_long_titles_to_keep_the_assignee_column() {
 }
 
 #[test]
+fn wide_characters_keep_the_assignee_column_aligned() {
+    let mut wide = row(1, BoardStatus::Active);
+    wide.title = "日本語のタイトル".into();
+    wide.assignee = Some("codex".into());
+    let mut narrow = row(2, BoardStatus::Active);
+    narrow.assignee = Some("codex".into());
+    let mut list = TaskList::new(vec![wide, narrow]);
+
+    let buffer = draw(60, 6, |f| list.render(f, f.area(), true));
+
+    // Wide characters take two cells, so the assignee's cell column is what must match.
+    let assignee_column = |y: u16| {
+        (0..buffer.area.width - 1)
+            .find(|&x| buffer[(x, y)].symbol() == "c" && buffer[(x + 1, y)].symbol() == "o")
+            .unwrap()
+    };
+    assert_eq!(assignee_column(2), assignee_column(3));
+}
+
+#[test]
 fn draws_completed_rows_and_header_grey() {
-    let mut list = TaskList::new(vec![row(1, TaskStatus::Done)]);
+    let mut list = TaskList::new(vec![row(1, BoardStatus::Done)]);
     let buffer = draw(60, 6, |f| list.render(f, f.area(), true));
     for y in [1, 2] {
         let colors: Vec<Color> = (1..59)
@@ -220,20 +241,20 @@ fn draws_completed_rows_and_header_grey() {
 #[test]
 fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
     let mut list = TaskList::new(vec![
-        row(1, TaskStatus::Ready),
-        row(2, TaskStatus::Canceled),
+        row(1, BoardStatus::Ready),
+        row(2, BoardStatus::Canceled),
     ]);
     assert!(list.select("#2"));
-    assert_eq!(list.selected().map(|r| r.id.as_str()), Some("#2"));
+    assert_eq!(list.selected().map(|r| r.key.as_str()), Some("#2"));
     assert!(!list.select("API-3"));
-    assert_eq!(list.selected().map(|r| r.id.as_str()), Some("#2"));
+    assert_eq!(list.selected().map(|r| r.key.as_str()), Some("#2"));
 }
 
 // Details panel
 
 #[test]
 fn details_header_puts_id_and_status_over_title_with_assignee_right_then_priority() {
-    let mut d = detail(row(24, TaskStatus::Ready));
+    let mut d = detail(row(24, BoardStatus::Ready));
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
     let screen = render_details(&d, 50, 8);
@@ -248,7 +269,7 @@ fn details_header_puts_id_and_status_over_title_with_assignee_right_then_priorit
 
 #[test]
 fn details_right_aligns_the_assignee_name() {
-    let mut d = detail(row(8, TaskStatus::Active));
+    let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude@devbox".into());
     let screen = render_details(&d, 50, 6);
     assert!(screen[1].ends_with(" claude@devbox │"), "{}", screen[1]);
@@ -263,7 +284,7 @@ fn details_colors_priority_by_level() {
         (Priority::Urgent, Color::Red),
     ];
     for (priority, color) in cases {
-        let mut d = detail(row(1, TaskStatus::Ready));
+        let mut d = detail(row(1, BoardStatus::Ready));
         d.priority = priority;
         let mut panel = TaskDetails::new();
         panel.show(Some(&d));
@@ -274,10 +295,10 @@ fn details_colors_priority_by_level() {
 
 #[test]
 fn details_shows_sections_in_order_and_hides_empty_ones() {
-    let mut d = detail(row(1, TaskStatus::Ready));
+    let mut d = detail(row(1, BoardStatus::Ready));
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("[ ] It works".into());
-    d.blocking = vec![row(2, TaskStatus::Blocked)];
+    d.blocking = vec![row(2, BoardStatus::Blocked)];
     let screen = render_details(&d, 50, 16);
     let headings: Vec<&str> = screen
         .iter()
@@ -297,7 +318,7 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
 
 #[test]
 fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
-    let mut d = detail(row(1, TaskStatus::Ready));
+    let mut d = detail(row(1, BoardStatus::Ready));
     d.row.title = "Consume and normalize every agent event".into();
     d.description = Some("- one two three four five six".into());
     let screen = render_details(&d, 30, 14);
@@ -315,10 +336,10 @@ fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
 
 #[test]
 fn details_blocking_rows_name_other_prerequisites_without_an_arrow() {
-    let mut d = detail(row(24, TaskStatus::Ready));
-    let mut dependent = row(15, TaskStatus::Blocked);
-    dependent.waiting_on = vec![task_link("#8", TaskStatus::Active)];
-    d.blocking = vec![dependent, row(16, TaskStatus::Blocked)];
+    let mut d = detail(row(24, BoardStatus::Ready));
+    let mut dependent = row(15, BoardStatus::Blocked);
+    dependent.waiting_on = vec![task_link("#8", BoardStatus::Active)];
+    d.blocking = vec![dependent, row(16, BoardStatus::Blocked)];
     let screen = render_details(&d, 60, 12);
     let line = screen.iter().find(|l| l.contains("#15")).unwrap();
     assert!(inner(line).ends_with("also needs #8"), "{line}");
@@ -327,10 +348,10 @@ fn details_blocking_rows_name_other_prerequisites_without_an_arrow() {
 
 #[test]
 fn details_scrolls_to_the_end_of_a_long_dependency_list() {
-    let deps: Vec<TaskRow> = (100..140).map(|seq| row(seq, TaskStatus::Done)).collect();
+    let deps: Vec<TaskRow> = (100..140).map(|seq| row(seq, BoardStatus::Done)).collect();
     let mut b = Board::new(vec![TaskDetail {
         dependencies: deps,
-        ..detail(row(1, TaskStatus::Ready))
+        ..detail(row(1, BoardStatus::Ready))
     }]);
     render_board(&mut b, 100, 12);
     press(&mut b, "2G");
@@ -343,7 +364,10 @@ fn details_scrolls_to_the_end_of_a_long_dependency_list() {
 
 #[test]
 fn selects_first_task_and_moves_with_vim_motions_clamped_at_ends() {
-    let mut b = board(vec![row(1, TaskStatus::Active), row(2, TaskStatus::Ready)]);
+    let mut b = board(vec![
+        row(1, BoardStatus::Active),
+        row(2, BoardStatus::Ready),
+    ]);
     assert_eq!(selected_key(&b), Some("#1"));
     press(&mut b, "j");
     assert_eq!(selected_key(&b), None, "cursor is on the Ready header");
@@ -358,9 +382,9 @@ fn selects_first_task_and_moves_with_vim_motions_clamped_at_ends() {
 #[test]
 fn za_collapses_the_cursor_section_and_expands_it_again() {
     let mut b = board(vec![
-        row(1, TaskStatus::Ready),
-        row(2, TaskStatus::Ready),
-        row(3, TaskStatus::Done),
+        row(1, BoardStatus::Ready),
+        row(2, BoardStatus::Ready),
+        row(3, BoardStatus::Done),
     ]);
     press(&mut b, "za");
     assert_eq!(
@@ -378,7 +402,7 @@ fn za_collapses_the_cursor_section_and_expands_it_again() {
 
 #[test]
 fn number_keys_move_focus_and_j_then_moves_only_the_focused_panel() {
-    let mut b = board(vec![row(1, TaskStatus::Ready), row(2, TaskStatus::Ready)]);
+    let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     render_board(&mut b, 100, 12);
     press(&mut b, "2");
     assert_eq!(b.focus(), Focus::Details);
@@ -391,9 +415,9 @@ fn number_keys_move_focus_and_j_then_moves_only_the_focused_panel() {
 
 #[test]
 fn enter_on_a_dependency_row_jumps_to_that_task() {
-    let mut one = detail(row(1, TaskStatus::Ready));
-    one.dependencies = vec![row(2, TaskStatus::Canceled)];
-    let mut b = Board::new(vec![one, detail(row(2, TaskStatus::Canceled))]);
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Canceled)];
+    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
     // The cursor visits the top line, the title, and the priority, skipping blank lines;
     // the dependency row follows the blank line and heading.
@@ -411,15 +435,15 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
 
 #[test]
 fn update_keeps_the_selected_task_and_details_cursor() {
-    let mut b = board(vec![row(1, TaskStatus::Ready), row(2, TaskStatus::Ready)]);
+    let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     render_board(&mut b, 100, 12);
     // Select #2, focus details, and move its cursor to the title line.
     press(&mut b, "jj2j");
     // #2 starts and moves to the top section; #3 appears above it.
     b.update(vec![
-        detail(row(3, TaskStatus::InReview)),
-        detail(row(2, TaskStatus::Active)),
-        detail(row(1, TaskStatus::Ready)),
+        detail(row(3, BoardStatus::InReview)),
+        detail(row(2, BoardStatus::Active)),
+        detail(row(1, BoardStatus::Ready)),
     ]);
     assert_eq!(selected_key(&b), Some("#2"));
     // The details panel starts at column 58; its text starts after border and padding.
@@ -431,16 +455,64 @@ fn update_keeps_the_selected_task_and_details_cursor() {
 }
 
 #[test]
+fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
+    let with = |deps: Vec<TaskRow>| TaskDetail {
+        dependencies: deps,
+        ..detail(row(1, BoardStatus::Ready))
+    };
+    let others = || [7, 8].map(|n| detail(row(n, BoardStatus::Ready)));
+    let mut b = Board::new(
+        [with(vec![row(8, BoardStatus::Ready)])]
+            .into_iter()
+            .chain(others())
+            .collect(),
+    );
+    render_board(&mut b, 100, 20);
+    // Put the details cursor on the #8 dependency row, then reload with #7 listed above it.
+    press(&mut b, "2G");
+
+    b.update(
+        [with(vec![
+            row(7, BoardStatus::Ready),
+            row(8, BoardStatus::Ready),
+        ])]
+        .into_iter()
+        .chain(others())
+        .collect(),
+    );
+    press_enter(&mut b);
+
+    assert_eq!(selected_key(&b), Some("#8"));
+}
+
+#[test]
+fn a_failed_reload_shows_its_error_under_the_panels_until_cleared() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+
+    b.show_error("database is locked".into());
+    let screen = render_board(&mut b, 100, 10);
+    assert_eq!(screen[9], "reload failed: database is locked");
+    assert!(screen.iter().any(|l| l.contains("Task 1")), "{screen:#?}");
+
+    b.clear_error();
+    let screen = render_board(&mut b, 100, 10);
+    assert!(
+        !screen.iter().any(|l| l.contains("reload failed")),
+        "{screen:#?}"
+    );
+}
+
+#[test]
 fn moving_the_details_cursor_after_a_shrinking_reload_does_not_panic() {
     let long = TaskDetail {
-        dependencies: (10..30).map(|n| row(n, TaskStatus::Ready)).collect(),
-        ..detail(row(1, TaskStatus::Ready))
+        dependencies: (10..30).map(|n| row(n, BoardStatus::Ready)).collect(),
+        ..detail(row(1, BoardStatus::Ready))
     };
     let mut b = Board::new(vec![long]);
     render_board(&mut b, 100, 40);
     press(&mut b, "2G");
 
-    b.update(vec![detail(row(1, TaskStatus::Ready))]);
+    b.update(vec![detail(row(1, BoardStatus::Ready))]);
     press(&mut b, "k");
 
     assert_eq!(selected_key(&b), Some("#1"));
@@ -448,7 +520,7 @@ fn moving_the_details_cursor_after_a_shrinking_reload_does_not_panic() {
 
 #[test]
 fn q_quits() {
-    let mut b = board(vec![row(1, TaskStatus::Ready)]);
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
     assert!(!b.should_quit());
     press(&mut b, "q");
     assert!(b.should_quit());

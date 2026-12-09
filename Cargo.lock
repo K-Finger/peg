@@ -532,6 +532,7 @@ dependencies = [
  "tempfile",
  "textwrap",
  "thiserror",
+ "unicode-width 0.2.0",
  "uuid",
 ]
 

@@ -5,13 +5,13 @@
 
 use crate::error::{Error, Result};
 use crate::store::Store;
-use crate::task::model::{CreateTask, Task, TaskStatus, UpdateTask};
+use crate::task::model::{BoardStatus, CreateTask, Task, TaskStatus, UpdateTask};
 
 /// `TaskContext` is a task with its dependency edges and the status users see.
 pub struct TaskContext {
     pub task: Task,
     /// `Task::board_status` computed from `prerequisites`.
-    pub status: TaskStatus,
+    pub status: BoardStatus,
     /// Tasks this one waits for, by priority then creation time.
     pub prerequisites: Vec<Task>,
     /// Tasks that wait for this one, by priority then creation time.
@@ -66,33 +66,46 @@ impl<'a> TaskService<'a> {
 
     /// Loads `task`'s prerequisites and dependents and computes its board status.
     pub fn context(&self, task: Task) -> Result<TaskContext> {
-        let tasks = self.store.tasks();
-        let prerequisites = tasks.list_dependencies(&task.id)?;
-        let dependents = tasks.list_dependents(&task.id)?;
-        Ok(TaskContext {
-            status: task.board_status(&prerequisites),
-            task,
-            prerequisites,
-            dependents,
-        })
+        let mut contexts = self.contexts(vec![task])?;
+        Ok(contexts.pop().expect("one context per task"))
     }
 
     /// Returns the context of every task in a project, in `list_by_project` order, all read
     /// from one snapshot so a concurrent write never shows half applied.
     pub fn project_contexts(&self, project_id: &str) -> Result<Vec<TaskContext>> {
-        self.store.snapshot(|| {
-            self.store
-                .tasks()
-                .list_by_project(project_id)?
-                .into_iter()
-                .map(|task| self.context(task))
-                .collect()
-        })
+        self.store
+            .snapshot(|| self.contexts(self.store.tasks().list_by_project(project_id)?))
     }
 
-    /// Returns the status users see for `task`, loading its prerequisites.
-    pub fn board_status(&self, task: &Task) -> Result<TaskStatus> {
-        Ok(task.board_status(&self.store.tasks().list_dependencies(&task.id)?))
+    /// Returns the status users see for each of `tasks`, in order, loading every task's
+    /// prerequisites in one query.
+    pub fn board_statuses(&self, tasks: &[Task]) -> Result<Vec<BoardStatus>> {
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        let prerequisites = self.store.tasks().prerequisites_of(&ids)?;
+        Ok(tasks
+            .iter()
+            .map(|t| t.board_status(prerequisites.get(&t.id).map_or(&[], Vec::as_slice)))
+            .collect())
+    }
+
+    /// Returns each task's context, in order, with two queries for all of their edges.
+    fn contexts(&self, tasks: Vec<Task>) -> Result<Vec<TaskContext>> {
+        let repo = self.store.tasks();
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        let mut prerequisites = repo.prerequisites_of(&ids)?;
+        let mut dependents = repo.dependents_of(&ids)?;
+        Ok(tasks
+            .into_iter()
+            .map(|task| {
+                let prerequisites = prerequisites.remove(&task.id).unwrap_or_default();
+                TaskContext {
+                    status: task.board_status(&prerequisites),
+                    dependents: dependents.remove(&task.id).unwrap_or_default(),
+                    prerequisites,
+                    task,
+                }
+            })
+            .collect())
     }
 }
 

@@ -238,13 +238,13 @@ const STEP_BUDGET: i32 = 1_500;
 /// The whole-project list, which returns every task in the project.
 const PROJECT_LIST: &str = "WHERE project_id = ?1 ORDER BY status";
 
-/// The candidate scan behind `list_ready` and `claim_next`: every ready task in the
-/// project, in claim order, for the claim rules to judge.
-const READY_SCAN: &str = "WHERE project_id = ?1 AND status = 'ready' ORDER BY";
+/// The candidate scan behind `list_ready` and `claim_next`: every ready non-milestone task in
+/// the project whose prerequisites are finished, in claim order, for the claim rules to judge.
+const READY_SCAN: &str = "WHERE project_id = ?1 AND status = 'ready' AND is_milestone = 0";
 
 /// Statements whose work grows with the data by design, exempt from `STEP_BUDGET`: the
-/// project list, and the ready scan, which pays for every blocked task ahead of the first
-/// ready one.
+/// project list, and the ready scan, which checks the prerequisites of every blocked task
+/// ahead of the first ready one.
 const UNBOUNDED: &[&str] = &[PROJECT_LIST, READY_SCAN];
 
 /// Fills the database so a statement on the wrong index, or on none, has thousands of
