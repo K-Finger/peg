@@ -268,7 +268,7 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 --
 -- task_id is NULL for project-level events such as project_created, and for task_deleted
 -- because the task row is gone. ON DELETE SET NULL keeps a deleted task's events in the
--- project feed.
+-- project feed. ProjectRepository::delete removes a project's events with the project.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused

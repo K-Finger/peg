@@ -255,7 +255,13 @@ impl<'a> TaskRepository<'a> {
                     "sequence_number": task.sequence_number,
                     "title": task.title,
                 });
-                self.record_in(&self.actor, &task.project_id, None, EventType::TaskDeleted, detail)?;
+                self.record_in(
+                    &self.actor,
+                    &task.project_id,
+                    None,
+                    EventType::TaskDeleted,
+                    detail,
+                )?;
                 return Ok(true);
             }
             let reason = if task.status == TaskStatus::Active {

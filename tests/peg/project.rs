@@ -174,7 +174,14 @@ fn delete_is_refused_while_tasks_reference_project() {
         fx.projects().delete(&fx.project.id),
         Err(Error::Conflict(_))
     ));
+    let events = || -> i64 {
+        fx.conn
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(events(), 1, "a refused delete keeps the project's events");
     fx.tasks().delete(&task.id).unwrap();
     assert!(fx.projects().delete(&fx.project.id).unwrap());
+    assert_eq!(events(), 0, "the project's events go with it");
     assert!(!fx.projects().delete(&fx.project.id).unwrap());
 }

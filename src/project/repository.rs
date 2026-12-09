@@ -128,14 +128,16 @@ impl<'a> ProjectRepository<'a> {
         .ok_or_else(|| not_found(id))
     }
 
-    /// Deletes a project, returning true if it existed. Fails with `Conflict` while tasks,
-    /// labels, or events still reference it.
+    /// Deletes a project and its event log, returning true if it existed. Fails with
+    /// `Conflict` while tasks or labels still reference it, keeping the log.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let deleted =
-            db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id]).map_err(|e| {
-                e.still_referenced(format!("project '{id}' still has tasks, labels, or events"))
-            })?;
-        Ok(deleted > 0)
+        db::immediate(self.conn, || {
+            // A failed project delete rolls this back, so the log goes only with the project.
+            db::execute(self.conn, "DELETE FROM events WHERE project_id = ?1", [id])?;
+            let deleted = db::execute(self.conn, "DELETE FROM projects WHERE id = ?1", [id])?;
+            Ok(deleted > 0)
+        })
+        .map_err(|e| e.still_referenced(format!("project '{id}' still has tasks or labels")))
     }
 }
 

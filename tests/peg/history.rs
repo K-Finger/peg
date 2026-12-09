@@ -109,7 +109,10 @@ fn update_records_field_edits_priority_and_status_as_separate_events() {
     assert_eq!(priority.event_type, EventType::PriorityChanged);
     assert_eq!(priority.detail, Some(json!({ "from": 2, "to": 0 })));
     assert_eq!(status.event_type, EventType::StatusChanged);
-    assert_eq!(status.detail, Some(json!({ "from": "ready", "to": "blocked" })));
+    assert_eq!(
+        status.detail,
+        Some(json!({ "from": "ready", "to": "blocked" }))
+    );
     for event in [edited, priority, status] {
         assert_eq!(event.actor, "kieran");
         assert_eq!(event.created_at, T0 + 5);
@@ -138,14 +141,21 @@ fn setting_a_task_done_records_completion_and_reopening_records_a_status_change(
     let fx = Fx::new();
     let task = fx.task("t");
 
-    as_user(&fx).update(&task.id, status(TaskStatus::Done)).unwrap();
-    as_user(&fx).update(&task.id, status(TaskStatus::Ready)).unwrap();
+    as_user(&fx)
+        .update(&task.id, status(TaskStatus::Done))
+        .unwrap();
+    as_user(&fx)
+        .update(&task.id, status(TaskStatus::Ready))
+        .unwrap();
 
     let events = events(&fx, &task);
     assert_eq!(events[1].event_type, EventType::TaskCompleted);
     assert_eq!(events[1].detail, Some(json!({ "from": "ready" })));
     assert_eq!(events[2].event_type, EventType::StatusChanged);
-    assert_eq!(events[2].detail, Some(json!({ "from": "done", "to": "ready" })));
+    assert_eq!(
+        events[2].detail,
+        Some(json!({ "from": "done", "to": "ready" }))
+    );
 }
 
 #[test]
@@ -273,8 +283,16 @@ fn dependency_changes_record_on_the_waiting_task_only_when_the_edge_changes() {
 
     tasks.add_dependency(&waiter.id, &prerequisite.id).unwrap();
     tasks.add_dependency(&waiter.id, &prerequisite.id).unwrap();
-    assert!(tasks.remove_dependency(&waiter.id, &prerequisite.id).unwrap());
-    assert!(!tasks.remove_dependency(&waiter.id, &prerequisite.id).unwrap());
+    assert!(
+        tasks
+            .remove_dependency(&waiter.id, &prerequisite.id)
+            .unwrap()
+    );
+    assert!(
+        !tasks
+            .remove_dependency(&waiter.id, &prerequisite.id)
+            .unwrap()
+    );
     tasks.add_dependency(&prerequisite.id, &waiter.id).unwrap();
     tasks
         .add_dependency(&waiter.id, &prerequisite.id)
@@ -291,10 +309,7 @@ fn dependency_changes_record_on_the_waiting_task_only_when_the_edge_changes() {
     );
     for event in &events[1..] {
         assert_eq!(event.actor, "kieran");
-        assert_eq!(
-            event.detail,
-            Some(json!({ "depends_on": prerequisite.id }))
-        );
+        assert_eq!(event.detail, Some(json!({ "depends_on": prerequisite.id })));
     }
 }
 
@@ -313,7 +328,10 @@ fn delete_records_task_deleted_and_keeps_earlier_events_in_the_project_log() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].0, None, "events of a deleted task lose their task_id");
+    assert_eq!(
+        rows[0].0, None,
+        "events of a deleted task lose their task_id"
+    );
     assert_eq!(rows[1].0, None);
     assert_eq!(rows[1].1, "task_deleted");
     let detail: serde_json::Value = serde_json::from_str(&rows[1].2).unwrap();
@@ -353,7 +371,9 @@ fn history_returns_the_latest_events_oldest_first() {
 fn history_excludes_other_tasks_events() {
     let fx = Fx::new();
     let (a, b) = (fx.task("a"), fx.task("b"));
-    fx.tasks().update(&b.id, status(TaskStatus::Blocked)).unwrap();
+    fx.tasks()
+        .update(&b.id, status(TaskStatus::Blocked))
+        .unwrap();
 
     assert_eq!(types(&fx, &a), [EventType::TaskCreated]);
 }
@@ -364,7 +384,9 @@ fn events_persist_across_reopening_the_database() {
     let task = {
         let fx = Fx::with_conn(peg::db::open(&path).unwrap());
         let task = fx.task("t");
-        as_user(&fx).update(&task.id, status(TaskStatus::Done)).unwrap();
+        as_user(&fx)
+            .update(&task.id, status(TaskStatus::Done))
+            .unwrap();
         task
     };
 
@@ -473,7 +495,10 @@ fn a_failed_event_insert_rolls_back_task_writes() {
         .iter()
         .map(|t| format!("{t:?}"))
         .collect();
-    assert_eq!(after, before_with_renewal, "a task write outlived its event");
+    assert_eq!(
+        after, before_with_renewal,
+        "a task write outlived its event"
+    );
     assert_eq!(
         fx.tasks().list_dependencies(&waiting.id).unwrap().len(),
         1,
@@ -482,7 +507,10 @@ fn a_failed_event_insert_rolls_back_task_writes() {
     assert!(fx.tasks().list_dependencies(&ready.id).unwrap().is_empty());
     assert_eq!(count_events(&fx), events_before);
     assert_eq!(
-        fx.projects().find_by_id(&fx.project.id).unwrap().next_sequence,
+        fx.projects()
+            .find_by_id(&fx.project.id)
+            .unwrap()
+            .next_sequence,
         5,
         "a rolled-back create consumed a sequence number"
     );

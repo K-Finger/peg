@@ -215,7 +215,9 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
-            session.task_writer()?.add_dependency(&task.id, &prerequisite.id)?;
+            session
+                .task_writer()?
+                .add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
             print_detail(&session, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
@@ -265,7 +267,10 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            if !session.task_writer()?.remove_dependency(&task.id, &prerequisite.id)? {
+            if !session
+                .task_writer()?
+                .remove_dependency(&task.id, &prerequisite.id)?
+            {
                 let msg = format!("{waiter} does not depend on {waited}");
                 return Err(Error::NotFound(msg).into());
             }

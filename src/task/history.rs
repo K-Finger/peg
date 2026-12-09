@@ -108,17 +108,38 @@ impl TaskRepository<'_> {
             }
         };
         diff("title", json!(before.title), json!(after.title));
-        diff("description", json!(before.description), json!(after.description));
+        diff(
+            "description",
+            json!(before.description),
+            json!(after.description),
+        );
         diff(
             "acceptance_criteria",
             json!(before.acceptance_criteria),
             json!(after.acceptance_criteria),
         );
-        diff("is_milestone", json!(before.is_milestone), json!(after.is_milestone));
-        diff("git_branch", json!(before.git_branch), json!(after.git_branch));
-        diff("git_worktree", json!(before.git_worktree), json!(after.git_worktree));
+        diff(
+            "is_milestone",
+            json!(before.is_milestone),
+            json!(after.is_milestone),
+        );
+        diff(
+            "git_branch",
+            json!(before.git_branch),
+            json!(after.git_branch),
+        );
+        diff(
+            "git_worktree",
+            json!(before.git_worktree),
+            json!(after.git_worktree),
+        );
         if !fields.is_empty() {
-            self.record(&self.actor, after, EventType::TaskUpdated, Value::Object(fields))?;
+            self.record(
+                &self.actor,
+                after,
+                EventType::TaskUpdated,
+                Value::Object(fields),
+            )?;
         }
         if before.priority != after.priority {
             let detail = json!({ "from": before.priority as i64, "to": after.priority as i64 });
