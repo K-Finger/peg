@@ -1,6 +1,6 @@
 // Shared fixtures for the integration tests in `tests/peg`. `ManualClock` replaces the
 // system clock so tests move time explicitly, and `Fx` bundles an in-memory database,
-// the clock, and a seeded `PEG` project behind repository accessors.
+// the clock, and a seeded `PEG` project behind repository and service accessors.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -8,6 +8,8 @@ use peg::agent::model::{Agent, RegisterAgent};
 use peg::agent::repository::AgentRepository;
 use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
+use peg::service::agent::AgentService;
+use peg::service::task::TaskService;
 use peg::task::model::{CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
@@ -78,6 +80,14 @@ impl Fx {
 
     pub fn tasks(&self) -> TaskRepository<'_> {
         TaskRepository::with_clock(&self.conn, &self.clock)
+    }
+
+    pub fn task_service(&self) -> TaskService<'_> {
+        TaskService::with_clock(&self.conn, &self.clock)
+    }
+
+    pub fn agent_service(&self) -> AgentService<'_> {
+        AgentService::with_clock(&self.conn, &self.clock)
     }
 
     /// Creates a medium-priority top-level task in the `PEG` project.

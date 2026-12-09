@@ -295,11 +295,6 @@ fn statements_failing_after_prepare_surface_as_database_errors() {
     let (a, b) = (fx.task("a"), fx.task("b"));
     let agent = fx.agent("agent");
 
-    // `BEGIN IMMEDIATE` fails inside a transaction the caller already opened.
-    fx.conn.execute_batch("BEGIN").unwrap();
-    let nested = fx.tasks().create(new_task(&fx.project.id, "t")).map(drop);
-    fx.conn.execute_batch("ROLLBACK").unwrap();
-
     // A view that raises while stepping fails the cycle check after it prepares.
     fx.conn
         .execute_batch(
@@ -312,7 +307,6 @@ fn statements_failing_after_prepare_surface_as_database_errors() {
     // IDs longer than SQLite's length limit fail to bind.
     fx.conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 8).unwrap();
     assert_database_errors(vec![
-        ("nested transaction", nested),
         ("cycle check", cycle_check),
         (
             "list_by_project",

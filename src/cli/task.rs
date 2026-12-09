@@ -8,8 +8,9 @@ use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
 use crate::error::{self, Error};
+use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{CreateTask, Priority, Task, TaskStatus, UpdateTask};
-use crate::task::repository::{DEFAULT_READY_LIMIT, TaskRepository};
+use crate::task::repository::DEFAULT_READY_LIMIT;
 
 /// Lease length when `claim` is not given `--lease`, in seconds.
 const DEFAULT_LEASE_SECS: i64 = 15 * 60;
@@ -153,13 +154,13 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     match cmd {
         TaskCommand::Create(args) => {
             let project = session.project()?;
-            // Resolve every prerequisite first so a bad key creates nothing.
             let prerequisites = args
                 .depends_on
                 .iter()
                 .map(|key| session.task(key))
                 .collect::<Result<Vec<_>, _>>()?;
-            let task = tasks.create(CreateTask {
+            let prerequisite_ids: Vec<&str> = prerequisites.iter().map(|t| t.id.as_str()).collect();
+            let input = CreateTask {
                 id: None,
                 project_id: project.id,
                 parent_task_id: None,
@@ -168,10 +169,8 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 acceptance_criteria: args.criteria,
                 priority: args.priority,
                 is_milestone: args.milestone,
-            })?;
-            for prerequisite in &prerequisites {
-                tasks.add_dependency(&task.id, &prerequisite.id)?;
-            }
+            };
+            let task = tasks.create(input, &prerequisite_ids)?;
             let view = TaskSummary::new(&names, &tasks, &task)?;
             session.emit(&view, || view.key.clone())
         }
@@ -281,10 +280,10 @@ fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliE
 }
 
 fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
-    let repo = session.tasks();
+    let service = session.tasks();
     let views = tasks
         .iter()
-        .map(|t| TaskSummary::new(names, &repo, t))
+        .map(|t| TaskSummary::new(names, &service, t))
         .collect::<error::Result<Vec<_>>>()?;
     session.emit(&views, || {
         views
@@ -302,13 +301,9 @@ fn print_detail(
     task: &Task,
     text: impl FnOnce(&TaskDetail) -> String,
 ) -> Result<(), CliError> {
-    let view = TaskDetail::load(names, &session.tasks(), task)?;
+    let tasks = session.tasks();
+    let view = TaskDetail::load(names, &tasks, tasks.context(task.clone())?)?;
     session.emit(&view, || text(&view))
-}
-
-/// Returns the status users see for `task`.
-fn shown_status(tasks: &TaskRepository, task: &Task) -> error::Result<TaskStatus> {
-    Ok(task.board_status(&tasks.list_dependencies(&task.id)?))
 }
 
 /// `TaskSummary` is one task in a list.
@@ -325,15 +320,19 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
-    fn new(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
-        Ok(Self {
+    fn new(names: &Names, tasks: &TaskService, task: &Task) -> error::Result<Self> {
+        Ok(Self::with_status(names, task, tasks.board_status(task)?))
+    }
+
+    fn with_status(names: &Names, task: &Task, status: TaskStatus) -> Self {
+        Self {
             key: names.key(task),
             title: task.title.clone(),
-            status: shown_status(tasks, task)?,
+            status,
             priority: task.priority.label(),
             assignee: names.assignee(task),
             milestone: task.is_milestone,
-        })
+        }
     }
 
     /// Formats a list line: `PEG-24   ready     P1  ACP event listener  (claude@devbox)`
@@ -381,26 +380,27 @@ struct TaskDetail {
 }
 
 impl TaskDetail {
-    fn load(names: &Names, tasks: &TaskRepository, task: &Task) -> error::Result<Self> {
-        let links = |list: Vec<Task>| -> error::Result<Vec<TaskLink>> {
+    fn load(names: &Names, tasks: &TaskService, context: TaskContext) -> error::Result<Self> {
+        let links = |list: &[Task]| -> error::Result<Vec<TaskLink>> {
             list.iter()
                 .map(|t| {
                     Ok(TaskLink {
                         key: names.key(t),
-                        status: shown_status(tasks, t)?,
+                        status: tasks.board_status(t)?,
                     })
                 })
                 .collect()
         };
+        let task = context.task;
         Ok(Self {
-            summary: TaskSummary::new(names, tasks, task)?,
-            description: task.description.clone(),
-            acceptance_criteria: task.acceptance_criteria.clone(),
-            depends_on: links(tasks.list_dependencies(&task.id)?)?,
-            blocks: links(tasks.list_dependents(&task.id)?)?,
+            summary: TaskSummary::with_status(names, &task, context.status),
+            depends_on: links(&context.prerequisites)?,
+            blocks: links(&context.dependents)?,
             lease_expires_at: task
                 .lease_expires_at
                 .filter(|_| task.status == TaskStatus::Active),
+            description: task.description,
+            acceptance_criteria: task.acceptance_criteria,
         })
     }
 

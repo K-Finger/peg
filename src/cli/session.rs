@@ -10,14 +10,15 @@ use serde::Serialize;
 
 use super::key::TaskKey;
 use super::{CliError, GlobalArgs};
-use crate::agent::model::{Agent, RegisterAgent};
+use crate::agent::model::Agent;
 use crate::agent::repository::AgentRepository;
 use crate::db;
-use crate::error::{self, Error};
+use crate::error;
 use crate::project::model::Project;
 use crate::project::repository::ProjectRepository;
+use crate::service::agent::AgentService;
+use crate::service::task::TaskService;
 use crate::task::model::Task;
-use crate::task::repository::TaskRepository;
 
 /// Database path under the home directory when `--db` is unset. One database per user
 /// lets a board span every project.
@@ -47,12 +48,12 @@ impl<'a> Session<'a> {
             }
         };
         let conn = db::open(&path.to_string_lossy())?;
-        TaskRepository::new(&conn).recover_expired_leases()?;
+        TaskService::new(&conn).recover_expired_leases()?;
         Ok(Self { global, conn })
     }
 
-    pub fn tasks(&self) -> TaskRepository<'_> {
-        TaskRepository::new(&self.conn)
+    pub fn tasks(&self) -> TaskService<'_> {
+        TaskService::new(&self.conn)
     }
 
     /// Returns the project `--project` names.
@@ -78,17 +79,7 @@ impl<'a> Session<'a> {
             .agent
             .as_deref()
             .ok_or(CliError::MissingOption("--agent"))?;
-        let agents = AgentRepository::new(&self.conn);
-        match agents.find_by_name(name) {
-            Err(Error::NotFound(_)) => Ok(agents.register(RegisterAgent {
-                name: name.to_owned(),
-                machine: machine_name(),
-                token_budget: None,
-                execution_limit: None,
-                capabilities: Vec::new(),
-            })?),
-            found => Ok(found?),
-        }
+        Ok(AgentService::new(&self.conn).find_or_register(name, &machine_name())?)
     }
 
     /// Prints `value` as JSON with `--json`, else the compact `text`.

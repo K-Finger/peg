@@ -209,11 +209,34 @@ pub(crate) fn first_row<T>(
 
 /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
 /// Taking the write lock up front serializes check-then-write sequences across connections.
+/// Inside an open transaction, such as a service composing several repository writes, `f`
+/// runs in a savepoint instead, so a failure undoes only its own writes.
 pub(crate) fn immediate<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return savepoint(conn, f);
+    }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let value = f()?;
     tx.commit()?;
     Ok(value)
+}
+
+/// Runs `f` in a savepoint of the open transaction, releasing it on success and rolling back
+/// to it on failure.
+fn savepoint<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    conn.execute_batch("SAVEPOINT nested")?;
+    match f() {
+        Ok(value) => {
+            conn.execute_batch("RELEASE nested")?;
+            Ok(value)
+        }
+        Err(e) => {
+            // SQLite may already have rolled back the whole transaction, as it does on a full
+            // disk, so the savepoint can be gone. `f`'s error explains the failure either way.
+            let _ = conn.execute_batch("ROLLBACK TO nested; RELEASE nested");
+            Err(e)
+        }
+    }
 }
 
 /// Returns a new UUIDv7 primary key, whose time-ordered prefix keeps B-tree inserts local.

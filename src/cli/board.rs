@@ -10,8 +10,8 @@ use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
 use crate::error;
 use crate::project::model::Project;
+use crate::service::task::TaskService;
 use crate::task::model::{Task, TaskStatus};
-use crate::task::repository::TaskRepository;
 use crate::tui::task_list::{TaskLink, TaskRow};
 use crate::tui::{self, Board, task_details::TaskDetail};
 
@@ -23,7 +23,7 @@ pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let board = Board::new(load(conn, &project)?);
     tui::run(board, || -> Result<_, CliError> {
         // Recovery commits on this connection, which `data_version` does not count.
-        let recovered = TaskRepository::new(conn).recover_expired_leases()? > 0;
+        let recovered = TaskService::new(conn).recover_expired_leases()? > 0;
         let current = data_version(conn)?;
         if current == version && !recovered {
             return Ok(None);
@@ -42,21 +42,22 @@ fn data_version(conn: &Connection) -> error::Result<i64> {
 /// stored status, since their prerequisites are not loaded.
 fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> {
     let names = Names::load(conn)?;
-    let repo = TaskRepository::new(conn);
-    let tasks = repo.list_by_project(&project.id)?;
-    let mut prerequisites: HashMap<String, Vec<Task>> = HashMap::new();
-    for task in &tasks {
-        let mut deps = repo.list_dependencies(&task.id)?;
-        deps.sort_by_key(Task::is_finished);
-        prerequisites.insert(task.id.clone(), deps);
+    let mut contexts = TaskService::new(conn).project_contexts(&project.id)?;
+    for context in &mut contexts {
+        context.prerequisites.sort_by_key(Task::is_finished);
     }
-    let statuses: HashMap<String, TaskStatus> = tasks
+    let statuses: HashMap<&str, TaskStatus> = contexts
         .iter()
-        .map(|task| (task.id.clone(), task.board_status(&prerequisites[&task.id])))
+        .map(|c| (c.task.id.as_str(), c.status))
         .collect();
 
     let label = |task: &Task| names.short_key(task, &project.id);
-    let status = |task: &Task| statuses.get(&task.id).copied().unwrap_or(task.status);
+    let status = |task: &Task| {
+        statuses
+            .get(task.id.as_str())
+            .copied()
+            .unwrap_or(task.status)
+    };
     let row = |task: &Task, waiting_on: Vec<TaskLink>| TaskRow {
         id: label(task),
         title: task.title.clone(),
@@ -65,10 +66,11 @@ fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> 
         waiting_on,
     };
     // Rows for this project's tasks, each listing its unfinished prerequisites.
-    let rows: HashMap<String, TaskRow> = tasks
+    let rows: HashMap<&str, TaskRow> = contexts
         .iter()
-        .map(|task| {
-            let waiting_on = prerequisites[&task.id]
+        .map(|c| {
+            let waiting_on = c
+                .prerequisites
                 .iter()
                 .filter(|dep| !dep.is_finished())
                 .map(|dep| TaskLink {
@@ -76,22 +78,22 @@ fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> 
                     status: status(dep),
                 })
                 .collect();
-            (task.id.clone(), row(task, waiting_on))
+            (c.task.id.as_str(), row(&c.task, waiting_on))
         })
         .collect();
     // A task from another project gets a row without its prerequisites.
     let row_of = |task: &Task| {
-        rows.get(&task.id)
+        rows.get(task.id.as_str())
             .cloned()
             .unwrap_or_else(|| row(task, Vec::new()))
     };
 
-    tasks
+    let details = contexts
         .iter()
-        .map(|task| {
-            let own = label(task);
-            let blocking = repo
-                .list_dependents(&task.id)?
+        .map(|c| {
+            let own = label(&c.task);
+            let blocking = c
+                .dependents
                 .iter()
                 .map(|dependent| {
                     let mut row = row_of(dependent);
@@ -99,14 +101,15 @@ fn load(conn: &Connection, project: &Project) -> error::Result<Vec<TaskDetail>> 
                     row
                 })
                 .collect();
-            Ok(TaskDetail {
-                row: rows[&task.id].clone(),
-                priority: task.priority,
-                description: task.description.clone(),
-                acceptance_criteria: task.acceptance_criteria.clone(),
-                dependencies: prerequisites[&task.id].iter().map(row_of).collect(),
+            TaskDetail {
+                row: rows[c.task.id.as_str()].clone(),
+                priority: c.task.priority,
+                description: c.task.description.clone(),
+                acceptance_criteria: c.task.acceptance_criteria.clone(),
+                dependencies: c.prerequisites.iter().map(row_of).collect(),
                 blocking,
-            })
+            }
         })
-        .collect()
+        .collect();
+    Ok(details)
 }
