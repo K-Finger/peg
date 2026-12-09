@@ -109,7 +109,8 @@ impl TaskDetails {
     /// Moves the cursor over `detail`'s selectable lines, staying put at either end.
     pub fn move_cursor(&mut self, motion: Motion, detail: &TaskDetail) {
         let lines = self.lines(detail);
-        let current = self.state.selected().unwrap_or(0);
+        // A reload can shrink the details before the next draw clamps the cursor.
+        let current = self.state.selected().unwrap_or(0).min(lines.len());
         let target = match motion {
             Motion::Next => (current + 1..lines.len()).find(|&i| lines[i].selectable()),
             Motion::Previous => (0..current).rev().find(|&i| lines[i].selectable()),
