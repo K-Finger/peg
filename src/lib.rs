@@ -2,6 +2,7 @@
 // The binary in `main.rs` and the integration tests in `tests/peg` depend on this crate.
 
 pub mod agent;
+pub mod cli;
 pub mod db;
 pub mod error;
 pub mod project;
