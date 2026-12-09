@@ -55,7 +55,7 @@ Commands:
 
 Options:
       --json       Emit JSON instead of compact text
-      --db <PATH>  Path to the database file [env: PEG_DB=]
+      --db <PATH>  Path to the database file [default: ~/.peg/peg.db] [env: PEG_DB=]
   -h, --help       Print help
   -V, --version    Print version
 ```
@@ -153,8 +153,8 @@ You wrote no error handling for this. `TaskRef` has a required `key: TaskKey` fi
 Compare it with a command that parses fine but isn't built yet:
 
 ```
-$ peg task list
-error: `peg task list` is not implemented yet
+$ peg serve
+error: `peg serve` is not implemented yet
 $ echo $?
 1
 ```
@@ -197,7 +197,7 @@ pub json: bool,
 ### Example 7: Environment variables as a fallback
 
 ```
---db <PATH>  Path to the database file [env: PEG_DB=]
+--db <PATH>  Path to the database file [default: ~/.peg/peg.db] [env: PEG_DB=]
 ```
 
 ```rust
@@ -205,7 +205,7 @@ pub json: bool,
 pub db: Option<PathBuf>,
 ```
 
-Resolution order is: the flag on the command line, then the `PEG_DB` env var, then `None`. So these are equivalent:
+Resolution order is: the flag on the command line, then the `PEG_DB` env var, then `None`, which `open_db` in `mod.rs` turns into `~/.peg/peg.db`. So these are equivalent:
 
 ```
 peg --db ./work.db task list
@@ -330,7 +330,7 @@ There are three kinds of variant, and they map to three situations:
 - **Wraps an `Args` struct** (`Serve(ServeArgs)`): a leaf command with arguments.
 - **Wraps another `Subcommand` enum** (`Task(TaskCommand)`): a group with more commands under it. This needs `#[command(subcommand)]`.
 
-**`CliError`** is the error type, built with `thiserror`. It has `Peg(#[from] crate::error::Error)`, which wraps any error from the core library using `?`, and `NotImplemented`, which is the placeholder used by every stub today. `main` only needs to know about this one type.
+**`CliError`** is the error type, built with `thiserror`. It has `Peg(#[from] crate::error::Error)`, which wraps any error from the core library using `?`, and `NotImplemented`, which `serve` and `connect` still return. `main` only needs to know about this one type.
 
 **`run()`** is the dispatcher, a single `match` that forwards to the right module:
 
@@ -368,15 +368,15 @@ The header comment in `mod.rs` states the payoff: *adding a command touches one 
 
 That is all. `mod.rs` only changes when you add a brand-new top-level group.
 
-### What is real and what is a stub
+### How a handler works
 
-Every handler currently returns `Err(CliError::NotImplemented(...))`. The CLI **surface** is finished: parsing, help, errors, global flags and the env var all work. What is missing is the body of each `run`, which will call the repositories in `src/project/`, `src/task/` and `src/db.rs`. That is why `GlobalArgs` is already passed everywhere as `_global`: the leading underscore silences the unused warning until handlers start reading `--json` and `--db`.
-
-The same shape will hold when it fills in:
+Every command except `serve` and `connect` is wired to the repositories. A handler follows one shape:
 
 ```
 clap parses  ->  cli::run dispatches  ->  handler calls repository  ->  handler prints (text or --json)
 ```
+
+The helpers at the bottom of `mod.rs` do the shared steps: `open_db` finds the database, `project` resolves `--project`, `find_task` turns a `TaskKey` into a task, `agent` looks up `--agent` and registers it on first use, and `emit` prints either compact text or JSON.
 
 The CLI layer stays thin. It translates between text and typed values, and the domain logic stays in the library crates below it.
 

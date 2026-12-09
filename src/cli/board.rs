@@ -6,9 +6,8 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::{CliError, GlobalArgs};
+use super::{CliError, GlobalArgs, open_db, project};
 use crate::agent::repository::AgentRepository;
-use crate::db;
 use crate::error;
 use crate::project::repository::ProjectRepository;
 use crate::task::model::{Task, TaskStatus};
@@ -17,12 +16,8 @@ use crate::tui::task_list::{TaskRef, TaskRow};
 use crate::tui::{self, Board, task_details::TaskDetail};
 
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
-    let path = global.db.as_ref().ok_or(CliError::MissingOption("--db"))?;
-    let prefix = global
-        .project
-        .as_deref()
-        .ok_or(CliError::MissingOption("--project"))?;
-    let conn = db::open(&path.to_string_lossy())?;
+    let conn = open_db(global)?;
+    let prefix = &project(&conn, global)?.prefix;
     let mut version = data_version(&conn)?;
     let board = Board::new(load(&conn, prefix)?);
     tui::run(board, || -> Result<_, CliError> {
