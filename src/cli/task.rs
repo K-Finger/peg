@@ -171,27 +171,27 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 is_milestone: args.milestone,
             };
             let task = tasks.create(input, &prerequisite_ids)?;
-            let view = TaskSummary::new(&names, &tasks, &task)?;
+            let view = TaskSummary::with_status(&names, &task, task.board_status(&prerequisites));
             session.emit(&view, || view.key.clone())
         }
         TaskCommand::List => {
             let list = tasks.list_by_project(&session.project()?.id)?;
-            print_list(&session, &names, &list)
+            print_list(&session, &tasks, &names, &list)
         }
         TaskCommand::Ready => {
             let ready = tasks.list_ready(&session.project()?.id, DEFAULT_READY_LIMIT)?;
-            print_list(&session, &names, &ready)
+            print_list(&session, &tasks, &names, &ready)
         }
         TaskCommand::Show(r) => {
             let task = session.task(&r.key)?;
-            print_detail(&session, &names, &task, TaskDetail::text)
+            print_detail(&session, &tasks, &names, &task, TaskDetail::text)
         }
         TaskCommand::Depend(args) => {
             let task = session.task(&args.task)?;
             let prerequisite = session.task(&args.depends_on)?;
             tasks.add_dependency(&task.id, &prerequisite.id)?;
             let (waiter, waited) = (names.key(&task), names.key(&prerequisite));
-            print_detail(&session, &names, &task, |_| {
+            print_detail(&session, &tasks, &names, &task, |_| {
                 format!("{waiter} waits for {waited}")
             })
         }
@@ -200,14 +200,14 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
             let me = session.agent()?;
             names.remember(&me);
             let task = tasks.claim(&task.id, &me.id, args.lease)?;
-            print_detail(&session, &names, &task, |view| {
+            print_detail(&session, &tasks, &names, &task, |view| {
                 let key = &view.summary.key;
                 format!("{key} claimed by {} for {}s", me.name, args.lease)
             })
         }
         TaskCommand::Done(r) => {
-            let task = finish(&session, &mut names, session.task(&r.key)?)?;
-            print_detail(&session, &names, &task, |view| {
+            let task = finish(&session, &tasks, &mut names, session.task(&r.key)?)?;
+            print_detail(&session, &tasks, &names, &task, |view| {
                 format!("{} done", view.summary.key)
             })
         }
@@ -224,7 +224,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                     ..Default::default()
                 },
             )?;
-            print_detail(&session, &names, &task, |view| view.summary.line())
+            print_detail(&session, &tasks, &names, &task, |view| view.summary.line())
         }
         TaskCommand::Status(args) => {
             let task = session.task(&args.key)?;
@@ -233,7 +233,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 ..Default::default()
             };
             let task = tasks.update(&task.id, update)?;
-            print_detail(&session, &names, &task, |view| view.summary.line())
+            print_detail(&session, &tasks, &names, &task, |view| view.summary.line())
         }
         TaskCommand::Undepend(args) => {
             let task = session.task(&args.task)?;
@@ -243,7 +243,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
                 let msg = format!("{waiter} does not depend on {waited}");
                 return Err(Error::NotFound(msg).into());
             }
-            print_detail(&session, &names, &task, |_| {
+            print_detail(&session, &tasks, &names, &task, |_| {
                 format!("{waiter} no longer waits for {waited}")
             })
         }
@@ -260,8 +260,12 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
 
 /// Marks `task` done. Only the holding `--agent` may finish an active task; any other task
 /// is set done directly, which is how a human closes work or signs off a milestone.
-fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliError> {
-    let tasks = session.tasks();
+fn finish(
+    session: &Session,
+    tasks: &TaskService,
+    names: &mut Names,
+    task: Task,
+) -> Result<Task, CliError> {
     if task.status != TaskStatus::Active {
         let done = UpdateTask {
             status: Some(TaskStatus::Done),
@@ -279,11 +283,15 @@ fn finish(session: &Session, names: &mut Names, task: Task) -> Result<Task, CliE
     Ok(tasks.complete(lease)?)
 }
 
-fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), CliError> {
-    let service = session.tasks();
+fn print_list(
+    session: &Session,
+    service: &TaskService,
+    names: &Names,
+    tasks: &[Task],
+) -> Result<(), CliError> {
     let views = tasks
         .iter()
-        .map(|t| TaskSummary::new(names, &service, t))
+        .map(|t| TaskSummary::new(names, service, t))
         .collect::<error::Result<Vec<_>>>()?;
     session.emit(&views, || {
         views
@@ -297,12 +305,12 @@ fn print_list(session: &Session, names: &Names, tasks: &[Task]) -> Result<(), Cl
 /// Prints `task`'s details as JSON with `--json`, else as `text` renders them.
 fn print_detail(
     session: &Session,
+    tasks: &TaskService,
     names: &Names,
     task: &Task,
     text: impl FnOnce(&TaskDetail) -> String,
 ) -> Result<(), CliError> {
-    let tasks = session.tasks();
-    let view = TaskDetail::load(names, &tasks, tasks.context(task.clone())?)?;
+    let view = TaskDetail::load(names, tasks, tasks.context(task.clone())?)?;
     session.emit(&view, || text(&view))
 }
 
