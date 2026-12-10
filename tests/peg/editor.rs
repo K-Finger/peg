@@ -222,6 +222,52 @@ fn editor_settings_split_like_git_reads_them() {
     assert_eq!(parse("   "), None);
 }
 
+/// A directory laid out like VS Code's `bin`: a Git Bash script `code` beside `code.cmd`,
+/// which edits the file it is given.
+fn vs_code_bin() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("code"), "#!/usr/bin/env sh\nexit 1\n").unwrap();
+    fs::write(
+        dir.path().join("code.cmd"),
+        "@echo off\r\necho edited by code.cmd> \"%~1\"\r\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn a_program_with_an_extension_is_found_as_written() {
+    let dir = vs_code_bin();
+    let cmd = dir.path().join("code.cmd");
+    assert_eq!(
+        peg::editor::find_program(cmd.to_str().unwrap()),
+        Some(cmd.clone())
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_a_bare_editor_path_runs_its_cmd_not_the_shell_script_beside_it() {
+    let dir = vs_code_bin();
+    let bare = dir.path().join("code");
+    assert_eq!(
+        peg::editor::find_program(bare.to_str().unwrap()),
+        Some(dir.path().join("code.cmd"))
+    );
+
+    let file = dir.path().join("task.md");
+    fs::write(&file, "before").unwrap();
+    let editor = Editor {
+        program: bare.to_str().unwrap().to_owned(),
+        args: Vec::new(),
+    };
+    editor.open(&file).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap().trim(),
+        "edited by code.cmd"
+    );
+}
+
 // Saving the result
 
 #[test]

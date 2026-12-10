@@ -262,11 +262,12 @@ fn git_editor() -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Finds `program` as a path or on `PATH`. On Windows it also tries the extensions a shell
-/// would, so settings such as `...\bin\code` reach `code.cmd`.
-fn find_program(program: &str) -> Option<PathBuf> {
-    let extensions: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
+/// Finds `program` as a path or on `PATH`. On Windows a name without an extension gets the
+/// ones a shell would try, and never itself: VS Code's `...\bin\code`, which Git's
+/// `core.editor` names, is a shell script for Git Bash beside the `code.cmd` Windows runs.
+pub fn find_program(program: &str) -> Option<PathBuf> {
+    let extensions: &[&str] = if cfg!(windows) && Path::new(program).extension().is_none() {
+        &[".exe", ".cmd", ".bat"]
     } else {
         &[""]
     };
