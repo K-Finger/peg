@@ -26,7 +26,6 @@ ratatui = "0.29"
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tempfile = "3"
-textwrap = { version = "0.16", default-features = false }
 # `unicode-width` pads and truncates board columns by terminal width, as ratatui measures them.
 unicode-width = "0.2"
 

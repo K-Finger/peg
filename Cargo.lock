@@ -540,7 +540,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "textwrap",
  "thiserror",
  "toml",
  "unicode-width 0.2.0",
@@ -861,12 +860,6 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "textwrap"
-version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
 
 [[package]]
 name = "thiserror"

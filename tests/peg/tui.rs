@@ -259,7 +259,7 @@ fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
 // Details panel
 
 #[test]
-fn details_header_puts_id_and_status_over_title_with_assignee_right_then_priority() {
+fn details_header_puts_id_and_status_left_of_assignee_and_priority_over_title() {
     let mut d = detail(row(24, BoardStatus::Ready));
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
@@ -267,18 +267,43 @@ fn details_header_puts_id_and_status_over_title_with_assignee_right_then_priorit
     assert!(screen[0].contains("[2]-Task Details"));
     let top = inner(&screen[1]);
     assert!(top.starts_with("#24  Ready"), "{top}");
-    assert!(top.ends_with("Unassigned"), "{top}");
+    assert!(top.ends_with(" Unassigned  High Priority"), "{top}");
     assert_eq!(inner(&screen[2]), "ACP event listener");
-    assert_eq!(inner(&screen[3]), "");
-    assert_eq!(inner(&screen[4]), "High Priority");
+    assert_eq!(inner(&screen[3]), "", "{screen:#?}");
 }
 
 #[test]
-fn details_right_aligns_the_assignee_name() {
+fn details_right_aligns_the_assignee_name_and_priority() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude@devbox".into());
     let screen = render_details(&d, 50, 6);
-    assert!(screen[1].ends_with(" claude@devbox │"), "{}", screen[1]);
+    assert!(
+        screen[1].ends_with(" claude@devbox  Medium Priority │"),
+        "{}",
+        screen[1]
+    );
+}
+
+#[test]
+fn details_shortens_the_priority_then_cuts_a_long_assignee_to_fit() {
+    let mut d = detail(row(8, BoardStatus::Active));
+    d.row.assignee = Some("claude-opus@a-very-long-hostname".into());
+    // 40 columns leave 36 inside: "#8  In Progress" takes 15, a space 1, "Medium" 6, the
+    // gap before it 2, which leaves the name 12.
+    let screen = render_details(&d, 40, 6);
+    assert_eq!(
+        inner(&screen[1]),
+        "#8  In Progress claude-opus…  Medium",
+        "{screen:#?}"
+    );
+
+    d.row.assignee = Some("codex".into());
+    let screen = render_details(&d, 40, 6);
+    assert_eq!(inner(&screen[1]), "#8  In Progress        codex  Medium");
+
+    // Too narrow for any of the name, the priority alone stays.
+    let screen = render_details(&d, 26, 6);
+    assert_eq!(inner(&screen[1]), "#8  In Progress Medium");
 }
 
 #[test]
@@ -295,7 +320,8 @@ fn details_colors_priority_by_level() {
         let mut panel = TaskDetails::new();
         panel.show(Some(&d));
         let buffer = draw(40, 6, |f| panel.render(f, f.area(), Some(&d), true));
-        assert_eq!(buffer[(2, 4)].fg, color, "{priority:?}");
+        // The priority ends the top line, before the padding and border.
+        assert_eq!(buffer[(37, 1)].fg, color, "{priority:?}");
     }
 }
 
@@ -614,6 +640,24 @@ fn new_task_prompt_draws_centered_over_the_panels_and_edits_its_text() {
 }
 
 #[test]
+fn new_task_prompt_grows_to_show_a_long_title() {
+    let mut b = three_section_board();
+    press(
+        &mut b,
+        "jjnone two three four five six seven eight nine ten eleven",
+    );
+    let screen = render_board(&mut b, 100, 12);
+    // The prompt is 50 columns wide, leaving 45 for its text.
+    assert!(screen[4].contains("New task in Ready"), "{screen:#?}");
+    assert!(
+        screen[5].contains("│ one two three four five six seven eight nine "),
+        "{screen:#?}"
+    );
+    assert!(screen[6].contains("│ ten eleven"), "{screen:#?}");
+    assert!(screen[7].contains('╰'), "{screen:#?}");
+}
+
+#[test]
 fn blank_enter_keeps_the_prompt_and_esc_closes_it_without_quitting() {
     let mut b = three_section_board();
     press(&mut b, "jjn ");
@@ -873,21 +917,59 @@ fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
     );
 }
 
-#[test]
-fn r_renames_the_selected_task_starting_from_its_title() {
-    let mut b = three_section_board();
-    press(&mut b, "jjr");
-    let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("Rename #2"), "{screen:#?}");
-    assert!(screen[5].contains("Task 2"), "{screen:#?}");
+/// Whether `screen` shows the details panel renaming a task.
+fn renaming(screen: &[String]) -> bool {
+    screen.iter().any(|l| l.contains("Enter: save"))
+}
 
-    // Keys that would quit or move type into the prompt instead.
+#[test]
+fn r_renames_the_selected_task_in_place_starting_from_its_title() {
+    let mut b = three_section_board();
+    press(&mut b, "jj");
+    let before = render_board(&mut b, 100, 12);
+    press(&mut b, "r");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(renaming(&screen), "{screen:#?}");
+    assert!(
+        !screen.iter().any(|l| l.contains("Rename")),
+        "no floating prompt: {screen:#?}"
+    );
+    // The title stays where the details panel shows it, and so does everything else.
+    assert_eq!(screen[4..11], before[4..11], "{screen:#?}");
+
+    // Keys that would quit or move type into the title instead.
     press(&mut b, "!q");
     assert_eq!(
         press_enter(&mut b),
         edit("#2", TaskEdit::Title("Task 2!q".into()))
     );
     assert!(!b.should_quit());
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!renaming(&screen), "renaming ended: {screen:#?}");
+}
+
+#[test]
+fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
+    let mut b = three_section_board();
+    press(&mut b, "r");
+    press(&mut b, " with a much longer name that keeps going");
+    let screen = render_board(&mut b, 100, 12);
+    // The details panel is 42 columns wide, leaving 38 for the title.
+    let details = |y: usize| screen[y].split("││").nth(1).unwrap_or_default();
+    assert!(details(4).contains("#1"), "{screen:#?}");
+    assert_eq!(
+        inner(details(5)),
+        "Task 1 with a much longer name that",
+        "{screen:#?}"
+    );
+    assert_eq!(inner(details(6)), "keeps going", "{screen:#?}");
+    assert_eq!(
+        press_enter(&mut b),
+        edit(
+            "#1",
+            TaskEdit::Title("Task 1 with a much longer name that keeps going".into())
+        )
+    );
 }
 
 #[test]
@@ -911,7 +993,7 @@ fn rename_edits_at_the_cursor() {
 }
 
 #[test]
-fn rename_keeps_its_prompt_open_on_blank_text() {
+fn rename_keeps_editing_on_blank_text_and_esc_cancels() {
     let mut b = three_section_board();
     press(&mut b, "r");
     for _ in "Task 1".chars() {
@@ -919,10 +1001,22 @@ fn rename_keeps_its_prompt_open_on_blank_text() {
     }
     assert_eq!(press_enter(&mut b), None);
     let screen = render_board(&mut b, 100, 12);
-    assert!(
-        screen.iter().any(|l| l.contains("Rename #1")),
-        "{screen:#?}"
-    );
+    assert!(renaming(&screen), "{screen:#?}");
+
+    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
+    assert!(!b.should_quit());
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!renaming(&screen), "{screen:#?}");
+    assert!(screen[5].contains("Task 1"), "{screen:#?}");
+}
+
+#[test]
+fn renaming_to_the_same_title_sends_nothing() {
+    let mut b = three_section_board();
+    press(&mut b, "r ");
+    assert_eq!(press_enter(&mut b), None);
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!renaming(&screen), "{screen:#?}");
 }
 
 #[test]

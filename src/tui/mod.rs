@@ -23,7 +23,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::editor::{self, TaskText};
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
 use prompt::{Edit, Prompt};
-use task_details::{TaskDetail, TaskDetails};
+use task_details::{Editing, TaskDetail, TaskDetails};
 use task_list::TaskList;
 use text_area::TextArea;
 use widgets::{status_color, status_label};
@@ -131,8 +131,6 @@ enum Purpose {
     NewTask(BoardStatus),
     /// Deletes the task once confirmed.
     DeleteTask(String),
-    /// Sets the title to the submitted text.
-    Rename(String),
     /// Sets the priority whose rank key was pressed.
     Reprioritize(String),
     /// Sets the status whose key was pressed.
@@ -154,7 +152,6 @@ impl Purpose {
                 });
             }
             Self::DeleteTask(key) => return Some(Command::DeleteTask { key }),
-            Self::Rename(key) => (key, TaskEdit::Title(text)),
             Self::Reprioritize(key) => {
                 let rank = PRIORITY_KEYS.find(text.as_str())?;
                 (key, TaskEdit::Priority(Priority::ALL[rank]))
@@ -167,8 +164,31 @@ impl Purpose {
     }
 }
 
-/// Keys the details panel shows while editing.
+/// Keys the details panel shows while editing the description and criteria.
 const EDIT_HINT: &str = " Tab: box  Ctrl+S: save  Esc: cancel ";
+/// Keys the details panel shows while renaming.
+const RENAME_HINT: &str = " Enter: save  Esc: cancel ";
+
+/// [`InPlace`] is text being edited in the details panel, where it is shown.
+enum InPlace {
+    /// The title of the task with key `key`, which `started` held when renaming began.
+    Title {
+        key: String,
+        started: String,
+        title: TextArea,
+    },
+    Text(TextEdit),
+}
+
+impl InPlace {
+    /// Returns the key of the task being edited.
+    fn key(&self) -> &str {
+        match self {
+            Self::Title { key, .. } => key,
+            Self::Text(edit) => &edit.key,
+        }
+    }
+}
 
 /// [`TextEdit`] is a task's description and criteria being edited in the details panel.
 struct TextEdit {
@@ -232,7 +252,7 @@ pub struct Board {
     /// The open prompt, which takes every key until submitted or canceled.
     input: Option<(Prompt, Purpose)>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
-    editing: Option<TextEdit>,
+    editing: Option<InPlace>,
     /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
@@ -328,30 +348,35 @@ impl Board {
             self.details
                 .render(frame, right, detail, self.focus == Focus::Details);
         }
-        if let Some((prompt, _)) = &self.input {
+        if let Some((prompt, _)) = &mut self.input {
             prompt.render(frame, frame.area());
         }
     }
 
     /// Draws the details panel while its text is edited, looking as it does otherwise: the
-    /// same header, boxes, and rows, with the edited box outlined and the keys in the border.
+    /// same header, boxes, and rows, with the edited text in the focus color and the keys in
+    /// the border.
     fn draw_editing(&mut self, frame: &mut Frame, area: Rect) {
         let Some(editing) = &mut self.editing else {
             return;
         };
-        let Some(detail) = self.data.iter().find(|d| d.row.key == editing.key) else {
+        let Some(detail) = self.data.iter().find(|d| d.row.key == editing.key()) else {
             // A reload dropped the task; saving will report it.
             self.details.render(frame, area, None, true);
             return;
         };
-        self.details.render_editing(
-            frame,
-            area,
-            detail,
-            &mut editing.boxes,
-            editing.focused,
-            EDIT_HINT,
-        );
+        let (editing, hint) = match editing {
+            InPlace::Title { title, .. } => (Editing::Title(title), RENAME_HINT),
+            InPlace::Text(edit) => (
+                Editing::Text {
+                    boxes: &mut edit.boxes,
+                    focused: edit.focused,
+                },
+                EDIT_HINT,
+            ),
+        };
+        self.details
+            .render_editing(frame, area, detail, editing, hint);
     }
 
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
@@ -362,7 +387,7 @@ impl Board {
     /// for its new status.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some((prompt, _)) = &mut self.input {
-            let edit = prompt.handle_key(key.code);
+            let edit = prompt.handle_key(key);
             if edit == Edit::Editing {
                 return None;
             }
@@ -382,8 +407,10 @@ impl Board {
             }
             return purpose.command(text);
         }
-        if self.editing.is_some() {
-            return self.handle_editing_key(key);
+        match &self.editing {
+            Some(InPlace::Title { .. }) => return self.handle_rename_key(key),
+            Some(InPlace::Text(_)) => return self.handle_editing_key(key),
+            None => {}
         }
         let chord = self.pending.take();
         match key.code {
@@ -458,18 +485,25 @@ impl Board {
             description: detail.description.clone(),
             acceptance_criteria: detail.acceptance_criteria.clone(),
         };
-        self.editing = Some(TextEdit::new(detail.row.key.clone(), started));
+        self.editing = Some(InPlace::Text(TextEdit::new(
+            detail.row.key.clone(),
+            started,
+        )));
     }
 
     /// Applies a key to the text being edited. Ctrl+S saves both boxes, Esc cancels and asks
     /// first when that would lose changes, Tab and Shift+Tab switch boxes, and the focused box
     /// takes every other key.
     fn handle_editing_key(&mut self, key: KeyEvent) -> Option<Command> {
-        let editing = self.editing.as_mut()?;
+        let Some(InPlace::Text(editing)) = &mut self.editing else {
+            return None;
+        };
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('s') if control => {
-                let editing = self.editing.take()?;
+                let Some(InPlace::Text(editing)) = self.editing.take() else {
+                    return None;
+                };
                 if !editing.changed() {
                     return None;
                 }
@@ -499,14 +533,45 @@ impl Board {
         None
     }
 
-    /// Opens a prompt holding the selected task's title. A section header has no task.
+    /// Starts editing the selected task's title where the details panel shows it, with the
+    /// cursor at its end. A section header has no task to rename.
     fn open_rename(&mut self) {
         let Some(row) = self.tasks.selected() else {
             return;
         };
-        let label = format!("Rename {}", row.label);
-        let prompt = Prompt::edit(label, status_color(row.status), row.title.clone());
-        self.input = Some((prompt, Purpose::Rename(row.key.clone())));
+        self.editing = Some(InPlace::Title {
+            key: row.key.clone(),
+            started: row.title.clone(),
+            title: TextArea::new(&row.title),
+        });
+    }
+
+    /// Applies a key to the title being edited. Enter saves it trimmed, unless it is blank,
+    /// which keeps editing; Esc cancels; the title takes every other key.
+    fn handle_rename_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let Some(InPlace::Title { title, .. }) = &mut self.editing else {
+            return None;
+        };
+        match key.code {
+            KeyCode::Enter => {
+                let text = title.text().trim().to_owned();
+                if text.is_empty() {
+                    return None;
+                }
+                let Some(InPlace::Title { key, started, .. }) = self.editing.take() else {
+                    return None;
+                };
+                return (text != started).then_some(Command::EditTask {
+                    key,
+                    edit: TaskEdit::Title(text),
+                });
+            }
+            KeyCode::Esc => self.editing = None,
+            _ => {
+                title.handle_key(key);
+            }
+        }
+        None
     }
 
     /// Asks a single-key question about the selected task, labeled `verb` and its ID, with

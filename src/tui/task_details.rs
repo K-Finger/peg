@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
 
-use super::text_area::{Layout, TextArea};
+use super::text_area::TextArea;
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
 
@@ -21,8 +21,6 @@ use super::view::TaskRow;
 const HEADING: Color = Color::LightBlue;
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
-/// Prefixes whose wrapped lines indent to align with the text after them.
-const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
 
 /// [`Kind`] is what a [`DetailLine`] holds. The cursor rests only on text and task rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,16 +169,15 @@ impl TaskDetails {
         frame.render_stateful_widget(list, body, &mut self.state);
     }
 
-    /// Draws the panel as [`TaskDetails::render`] does while `boxes` (the description and
-    /// criteria) are edited: the same lines in the same places, the box at `focused` outlined
-    /// in the focus color with the terminal cursor in it, and `hint` in the bottom border.
+    /// Draws the panel as [`TaskDetails::render`] does while `editing` changes some of its
+    /// text: the same lines in the same places, the edited text in the focus color with the
+    /// terminal cursor in it, and `hint` in the bottom border.
     pub fn render_editing(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         detail: &TaskDetail,
-        boxes: &mut [TextArea; 2],
-        focused: usize,
+        editing: Editing,
         hint: &str,
     ) {
         let block =
@@ -188,19 +185,36 @@ impl TaskDetails {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
-        let page = body.height as usize;
-        let layouts = boxes
-            .each_mut()
-            .map(|b| b.layout(box_room(body.width), page));
-        let (lines, line, column) = build_edit_lines(detail, body.width, &layouts, focused);
+        let (width, page) = (body.width, body.height as usize);
+        let (lines, line, column) = match editing {
+            Editing::Title(title) => {
+                let layout = title.layout(width as usize, page);
+                let rows = title_lines(layout.rows, Some(FOCUS));
+                let (lines, _) = assemble(detail, width, rows, shown_boxes(detail, width));
+                // The title starts on the line after the ID and status.
+                (lines, 1 + layout.cursor.0, layout.cursor.1)
+            }
+            Editing::Text { boxes, focused } => {
+                let layouts = boxes.each_mut().map(|b| b.layout(box_room(width), page));
+                let boxes = [0, 1].map(|i| {
+                    let color = (i == focused).then_some(FOCUS);
+                    boxed(BOX_TITLES[i], layouts[i].rows.clone(), width, color)
+                });
+                let title = shown_title(detail, width);
+                let (lines, starts) = assemble(detail, width, title, boxes);
+                let (row, column) = layouts[focused].cursor;
+                // The box's text starts on the line after its top border, and its border and
+                // padding come before the text.
+                (lines, starts[focused] + 1 + row, 2 + column)
+            }
+        };
         // Selecting the cursor line, with no highlight, scrolls the list to keep it in view.
         self.editing.select(Some(line));
         let items: Vec<ListItem> = lines.into_iter().map(|l| ListItem::new(l.line)).collect();
         frame.render_stateful_widget(List::new(items), body, &mut self.editing);
         let y = line.saturating_sub(self.editing.offset());
         if y < body.height as usize {
-            // The box's border and padding come before the text.
-            let x = body.x + 2 + column as u16;
+            let x = body.x + column as u16;
             frame.set_cursor_position(Position::new(x, body.y + y as u16));
         }
     }
@@ -211,51 +225,71 @@ impl TaskDetails {
     }
 }
 
+/// [`Editing`] is the text of a task being changed in the details panel.
+pub enum Editing<'a> {
+    Title(&'a mut TextArea),
+    /// The description and criteria, with the index of the box taking keys. Both boxes show
+    /// even when empty, so either can be filled in.
+    Text {
+        boxes: &'a mut [TextArea; 2],
+        focused: usize,
+    },
+}
+
 /// Titles of the boxes holding a task's text, description first.
 const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
 /// Lays out the whole panel for an inner width of `width` columns.
 fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
+    let title = shown_title(detail, width);
+    assemble(detail, width, title, shown_boxes(detail, width)).0
+}
+
+/// Wraps the title as renaming does, so starting to rename moves nothing.
+fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
+    let rows = TextArea::new(&detail.row.title)
+        .layout(width as usize, 1)
+        .rows;
+    title_lines(rows, None)
+}
+
+/// Draws the title's rows bold, in `color` if given.
+fn title_lines(rows: Vec<String>, color: Option<Color>) -> Vec<DetailLine> {
+    rows.into_iter()
+        .map(|row| {
+            let line = Line::from(row).bold();
+            DetailLine::text(match color {
+                Some(color) => line.fg(color),
+                None => line,
+            })
+        })
+        .collect()
+}
+
+/// Boxes the description and criteria as stored, leaving out an empty one.
+fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine>; 2] {
     let texts = [&detail.description, &detail.acceptance_criteria];
-    let boxes = [0, 1].map(|i| {
+    [0, 1].map(|i| {
         let text = texts[i].as_deref().map(str::trim).unwrap_or_default();
         if text.is_empty() {
             return Vec::new();
         }
         let rows = TextArea::new(text).layout(box_room(width), 1).rows;
         boxed(BOX_TITLES[i], rows, width, None)
-    });
-    assemble(detail, width, boxes).0
+    })
 }
 
-/// Lays out the panel as [`build_lines`] does, with `layouts` in its boxes and the box at
-/// `focused` drawn focused. Both boxes show even when empty, so either can be filled in.
-/// Returns the lines with the cursor's line and column.
-fn build_edit_lines(
-    detail: &TaskDetail,
-    width: u16,
-    layouts: &[Layout; 2],
-    focused: usize,
-) -> (Vec<DetailLine>, usize, usize) {
-    let boxes = [0, 1].map(|i| {
-        let color = (i == focused).then_some(FOCUS);
-        boxed(BOX_TITLES[i], layouts[i].rows.clone(), width, color)
-    });
-    let (lines, starts) = assemble(detail, width, boxes);
-    let (row, column) = layouts[focused].cursor;
-    // The box's text starts on the line after its top border.
-    (lines, starts[focused] + 1 + row, column)
-}
-
-/// Puts the header, the description box, the dependency and blocking rows, and the criteria
-/// box in order, a blank line before each, skipping any that is empty. Returns the lines and
-/// the index of each box's top border.
+/// Puts the ID, status, assignee, and priority over `title`, then the description box, the
+/// dependency and blocking rows, and the criteria box, a blank line before each, skipping any
+/// that is empty. Returns the lines and the index of each box's top border.
 fn assemble(
     detail: &TaskDetail,
     width: u16,
+    title: Vec<DetailLine>,
     [description, criteria]: [Vec<DetailLine>; 2],
 ) -> (Vec<DetailLine>, [usize; 2]) {
-    let mut lines = header(&detail.row, detail.priority, width);
+    let mut lines = vec![top_line(&detail.row, detail.priority, width)];
+    lines.extend(title);
     let mut starts = [0; 2];
     let sections = [
         (Some(0), description),
@@ -336,35 +370,43 @@ fn boxed(title: &str, rows: Vec<String>, width: u16, color: Option<Color>) -> Ve
     lines
 }
 
-/// Lays out the ID, status, and assignee, then the wrapped title and the priority.
-fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
+/// Lays out the ID and status on the left, and the assignee then the priority on the right.
+/// When they do not fit, the priority drops the word "Priority", then the assignee is cut
+/// short, and only a panel too narrow for even that leaves the assignee out.
+fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine {
     let color = status_color(row.status);
-    let left = vec![
+    let mut line = vec![
         Span::raw(row.label.clone()).fg(color),
         Span::raw("  "),
         Span::raw(status_label(row.status)).fg(color),
     ];
-    let left_width: usize = left.iter().map(Span::width).sum();
-    let room = (width as usize).saturating_sub(left_width + 1);
-    let assignee = match &row.assignee {
-        Some(name) => Span::raw(truncate(name, room)),
-        None => Span::raw(truncate("Unassigned", room)).fg(Color::DarkGray),
+    let width = width as usize;
+    let left: usize = line.iter().map(Span::width).sum();
+    let room = width.saturating_sub(left + 1);
+    let name = row.assignee.as_deref().unwrap_or("Unassigned");
+    let level = priority_name(priority);
+    let long = format!("{level} Priority");
+    let label = if name.width() + 2 + long.width() <= room {
+        long
+    } else {
+        truncate(level, room)
     };
-    let gap = (width as usize).saturating_sub(left_width + assignee.width());
-    let mut top = left;
-    top.extend([Span::raw(" ".repeat(gap)), assignee]);
-
-    let mut lines = vec![DetailLine::text(top)];
-    lines.extend(
-        wrap(&row.title, width as usize)
-            .into_iter()
-            .map(|title| DetailLine::text(Line::from(title).bold())),
-    );
-    lines.push(DetailLine::blank());
-    lines.push(DetailLine::text(
-        Line::from(priority_label(priority)).fg(priority_color(priority)),
-    ));
-    lines
+    let mut right = Vec::new();
+    let name_room = room.saturating_sub(label.width() + 2);
+    // Less room than a character and its `…` would name nobody.
+    if name_room >= 2 {
+        let name = Span::raw(truncate(name, name_room));
+        right.push(match row.assignee {
+            Some(_) => name,
+            None => name.fg(Color::DarkGray),
+        });
+        right.push(Span::raw("  "));
+    }
+    right.push(Span::raw(label).fg(priority_color(priority)));
+    let used = left + right.iter().map(Span::width).sum::<usize>();
+    line.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    line.extend(right);
+    DetailLine::text(line)
 }
 
 /// Builds selectable dependency rows that retain the target task key.
@@ -374,12 +416,12 @@ fn task_rows(rows: &[TaskRow], width: u16, waiting_prefix: &str) -> Vec<DetailLi
         .collect()
 }
 
-fn priority_label(priority: Priority) -> &'static str {
+fn priority_name(priority: Priority) -> &'static str {
     match priority {
-        Priority::Urgent => "Urgent Priority",
-        Priority::High => "High Priority",
-        Priority::Medium => "Medium Priority",
-        Priority::Low => "Low Priority",
+        Priority::Urgent => "Urgent",
+        Priority::High => "High",
+        Priority::Medium => "Medium",
+        Priority::Low => "Low",
     }
 }
 
@@ -390,23 +432,4 @@ fn priority_color(priority: Priority) -> Color {
         Priority::Medium => Color::Yellow,
         Priority::Low => Color::DarkGray,
     }
-}
-
-/// Word-wraps `text` to `width` columns, giving bullets and checkboxes a hanging indent.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    text.lines()
-        .flat_map(|line| {
-            let hang = HANGING_PREFIXES
-                .iter()
-                .find(|prefix| line.starts_with(*prefix))
-                .map_or(0, |prefix| prefix.len());
-            let indent = " ".repeat(if hang * 2 < width { hang } else { 0 });
-            let options = textwrap::Options::new(width).subsequent_indent(&indent);
-            textwrap::wrap(line.trim_end(), options)
-                .into_iter()
-                .map(|line| line.into_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
