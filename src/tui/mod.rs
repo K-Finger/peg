@@ -171,7 +171,7 @@ impl Purpose {
 /// Names of the boxes the details panel edits, in [`TextEdit::boxes`] order.
 const EDIT_BOXES: [&str; 2] = ["Description", "Acceptance Criteria"];
 /// Keys the details panel shows while editing.
-const EDIT_HINT: &str = " Tab: switch box   Ctrl+S: save   Esc: cancel ";
+const EDIT_HINT: &str = " Tab: box  Ctrl+S: save  Esc: cancel ";
 
 /// [`TextEdit`] is a task's description and criteria being edited in the details panel.
 struct TextEdit {
@@ -316,15 +316,17 @@ impl Board {
         if let Some(error) = &self.error {
             frame.render_widget(Line::from(error.clone()).fg(Color::Red), status);
         }
-        if self.editing.is_some() {
-            self.draw_editing(frame, panels);
+        let [left, right] = Layout::horizontal([
+            Constraint::Percentage(TASKS_PERCENT),
+            Constraint::Percentage(100 - TASKS_PERCENT),
+        ])
+        .areas(panels);
+        let editing = self.editing.is_some();
+        self.tasks
+            .render(frame, left, self.focus == Focus::Tasks && !editing);
+        if editing {
+            self.draw_editing(frame, right);
         } else {
-            let [left, right] = Layout::horizontal([
-                Constraint::Percentage(TASKS_PERCENT),
-                Constraint::Percentage(100 - TASKS_PERCENT),
-            ])
-            .areas(panels);
-            self.tasks.render(frame, left, self.focus == Focus::Tasks);
             let detail = find_detail(&self.data, &self.tasks);
             self.details
                 .render(frame, right, detail, self.focus == Focus::Details);
@@ -334,14 +336,14 @@ impl Board {
         }
     }
 
-    /// Draws the details panel across the whole board while its text is edited: the task's
-    /// ID, status, and title, then a box each for the description and criteria.
+    /// Draws the details panel, in its usual place, while its text is edited: the task's ID,
+    /// status, and title, then a box each for the description and criteria.
     fn draw_editing(&mut self, frame: &mut Frame, area: Rect) {
         let Some(editing) = &mut self.editing else {
             return;
         };
-        let block = panel("[2]-Task Details ─ editing", true)
-            .title_bottom(Line::from(EDIT_HINT).fg(Color::DarkGray));
+        let block =
+            panel("[2]-Task Details", true).title_bottom(Line::from(EDIT_HINT).fg(Color::DarkGray));
         let body = block.inner(area);
         frame.render_widget(block, area);
         let [heading, description, criteria] = Layout::vertical([

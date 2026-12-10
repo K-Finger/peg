@@ -715,26 +715,26 @@ fn saved(description: Option<&str>, criteria: Option<&str>) -> Option<Command> {
     )
 }
 
+/// Whether `screen` shows the details panel's edit boxes.
+fn editing(screen: &[String]) -> bool {
+    screen.iter().any(|l| l.contains("╭ Description"))
+}
+
 #[test]
-fn e_edits_the_description_in_place_across_the_whole_board() {
+fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
     let mut b = described_board();
+    let before = render_board(&mut b, 100, 20);
     press(&mut b, "e");
     let screen = render_board(&mut b, 100, 20);
-    assert!(
-        screen[3].contains("[2]-Task Details ─ editing"),
-        "{screen:#?}"
-    );
-    assert!(
-        !screen.iter().any(|l| l.contains("[1]-Tasks")),
+    assert!(editing(&screen), "{screen:#?}");
+    // Both panels keep their place and size.
+    assert!(screen[3].starts_with("╭[1]-Tasks"), "{screen:#?}");
+    assert_eq!(
+        char_column(&screen[3], "╭[2]-Task Details"),
+        char_column(&before[3], "╭[2]-Task Details"),
         "{screen:#?}"
     );
     assert!(screen.iter().any(|l| l.contains("Task 1")), "{screen:#?}");
-    assert!(
-        screen
-            .iter()
-            .any(|l| l.contains("Description") && l.contains('╭')),
-        "{screen:#?}"
-    );
     assert!(
         screen.iter().any(|l| l.contains("Old description")),
         "{screen:#?}"
@@ -754,10 +754,7 @@ fn e_edits_the_description_in_place_across_the_whole_board() {
         saved(Some("Old description qjd\nmore"), Some("- [ ] old"))
     );
     let screen = render_board(&mut b, 100, 20);
-    assert!(
-        screen.iter().any(|l| l.contains("[1]-Tasks")),
-        "editing ended"
-    );
+    assert!(!editing(&screen), "editing ended: {screen:#?}");
 }
 
 #[test]
@@ -791,10 +788,7 @@ fn saving_or_leaving_without_changes_sends_nothing() {
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     assert!(!b.should_quit(), "Esc ended the edit, not the board");
     let screen = render_board(&mut b, 100, 20);
-    assert!(
-        screen.iter().any(|l| l.contains("[1]-Tasks")),
-        "{screen:#?}"
-    );
+    assert!(!editing(&screen), "{screen:#?}");
 }
 
 #[test]
@@ -821,10 +815,7 @@ fn esc_after_changes_asks_before_discarding_them() {
     press_code(&mut b, KeyCode::Esc);
     press(&mut b, "y");
     let screen = render_board(&mut b, 100, 20);
-    assert!(
-        screen.iter().any(|l| l.contains("[1]-Tasks")),
-        "{screen:#?}"
-    );
+    assert!(!editing(&screen), "{screen:#?}");
     assert_eq!(b.handle_key(ctrl('s')), None, "nothing left to save");
 }
 
@@ -833,7 +824,7 @@ fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
     let mut b = three_section_board();
     press(&mut b, "ke");
     let screen = render_board(&mut b, 100, 12);
-    assert!(!screen.iter().any(|l| l.contains("editing")), "{screen:#?}");
+    assert!(!editing(&screen), "{screen:#?}");
 
     press(&mut b, "jr");
     assert_eq!(press_code(&mut b, KeyCode::Char('e')), None, "e types");
