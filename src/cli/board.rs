@@ -74,21 +74,19 @@ impl Source for Database<'_> {
                         priority: Some(priority),
                         ..Default::default()
                     },
-                    TaskEdit::Description(description) => UpdateTask {
-                        description: Some(description),
-                        ..Default::default()
-                    },
-                    TaskEdit::Criteria(criteria) => UpdateTask {
-                        acceptance_criteria: Some(criteria),
+                    TaskEdit::Status(status) => UpdateTask {
+                        status: Some(status),
                         ..Default::default()
                     },
                 };
+                // A new status moves the task to another section, which the cursor follows.
+                let moved = update.status.is_some();
                 self.db
                     .tasks()
                     .update(&key, update)
                     .map_err(|e| self.explain(e))?;
                 self.version = None;
-                return Ok(None);
+                return Ok(moved.then_some(key));
             }
             Command::CreateTask { title, status } => {
                 let input = CreateTask {

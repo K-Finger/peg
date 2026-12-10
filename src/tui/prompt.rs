@@ -1,9 +1,9 @@
 //! [`Prompt`] draws the floating text field or single-key question used by
-//! [`Board`](super::Board) for task creation, editing, and deletion. The board routes key presses
-//! to the prompt until the user accepts or cancels.
+//! [`Board`](super::Board) to create, rename, reprioritize, move, and delete tasks. The board
+//! routes key presses to the prompt until the user accepts or cancels.
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::Line;
@@ -14,16 +14,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const MODAL_PERCENT: u16 = 50;
 const MODAL_MIN_WIDTH: u16 = 30;
 const MODAL_MAX_WIDTH: u16 = 72;
-/// Most text lines a multi-line prompt shows before scrolling to its end.
-const MAX_LINES: u16 = 8;
 
 /// [`Edit`] is what a key did to a prompt.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Edit {
     /// The prompt stays open.
     Editing,
-    /// Enter submitted this text, trimmed and empty only when the prompt allows it, or a key
-    /// answered a question with that key as lowercase text.
+    /// Enter submitted this text, trimmed and never empty, or a key answered a question with
+    /// that key as lowercase text.
     Submit(String),
     /// Esc, or `n` on a confirmation, closed the prompt.
     Cancel,
@@ -31,20 +29,15 @@ pub enum Edit {
 
 /// Body of a confirmation prompt, which takes no text.
 const CONFIRM_HINT: &str = "y: yes   n: no";
-/// Bottom border of a multi-line prompt.
-const MULTILINE_HINT: &str = " Enter: save   Alt+Enter: new line   Esc: cancel ";
 
-/// [`Mode`] is what a prompt accepts.
-enum Mode {
-    /// Typed text. `required` keeps blank text from submitting; `multiline` lets Alt+Enter
-    /// and Ctrl+J start a new line.
-    Text { required: bool, multiline: bool },
-    /// One of `keys`, listed by `hint`. A confirmation also cancels on `n`.
-    Keys {
-        hint: &'static str,
-        keys: &'static str,
-        confirm: bool,
-    },
+/// [`Question`] is a prompt answered by a single key instead of text.
+struct Question {
+    /// The answer keys and what each does, shown as the body.
+    hint: &'static str,
+    /// Keys that submit, matched without case.
+    keys: &'static str,
+    /// Also cancels on `n`.
+    confirm: bool,
 }
 
 /// [`Prompt`] is a label and the text typed after it, or a single-key question.
@@ -52,50 +45,39 @@ pub struct Prompt {
     label: String,
     color: Color,
     text: String,
-    mode: Mode,
+    /// Byte offset of the cursor in `text`, always on a character boundary.
+    cursor: usize,
+    question: Option<Question>,
 }
 
 impl Prompt {
-    /// Opens an empty one-line text prompt with the supplied label and border color.
+    /// Opens an empty text prompt with the supplied label and border color.
     pub fn new(label: String, color: Color) -> Self {
         Self::edit(label, color, String::new())
     }
 
-    /// Opens a one-line text prompt holding `text`, which blank text cannot replace.
+    /// Opens a text prompt holding `text`, with the cursor at its end.
     pub fn edit(label: String, color: Color, text: String) -> Self {
         Self {
             label,
             color,
+            cursor: text.len(),
             text,
-            mode: Mode::Text {
-                required: true,
-                multiline: false,
-            },
-        }
-    }
-
-    /// Opens a multi-line text prompt holding `text`. Submitting blank text clears it.
-    pub fn multiline(label: String, color: Color, text: String) -> Self {
-        Self {
-            mode: Mode::Text {
-                required: false,
-                multiline: true,
-            },
-            ..Self::edit(label, color, text)
+            question: None,
         }
     }
 
     /// Opens a yes/no question with the supplied label and border color.
     pub fn confirm(label: String, color: Color) -> Self {
-        Self::keys(label, color, CONFIRM_HINT, "y", true)
+        Self::question(label, color, CONFIRM_HINT, "y", true)
     }
 
     /// Opens a question answered by one of `keys`, which `hint` lists.
     pub fn choose(label: String, color: Color, hint: &'static str, keys: &'static str) -> Self {
-        Self::keys(label, color, hint, keys, false)
+        Self::question(label, color, hint, keys, false)
     }
 
-    fn keys(
+    fn question(
         label: String,
         color: Color,
         hint: &'static str,
@@ -103,87 +85,90 @@ impl Prompt {
         confirm: bool,
     ) -> Self {
         Self {
-            mode: Mode::Keys {
+            question: Some(Question {
                 hint,
                 keys,
                 confirm,
-            },
+            }),
             ..Self::new(label, color)
         }
     }
 
-    /// Types, deletes, submits, or cancels. Enter on blank text keeps a required prompt open.
-    /// A question submits on one of its keys, cancels on Esc, and ignores other keys.
-    pub fn handle_key(&mut self, key: KeyEvent) -> Edit {
-        let (required, multiline) = match self.mode {
-            Mode::Text {
-                required,
-                multiline,
-            } => (required, multiline),
-            Mode::Keys { keys, confirm, .. } => {
-                return match key.code {
-                    KeyCode::Esc => Edit::Cancel,
-                    KeyCode::Char(c) if keys.contains(c.to_ascii_lowercase()) => {
-                        Edit::Submit(c.to_ascii_lowercase().to_string())
-                    }
-                    KeyCode::Char('n' | 'N') if confirm => Edit::Cancel,
-                    _ => Edit::Editing,
-                };
-            }
-        };
-        // Terminals send Ctrl+J for a newline where they cannot report Alt+Enter.
-        let newline = (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::ALT))
-            || (key.code == KeyCode::Char('j') && key.modifiers.contains(KeyModifiers::CONTROL));
-        match key.code {
-            _ if newline => {
-                if multiline {
-                    self.text.push('\n');
+    /// Types at the cursor, moves it, deletes around it, submits, or cancels. Enter on blank
+    /// text keeps the prompt open. A question submits on one of its keys, cancels on Esc,
+    /// and ignores other keys.
+    pub fn handle_key(&mut self, code: KeyCode) -> Edit {
+        if let Some(question) = &self.question {
+            return match code {
+                KeyCode::Esc => Edit::Cancel,
+                KeyCode::Char(c) if question.keys.contains(c.to_ascii_lowercase()) => {
+                    Edit::Submit(c.to_ascii_lowercase().to_string())
                 }
-            }
+                KeyCode::Char('n' | 'N') if question.confirm => Edit::Cancel,
+                _ => Edit::Editing,
+            };
+        }
+        match code {
             KeyCode::Esc => return Edit::Cancel,
             KeyCode::Enter => {
                 let text = self.text.trim();
-                if !(required && text.is_empty()) {
+                if !text.is_empty() {
                     return Edit::Submit(text.to_owned());
                 }
             }
             KeyCode::Backspace => {
-                self.text.pop();
+                if let Some(start) = self.previous_boundary() {
+                    self.text.drain(start..self.cursor);
+                    self.cursor = start;
+                }
             }
-            KeyCode::Char(c) => self.text.push(c),
+            KeyCode::Delete => {
+                if let Some(end) = self.next_boundary() {
+                    self.text.drain(self.cursor..end);
+                }
+            }
+            KeyCode::Left => self.cursor = self.previous_boundary().unwrap_or(self.cursor),
+            KeyCode::Right => self.cursor = self.next_boundary().unwrap_or(self.cursor),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            KeyCode::Char(c) => {
+                self.text.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
             _ => {}
         }
         Edit::Editing
     }
 
+    /// Returns the start of the character before the cursor.
+    fn previous_boundary(&self) -> Option<usize> {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+    }
+
+    /// Returns the end of the character after the cursor.
+    fn next_boundary(&self) -> Option<usize> {
+        let c = self.text[self.cursor..].chars().next()?;
+        Some(self.cursor + c.len_utf8())
+    }
+
     /// Draws the prompt as a floating box centered over `area`, titled by the label, with
-    /// the terminal cursor after the text. Text wider or taller than the box shows its end.
-    /// A question shows its answer keys and no cursor.
+    /// the terminal cursor at the text cursor. Text wider than the box scrolls to keep the
+    /// cursor in view. A question shows its answer keys and no cursor.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let width = ((u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16)
             .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
             .min(area.width);
-        let rows: Vec<&str> = self.text.split('\n').collect();
-        let multiline = matches!(
-            self.mode,
-            Mode::Text {
-                multiline: true,
-                ..
-            }
-        );
-        let text_height = if multiline {
-            (rows.len() as u16).clamp(1, MAX_LINES)
-        } else {
-            1
-        };
-        let height = (text_height + 2).min(area.height);
+        let height = 3.min(area.height);
         let modal = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
             width,
             height,
         );
-        let mut block = Block::bordered()
+        let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(self.color))
             .padding(Padding::horizontal(1))
@@ -192,26 +177,18 @@ impl Prompt {
                     .fg(self.color)
                     .bold(),
             );
-        if multiline {
-            block = block.title_bottom(Line::from(MULTILINE_HINT).fg(Color::DarkGray));
-        }
         frame.render_widget(Clear, modal);
-        if let Mode::Keys { hint, .. } = self.mode {
-            frame.render_widget(Paragraph::new(hint).block(block), modal);
+        if let Some(question) = &self.question {
+            frame.render_widget(Paragraph::new(question.hint).block(block), modal);
             return;
         }
         let body = block.inner(modal);
         let room = body.width.saturating_sub(1) as usize;
-        let skip = rows.len().saturating_sub(body.height.max(1) as usize);
-        let shown: Vec<&str> = rows[skip..]
-            .iter()
-            .map(|row| tail_columns(row, room))
-            .collect();
-        let last = shown.last().copied().unwrap_or_default();
-        let cursor_y = body.y + (shown.len() as u16).saturating_sub(1);
-        let lines: Vec<Line> = shown.into_iter().map(Line::from).collect();
-        frame.render_widget(Paragraph::new(lines).block(block), modal);
-        frame.set_cursor_position(Position::new(body.x + last.width() as u16, cursor_y));
+        let before = tail_columns(&self.text[..self.cursor], room);
+        let after = head_columns(&self.text[self.cursor..], room - before.width());
+        let shown = format!("{before}{after}");
+        frame.render_widget(Paragraph::new(shown).block(block), modal);
+        frame.set_cursor_position(Position::new(body.x + before.width() as u16, body.y));
     }
 }
 
@@ -222,6 +199,18 @@ fn tail_columns(text: &str, width: usize) -> &str {
         used += c.width().unwrap_or(0);
         if used > width {
             return &text[i + c.len_utf8()..];
+        }
+    }
+    text
+}
+
+/// Returns the longest prefix of `text` that fits in `width` columns.
+fn head_columns(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += c.width().unwrap_or(0);
+        if used > width {
+            return &text[..i];
         }
     }
     text
