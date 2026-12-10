@@ -306,9 +306,10 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     d.acceptance_criteria = Some("[ ] It works".into());
     d.blocking = vec![row(2, BoardStatus::Blocked)];
     let screen = render_details(&d, 50, 16);
+    // A heading is a line of its own or the title in a box's top border.
     let headings: Vec<&str> = screen
         .iter()
-        .map(|l| inner(l))
+        .map(|l| inner(l).trim_matches(|c| "╭╮─ ".contains(c)))
         .filter(|l| {
             [
                 "Description",
@@ -328,16 +329,45 @@ fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
     d.row.title = "Consume and normalize every agent event".into();
     d.description = Some("- one two three four five six".into());
     let screen = render_details(&d, 30, 14);
-    // 30 columns leave 26 inside.
+    // 30 columns leave 26 inside the panel, and 22 inside the description's box.
     assert_eq!(inner(&screen[2]), "Consume and normalize");
     assert_eq!(inner(&screen[3]), "every agent event");
     let bullet = screen.iter().position(|l| l.contains("- one")).unwrap();
-    assert_eq!(inner(&screen[bullet]), "- one two three four five");
-    assert!(
-        screen[bullet + 1].starts_with("│   six"),
-        "{}",
-        screen[bullet + 1]
+    assert_eq!(
+        screen[bullet],
+        boxed_row("- one two three four"),
+        "{screen:#?}"
     );
+    assert_eq!(screen[bullet + 1], boxed_row("  five six"), "{screen:#?}");
+}
+
+#[test]
+fn details_draws_the_description_and_criteria_in_boxes() {
+    let mut d = detail(row(1, BoardStatus::Ready));
+    d.description = Some("Does a thing.".into());
+    d.acceptance_criteria = Some("- [ ] It works".into());
+    let screen = render_details(&d, 30, 14);
+    let top = screen
+        .iter()
+        .position(|l| l.contains("╭ Description"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    // Each box spans the panel's 26 inner columns and holds 22 columns of text.
+    assert_eq!(
+        screen[top],
+        format!("│ ╭ Description {}╮ │", "─".repeat(11))
+    );
+    assert_eq!(screen[top + 1], boxed_row("Does a thing."));
+    assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
+    assert_eq!(
+        screen[top + 4],
+        format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
+    );
+    assert_eq!(screen[top + 5], boxed_row("- [ ] It works"));
+}
+
+/// A text row inside a box in a 30-column details panel.
+fn boxed_row(text: &str) -> String {
+    format!("│ │ {text:<22} │ │")
 }
 
 #[test]
@@ -717,7 +747,7 @@ fn saved(description: Option<&str>, criteria: Option<&str>) -> Option<Command> {
 
 /// Whether `screen` shows the details panel's edit boxes.
 fn editing(screen: &[String]) -> bool {
-    screen.iter().any(|l| l.contains("╭ Description"))
+    screen.iter().any(|l| l.contains("Ctrl+S: save"))
 }
 
 #[test]

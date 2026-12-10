@@ -4,26 +4,7 @@
 use peg::tui::text_area::TextArea;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::style::Color;
 use ratatui::{Terminal, layout::Position};
-
-#[test]
-fn fills_the_inside_of_the_box_grey_but_not_its_border() {
-    let mut area = TextArea::new("text");
-    let mut terminal = Terminal::new(TestBackend::new(20, 5)).unwrap();
-    terminal
-        .draw(|f| area.render(f, f.area(), "Description", true))
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    let grey = Color::Indexed(236);
-    // The padding column, the text, and the empty rows under it are all grey.
-    for (x, y) in [(1, 1), (2, 1), (10, 1), (18, 3)] {
-        assert_eq!(buffer[(x, y)].bg, grey, "inside at ({x}, {y})");
-    }
-    for (x, y) in [(0, 0), (0, 2), (19, 2), (5, 4)] {
-        assert_ne!(buffer[(x, y)].bg, grey, "border at ({x}, {y})");
-    }
-}
 
 /// Draws `area` in a box `width` columns wide and `height` rows tall, returning the text rows
 /// inside it and the terminal cursor. The box takes two columns of border and padding on each

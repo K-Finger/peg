@@ -8,6 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
 use super::Motion;
+use unicode_width::UnicodeWidthStr;
+
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
 
@@ -16,6 +18,8 @@ use super::view::TaskRow;
 
 /// Color of section headings.
 const HEADING: Color = Color::LightBlue;
+/// Color of the border around the description and criteria, as on an unfocused edit box.
+const BOX_BORDER: Color = Color::DarkGray;
 /// Prefixes whose wrapped lines indent to align with the text after them.
 const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
 
@@ -173,24 +177,71 @@ impl TaskDetails {
 /// Lays out the whole panel for an inner width of `width` columns.
 fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
     let mut lines = header(&detail.row, detail.priority, width);
-    let mut section = |title: &str, body: Vec<DetailLine>| {
-        if body.is_empty() {
-            return;
-        }
+    let sections = [
+        boxed("Description", detail.description.as_deref(), width),
+        headed("Dependencies", task_rows(&detail.dependencies, width, "← ")),
+        headed(
+            "Blocking",
+            task_rows(&detail.blocking, width, "also needs "),
+        ),
+        boxed(
+            "Acceptance Criteria",
+            detail.acceptance_criteria.as_deref(),
+            width,
+        ),
+    ];
+    for section in sections.into_iter().filter(|s| !s.is_empty()) {
         lines.push(DetailLine::blank());
-        lines.push(DetailLine::heading(title));
-        lines.extend(body);
-    };
-    section("Description", text(detail.description.as_deref(), width));
-    section("Dependencies", task_rows(&detail.dependencies, width, "← "));
-    section(
-        "Blocking",
-        task_rows(&detail.blocking, width, "also needs "),
-    );
-    section(
-        "Acceptance Criteria",
-        text(detail.acceptance_criteria.as_deref(), width),
-    );
+        lines.extend(section);
+    }
+    lines
+}
+
+/// Puts a heading over `body`, or returns nothing when `body` is empty.
+fn headed(title: &str, body: Vec<DetailLine>) -> Vec<DetailLine> {
+    if body.is_empty() {
+        return body;
+    }
+    std::iter::once(DetailLine::heading(title))
+        .chain(body)
+        .collect()
+}
+
+/// Draws `body` wrapped inside a box titled `title`, like the edit view's boxes,
+/// or returns nothing when `body` is empty. The text lines take the cursor; the borders do not.
+fn boxed(title: &str, body: Option<&str>, width: u16) -> Vec<DetailLine> {
+    let body = body.map(str::trim).unwrap_or_default();
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let width = width as usize;
+    // Border and padding take two columns on each side.
+    let room = width.saturating_sub(4).max(1);
+    let border = |s: String| Span::raw(s).fg(BOX_BORDER);
+    let top = Line::from(vec![
+        border("╭ ".into()),
+        Span::raw(title.to_owned()).fg(HEADING).bold(),
+        border(format!(
+            " {}╮",
+            "─".repeat(width.saturating_sub(title.width() + 4))
+        )),
+    ]);
+    let mut lines = vec![DetailLine {
+        kind: Kind::Heading,
+        line: top,
+    }];
+    lines.extend(wrap(body, room).into_iter().map(|text| {
+        let gap = room.saturating_sub(text.width());
+        DetailLine::text(Line::from(vec![
+            border("│".into()),
+            Span::raw(format!(" {text}{} ", " ".repeat(gap))),
+            border("│".into()),
+        ]))
+    }));
+    lines.push(DetailLine {
+        kind: Kind::Blank,
+        line: Line::from(border(format!("╰{}╯", "─".repeat(width.saturating_sub(2))))),
+    });
     lines
 }
 
@@ -223,18 +274,6 @@ fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
         Line::from(priority_label(priority)).fg(priority_color(priority)),
     ));
     lines
-}
-
-/// Wraps an optional description or acceptance criteria to the available column width.
-fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
-    let body = body.map(str::trim).unwrap_or_default();
-    if body.is_empty() {
-        return Vec::new();
-    }
-    wrap(body, width as usize)
-        .into_iter()
-        .map(DetailLine::text)
-        .collect()
 }
 
 /// Builds selectable dependency rows that retain the target task key.
