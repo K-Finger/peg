@@ -16,6 +16,11 @@ const DESCRIPTION: &str = "<!-- peg: description -->";
 const CRITERIA: &str = "<!-- peg: acceptance criteria -->";
 /// Starts the lines Peg writes for the user, which reading the file back skips.
 const NOTE: &str = "<!-- peg:";
+/// Environment variables naming the user's editor, strongest first: one for Peg alone, then
+/// the two every terminal tool reads.
+pub const EDITOR_VARIABLES: [&str; 3] = ["PEG_EDITOR", "VISUAL", "EDITOR"];
+/// Editors that run in a terminal, in the order [`Editor::choose`] looks for them.
+pub const TERMINAL_EDITORS: [&str; 4] = ["nvim", "vim", "nano", "vi"];
 
 /// [`TaskText`] is the part of a task edited as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,29 +179,39 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// Picks the editor as Git does: `$VISUAL`, then `$EDITOR`, then `git config
-    /// core.editor`, then the first of `nvim`, `vim`, `vi` on the path, then Notepad on
-    /// Windows.
+    /// Picks the editor for this machine, as [`Editor::choose`] describes.
     pub fn resolve() -> Self {
-        let configured = ["VISUAL", "EDITOR"]
+        let variables = EDITOR_VARIABLES.map(|var| std::env::var(var).ok());
+        Self::choose(variables, |name| find_program(name).is_some(), git_editor)
+    }
+
+    /// Picks the editor. A choice the user made wins: the first of `variables`
+    /// ([`EDITOR_VARIABLES`]) that is set. Without one, the first of [`TERMINAL_EDITORS`] that
+    /// is `installed`, then the `git_editor` setting, then Notepad on Windows or `vi`
+    /// elsewhere. Git's setting is a choice for commit messages, often made by an installer,
+    /// and a terminal editor opens in the board's own terminal where a GUI editor such as VS
+    /// Code would take the user to another window.
+    pub fn choose(
+        variables: [Option<String>; 3],
+        installed: impl Fn(&str) -> bool,
+        git_editor: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        let bare = |program: &str| Self {
+            program: program.to_owned(),
+            args: Vec::new(),
+        };
+        variables
             .iter()
-            .filter_map(|var| std::env::var(var).ok())
-            .chain(git_editor())
-            .find_map(|command| Self::parse(&command));
-        configured.unwrap_or_else(|| {
-            let found = ["nvim", "vim", "vi"]
-                .iter()
-                .find(|name| find_program(name).is_some());
-            let program = match found {
-                Some(name) => name.to_string(),
-                None if cfg!(windows) => "notepad".into(),
-                None => "vi".into(),
-            };
-            Self {
-                program,
-                args: Vec::new(),
-            }
-        })
+            .flatten()
+            .find_map(|command| Self::parse(command))
+            .or_else(|| {
+                TERMINAL_EDITORS
+                    .iter()
+                    .find(|name| installed(name))
+                    .map(|name| bare(name))
+            })
+            .or_else(|| git_editor().and_then(|command| Self::parse(&command)))
+            .unwrap_or_else(|| bare(if cfg!(windows) { "notepad" } else { "vi" }))
     }
 
     /// Splits an editor setting such as `"C:\Program Files\Code\code" --wait` into a program

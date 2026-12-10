@@ -235,6 +235,76 @@ fn vs_code_bin() -> tempfile::TempDir {
     dir
 }
 
+const VS_CODE: &str = r#""C:\Programs\Microsoft VS Code\bin\code" --wait"#;
+
+/// The program `Editor::choose` picks with `installed` editors on the path.
+fn chosen(variables: [Option<&str>; 3], installed: &[&str], git: Option<&str>) -> String {
+    Editor::choose(
+        variables.map(|v| v.map(str::to_owned)),
+        |name| installed.contains(&name),
+        || git.map(str::to_owned),
+    )
+    .program
+}
+
+#[test]
+fn peg_editor_wins_over_visual_and_editor() {
+    assert_eq!(
+        chosen(
+            [Some("nano"), Some("hx"), Some("vim")],
+            &["nvim"],
+            Some(VS_CODE)
+        ),
+        "nano"
+    );
+    // So someone who sets VISUAL to a GUI editor can still pick a terminal one for Peg.
+    assert_eq!(
+        chosen([Some("nvim"), Some(VS_CODE), None], &[], None),
+        "nvim"
+    );
+}
+
+#[test]
+fn visual_then_editor_win_over_everything_installed() {
+    let all = ["nvim", "nano"];
+    assert_eq!(
+        chosen([None, Some("hx"), Some("nano")], &all, Some(VS_CODE)),
+        "hx"
+    );
+    assert_eq!(
+        chosen([None, None, Some("nano")], &all, Some(VS_CODE)),
+        "nano"
+    );
+    // A blank variable counts as unset.
+    assert_eq!(
+        chosen([None, Some("  "), None], &all, Some(VS_CODE)),
+        "nvim"
+    );
+}
+
+#[test]
+fn a_terminal_editor_wins_over_gits_gui_editor() {
+    assert_eq!(
+        chosen([None, None, None], &["vim", "nvim"], Some(VS_CODE)),
+        "nvim"
+    );
+    assert_eq!(
+        chosen([None, None, None], &["nano", "vi"], Some(VS_CODE)),
+        "nano"
+    );
+    assert_eq!(chosen([None, None, None], &["vi"], Some(VS_CODE)), "vi");
+}
+
+#[test]
+fn gits_editor_serves_only_when_no_terminal_editor_is_installed() {
+    assert_eq!(
+        chosen([None, None, None], &[], Some(VS_CODE)),
+        r"C:\Programs\Microsoft VS Code\bin\code"
+    );
+    let fallback = if cfg!(windows) { "notepad" } else { "vi" };
+    assert_eq!(chosen([None, None, None], &[], None), fallback);
+}
+
 #[test]
 fn a_program_with_an_extension_is_found_as_written() {
     let dir = vs_code_bin();

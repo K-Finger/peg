@@ -77,7 +77,7 @@ fn bare_command() -> Command {
         command.env_remove(var);
     }
     // A command that opens an editor must fail here instead of opening the developer's.
-    command.env("VISUAL", NO_EDITOR);
+    command.env("PEG_EDITOR", NO_EDITOR);
     command
 }
 
