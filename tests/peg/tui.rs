@@ -108,6 +108,11 @@ fn inner(line: &str) -> &str {
     line.trim_matches('│').trim()
 }
 
+/// Text of a line inside a box in the details panel, without either border.
+fn in_box(line: &str) -> &str {
+    inner(inner(line))
+}
+
 /// Character (not byte) offset of `text` in `line`, since borders and cues are multibyte.
 fn char_column(line: &str, text: &str) -> usize {
     line[..line.find(text).unwrap()].chars().count()
@@ -315,8 +320,11 @@ fn details_header_puts_id_and_status_left_of_assignee_and_priority_over_title() 
     let top = inner(&screen[1]);
     assert!(top.starts_with("#24  Ready"), "{top}");
     assert!(top.ends_with(" Unassigned  High Priority"), "{top}");
-    assert_eq!(inner(&screen[2]), "ACP event listener");
-    assert_eq!(inner(&screen[3]), "", "{screen:#?}");
+    // A blank line, then the title in a box of its own.
+    assert_eq!(inner(&screen[2]), "", "{screen:#?}");
+    assert!(inner(&screen[3]).starts_with("╭ Title ─"), "{screen:#?}");
+    assert_eq!(in_box(&screen[4]), "ACP event listener", "{screen:#?}");
+    assert!(inner(&screen[5]).starts_with("╰─"), "{screen:#?}");
 }
 
 #[test]
@@ -397,14 +405,14 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
 }
 
 #[test]
-fn details_wraps_the_title_to_full_width_and_the_description_as_the_editor_does() {
+fn details_wraps_the_title_and_the_description_to_their_boxes_as_the_editor_does() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.row.title = "Consume and normalize every agent event".into();
     d.description = Some("- one two three four five six".into());
-    let screen = render_details(&d, 30, 14);
-    // 30 columns leave 26 inside the panel, and 22 inside the description's box.
-    assert_eq!(inner(&screen[2]), "Consume and normalize");
-    assert_eq!(inner(&screen[3]), "every agent event");
+    let screen = render_details(&d, 30, 16);
+    // 30 columns leave 26 inside the panel, and 22 inside each box.
+    assert_eq!(screen[4], boxed_row("Consume and normalize"), "{screen:#?}");
+    assert_eq!(screen[5], boxed_row("every agent event"), "{screen:#?}");
     let bullet = screen.iter().position(|l| l.contains("- one")).unwrap();
     assert_eq!(
         screen[bullet],
@@ -557,12 +565,12 @@ fn update_keeps_the_selected_task_and_details_cursor() {
     ]);
     assert_eq!(selected_key(&b), Some("#2"));
     // The details panel starts at column 58 under the 3-row header; its text starts after
-    // border and padding.
+    // border and padding, and the title after the top line, a blank, and its box's border.
     let buffer = draw(100, 12, |f| b.draw(f));
     let highlighted: Vec<u16> = (4..11)
         .filter(|&y| buffer[(60, y)].bg == Color::Indexed(24))
         .collect();
-    assert_eq!(highlighted, [5], "title line keeps the cursor");
+    assert_eq!(highlighted, [7], "title line keeps the cursor");
 }
 
 #[test]
@@ -1035,15 +1043,15 @@ fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
     press(&mut b, "r");
     press(&mut b, " with a much longer name that keeps going");
     let screen = render_board(&mut b, 100, 12);
-    // The details panel is 42 columns wide, leaving 38 for the title.
+    // The details panel is 42 columns wide, leaving 38 inside it and 34 in the title's box.
     let details = |y: usize| screen[y].split("││").nth(1).unwrap_or_default();
     assert!(details(4).contains("#1"), "{screen:#?}");
     assert_eq!(
-        inner(details(5)),
-        "Task 1 with a much longer name that",
+        in_box(details(7)),
+        "Task 1 with a much longer name",
         "{screen:#?}"
     );
-    assert_eq!(inner(details(6)), "keeps going", "{screen:#?}");
+    assert_eq!(in_box(details(8)), "that keeps going", "{screen:#?}");
     assert_eq!(
         press_enter(&mut b),
         edit(

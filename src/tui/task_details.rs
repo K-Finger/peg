@@ -161,11 +161,16 @@ impl TaskDetails {
         let (width, page) = (body.width, body.height as usize);
         let (lines, line, column) = match editing {
             Editing::Title(title) => {
-                let layout = title.layout(width as usize, page);
-                let rows = title_lines(layout.rows, Some(FOCUS));
+                let layout = title.layout(box_room(width), page);
+                let rows = title_box(layout.rows, width, Some(FOCUS));
                 let (lines, _) = assemble(detail, width, rows, shown_boxes(detail, width));
-                // The title starts on the line after the ID and status.
-                (lines, 1 + layout.cursor.0, layout.cursor.1)
+                // The title's text starts after the ID and status, a blank line, and the box's
+                // top border, and its border and padding come before the text.
+                (
+                    lines,
+                    TITLE_START + 1 + layout.cursor.0,
+                    2 + layout.cursor.1,
+                )
             }
             Editing::Text { boxes, focused } => {
                 let layouts = boxes.each_mut().map(|b| b.layout(box_room(width), page));
@@ -173,7 +178,7 @@ impl TaskDetails {
                 let [description, criteria] = layouts;
                 let boxes = [(0, description), (1, criteria)].map(|(i, layout)| {
                     let color = (i == focused).then_some(FOCUS);
-                    boxed(BOX_TITLES[i], layout.rows, width, color)
+                    boxed(BOX_TITLES[i], layout.rows, width, color, Style::new())
                 });
                 let title = shown_title(detail, width);
                 let (lines, starts) = assemble(detail, width, title, boxes);
@@ -238,22 +243,21 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
 /// Wraps the title as renaming does, so starting to rename moves nothing.
 fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'static>> {
     let rows = TextArea::new(&detail.row.title)
-        .layout(width as usize, 1)
+        .layout(box_room(width), 1)
         .rows;
-    title_lines(rows, None)
+    title_box(rows, width, None)
 }
 
-/// Draws the title's rows bold, in `color` if given.
-fn title_lines(rows: Vec<String>, color: Option<Color>) -> Vec<DetailLine<'static>> {
-    rows.into_iter()
-        .map(|row| {
-            let line = Line::from(row).bold();
-            DetailLine::Text(match color {
-                Some(color) => line.fg(color),
-                None => line,
-            })
-        })
-        .collect()
+/// Boxes the title's rows in bold white so the title stands out from the text below it, the
+/// border in `color` or grey.
+fn title_box(rows: Vec<String>, width: u16, color: Option<Color>) -> Vec<DetailLine<'static>> {
+    boxed(
+        "Title",
+        rows,
+        width,
+        color,
+        Style::new().fg(Color::White).bold(),
+    )
 }
 
 /// Boxes the description and criteria as stored, leaving out an empty one.
@@ -265,9 +269,12 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
             return Vec::new();
         }
         let rows = TextArea::new(text).layout(box_room(width), 1).rows;
-        boxed(BOX_TITLES[i], rows, width, None)
+        boxed(BOX_TITLES[i], rows, width, None, Style::new())
     })
 }
+
+/// Index of the title box's top border: after the ID and status line and a blank line.
+const TITLE_START: usize = 2;
 
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
 /// dependency and blocking rows, and the criteria box, a blank line before each, skipping any
@@ -278,7 +285,10 @@ fn assemble<'a>(
     title: Vec<DetailLine<'a>>,
     [description, criteria]: [Vec<DetailLine<'a>>; 2],
 ) -> (Vec<DetailLine<'a>>, [usize; 2]) {
-    let mut lines = vec![top_line(&detail.row, detail.priority, width)];
+    let mut lines = vec![
+        top_line(&detail.row, detail.priority, width),
+        DetailLine::Decoration(Line::default()),
+    ];
     lines.extend(title);
     let mut starts = [0; 2];
     let sections = [
@@ -306,13 +316,14 @@ fn box_room(width: u16) -> usize {
     (width as usize).saturating_sub(4).max(1)
 }
 
-/// Draws `rows` inside a box titled `title`, its border in `color` or grey and its title in
-/// `color` or the heading blue. The text lines take the cursor; the borders do not.
+/// Draws `rows` in `text` style inside a box titled `title`, its border in `color` or grey and
+/// its title in `color` or the heading blue. The text lines take the cursor; the borders do not.
 fn boxed(
     title: &str,
     rows: Vec<String>,
     width: u16,
     color: Option<Color>,
+    text: Style,
 ) -> Vec<DetailLine<'static>> {
     let room = box_room(width);
     let width = width as usize;
@@ -328,11 +339,12 @@ fn boxed(
         )),
     ]);
     let mut lines = vec![DetailLine::Decoration(top)];
-    lines.extend(rows.into_iter().map(|text| {
-        let gap = room.saturating_sub(text.width());
+    lines.extend(rows.into_iter().map(|row| {
+        let gap = room.saturating_sub(row.width());
         DetailLine::Text(Line::from(vec![
-            border("│".into()),
-            Span::raw(format!(" {text}{} ", " ".repeat(gap))),
+            border("│ ".into()),
+            Span::styled(row, text),
+            Span::raw(format!("{} ", " ".repeat(gap))),
             border("│".into()),
         ]))
     }));
