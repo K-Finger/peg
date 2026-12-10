@@ -5,6 +5,7 @@ mod header;
 mod prompt;
 pub mod task_details;
 pub mod task_list;
+pub mod text_area;
 pub mod view;
 mod widgets;
 
@@ -12,11 +13,12 @@ use std::fmt::Display;
 use std::io;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::{execute, terminal};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::editor::{self, TaskText};
@@ -24,10 +26,13 @@ use crate::task::model::{BoardStatus, Priority, TaskStatus};
 use prompt::{Edit, Prompt};
 use task_details::{TaskDetail, TaskDetails};
 use task_list::TaskList;
-use widgets::{status_color, status_label};
+use text_area::TextArea;
+use widgets::{panel, status_color, status_label};
 
 /// Idle time before the loop calls `reload`.
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
+/// Most queued keys the loop handles between draws, so a huge paste still shows progress.
+const MAX_KEYS_PER_DRAW: usize = 1000;
 /// Width percentage of the tasks panel. The details panel takes the rest.
 const TASKS_PERCENT: u16 = 58;
 
@@ -135,6 +140,8 @@ enum Purpose {
     Move(String),
     /// Sets this status once confirmed, ending an agent's lease.
     ConfirmMove(String, TaskStatus),
+    /// Throws away the text being edited in the details panel once confirmed.
+    DiscardEdit,
 }
 
 impl Purpose {
@@ -155,8 +162,60 @@ impl Purpose {
             }
             Self::Move(key) => (key, TaskEdit::Status(chosen_status(&text)?)),
             Self::ConfirmMove(key, status) => (key, TaskEdit::Status(status)),
+            Self::DiscardEdit => return None,
         };
         Some(Command::EditTask { key, edit })
+    }
+}
+
+/// Names of the boxes the details panel edits, in [`TextEdit::boxes`] order.
+const EDIT_BOXES: [&str; 2] = ["Description", "Acceptance Criteria"];
+/// Keys the details panel shows while editing.
+const EDIT_HINT: &str = " Tab: switch box   Ctrl+S: save   Esc: cancel ";
+
+/// [`TextEdit`] is a task's description and criteria being edited in the details panel.
+struct TextEdit {
+    key: String,
+    /// The text when editing began, which the task must still have when saved.
+    started: TaskText,
+    boxes: [TextArea; 2],
+    /// Index in `boxes` of the box taking keys.
+    focused: usize,
+}
+
+impl TextEdit {
+    fn new(key: String, started: TaskText) -> Self {
+        let boxes = [&started.description, &started.acceptance_criteria]
+            .map(|text| TextArea::new(text.as_deref().unwrap_or_default()));
+        Self {
+            key,
+            started,
+            boxes,
+            focused: 0,
+        }
+    }
+
+    /// Returns the text as saving would store it: each box trimmed, and empty as `None`.
+    fn edited(&self) -> TaskText {
+        let field = |area: &TextArea| Some(area.text().trim().to_owned()).filter(|t| !t.is_empty());
+        TaskText {
+            title: self.started.title.clone(),
+            description: field(&self.boxes[0]),
+            acceptance_criteria: field(&self.boxes[1]),
+        }
+    }
+
+    /// Returns whether saving would change anything, ignoring surrounding whitespace.
+    fn changed(&self) -> bool {
+        let trimmed = |text: &Option<String>| {
+            text.as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        let edited = self.edited();
+        edited.description != trimmed(&self.started.description)
+            || edited.acceptance_criteria != trimmed(&self.started.acceptance_criteria)
     }
 }
 
@@ -175,6 +234,8 @@ pub struct Board {
     pending: Option<char>,
     /// The open prompt, which takes every key until submitted or canceled.
     input: Option<(Prompt, Purpose)>,
+    /// Text being edited in the details panel, which takes every key the prompt does not.
+    editing: Option<TextEdit>,
     /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
@@ -190,6 +251,7 @@ impl Board {
             focus: Focus::Tasks,
             pending: None,
             input: None,
+            editing: None,
             error: None,
             quit: false,
         };
@@ -254,17 +316,54 @@ impl Board {
         if let Some(error) = &self.error {
             frame.render_widget(Line::from(error.clone()).fg(Color::Red), status);
         }
-        let [left, right] = Layout::horizontal([
-            Constraint::Percentage(TASKS_PERCENT),
-            Constraint::Percentage(100 - TASKS_PERCENT),
-        ])
-        .areas(panels);
-        self.tasks.render(frame, left, self.focus == Focus::Tasks);
-        let detail = find_detail(&self.data, &self.tasks);
-        self.details
-            .render(frame, right, detail, self.focus == Focus::Details);
+        if self.editing.is_some() {
+            self.draw_editing(frame, panels);
+        } else {
+            let [left, right] = Layout::horizontal([
+                Constraint::Percentage(TASKS_PERCENT),
+                Constraint::Percentage(100 - TASKS_PERCENT),
+            ])
+            .areas(panels);
+            self.tasks.render(frame, left, self.focus == Focus::Tasks);
+            let detail = find_detail(&self.data, &self.tasks);
+            self.details
+                .render(frame, right, detail, self.focus == Focus::Details);
+        }
         if let Some((prompt, _)) = &self.input {
             prompt.render(frame, frame.area());
+        }
+    }
+
+    /// Draws the details panel across the whole board while its text is edited: the task's
+    /// ID, status, and title, then a box each for the description and criteria.
+    fn draw_editing(&mut self, frame: &mut Frame, area: Rect) {
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        let block = panel("[2]-Task Details ─ editing", true)
+            .title_bottom(Line::from(EDIT_HINT).fg(Color::DarkGray));
+        let body = block.inner(area);
+        frame.render_widget(block, area);
+        let [heading, description, criteria] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Percentage(60),
+            Constraint::Min(3),
+        ])
+        .areas(body);
+        if let Some(detail) = self.data.iter().find(|d| d.row.key == editing.key) {
+            let color = status_color(detail.row.status);
+            let lines = vec![
+                Line::from(vec![
+                    Span::raw(detail.row.label.clone()).fg(color),
+                    Span::raw("  "),
+                    Span::raw(status_label(detail.row.status)).fg(color),
+                ]),
+                Line::from(detail.row.title.clone()).bold(),
+            ];
+            frame.render_widget(Paragraph::new(lines), heading);
+        }
+        for (i, area) in [description, criteria].into_iter().enumerate() {
+            editing.boxes[i].render(frame, area, EDIT_BOXES[i], i == editing.focused);
         }
     }
 
@@ -284,6 +383,10 @@ impl Board {
             let Edit::Submit(text) = edit else {
                 return None;
             };
+            if let Purpose::DiscardEdit = purpose {
+                self.editing = None;
+                return None;
+            }
             if let Purpose::Move(key) = &purpose
                 && let Some(status) = chosen_status(&text)
                 && self.confirm_lease_end(key, status)
@@ -292,13 +395,17 @@ impl Board {
             }
             return purpose.command(text);
         }
+        if self.editing.is_some() {
+            return self.handle_editing_key(key);
+        }
         let chord = self.pending.take();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
             KeyCode::Char('r') => self.open_rename(),
-            KeyCode::Char('e') => {
+            KeyCode::Char('e') => self.open_text_edit(),
+            KeyCode::Char('E') => {
                 let row = self.tasks.selected()?;
                 return Some(Command::OpenEditor {
                     key: row.key.clone(),
@@ -351,6 +458,58 @@ impl Board {
         let label = format!("New task in {}", status_label(status));
         let prompt = Prompt::new(label, status_color(status));
         self.input = Some((prompt, Purpose::NewTask(status)));
+    }
+
+    /// Starts editing the selected task's description and criteria in the details panel. A
+    /// section header has no task to edit.
+    fn open_text_edit(&mut self) {
+        let Some(detail) = find_detail(&self.data, &self.tasks) else {
+            return;
+        };
+        let started = TaskText {
+            title: detail.row.title.clone(),
+            description: detail.description.clone(),
+            acceptance_criteria: detail.acceptance_criteria.clone(),
+        };
+        self.editing = Some(TextEdit::new(detail.row.key.clone(), started));
+    }
+
+    /// Applies a key to the text being edited. Ctrl+S saves both boxes, Esc cancels and asks
+    /// first when that would lose changes, Tab and Shift+Tab switch boxes, and the focused box
+    /// takes every other key.
+    fn handle_editing_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let editing = self.editing.as_mut()?;
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('s') if control => {
+                let editing = self.editing.take()?;
+                if !editing.changed() {
+                    return None;
+                }
+                return Some(Command::EditTask {
+                    edit: TaskEdit::Text {
+                        edited: editing.edited(),
+                        started: editing.started,
+                    },
+                    key: editing.key,
+                });
+            }
+            KeyCode::Esc if editing.changed() => {
+                let label = self
+                    .data
+                    .iter()
+                    .find(|d| d.row.key == editing.key)
+                    .map_or_else(|| "this task".to_owned(), |d| d.row.label.clone());
+                let prompt = Prompt::confirm(format!("Discard changes to {label}?"), Color::Red);
+                self.input = Some((prompt, Purpose::DiscardEdit));
+            }
+            KeyCode::Esc => self.editing = None,
+            KeyCode::Tab | KeyCode::BackTab => editing.focused = 1 - editing.focused,
+            _ => {
+                editing.boxes[editing.focused].handle_key(key);
+            }
+        }
+        None
     }
 
     /// Opens a prompt holding the selected task's title. A section header has no task.
@@ -454,10 +613,20 @@ fn event_loop<S: Source>(
     let mut follow: Option<String> = None;
     while !board.should_quit() {
         terminal.draw(|frame| board.draw(frame))?;
-        if event::poll(next_reload.saturating_duration_since(Instant::now()))?
-            && let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
+        // Handles every key already queued before drawing again. On Windows a paste arrives
+        // as one key per character, and a draw for each would make large pastes crawl.
+        let mut wait = next_reload.saturating_duration_since(Instant::now());
+        for _ in 0..MAX_KEYS_PER_DRAW {
+            if board.should_quit() || !event::poll(wait)? {
+                break;
+            }
+            wait = Duration::ZERO;
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
             if !reload_failed {
                 board.clear_error();
             }

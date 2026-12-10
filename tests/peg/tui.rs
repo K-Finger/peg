@@ -1,13 +1,14 @@
 //! These tests exercise board navigation, task creation, and rendering. Ratatui's `TestBackend`
 //! captures the panels at fixed terminal sizes.
 
+use peg::editor::TaskText;
 use peg::task::model::{BoardStatus, Priority, TaskStatus};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
 use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
 use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
 use ratatui::{Frame, Terminal};
 
@@ -497,7 +498,7 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let screen = render_board(&mut b, 100, 12);
     assert_eq!(
         inner(&screen[1]),
-        "n: new   e: edit   r: rename   p: priority   s: status   d: delete"
+        "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete"
     );
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
 }
@@ -664,19 +665,175 @@ fn open_editor(key: &str) -> Option<Command> {
 }
 
 #[test]
-fn e_opens_the_selected_task_in_the_editor_from_either_panel() {
+fn shift_e_opens_the_selected_task_in_the_editor_from_either_panel() {
     let mut b = three_section_board();
     press(&mut b, "jj");
-    assert_eq!(press_code(&mut b, KeyCode::Char('e')), open_editor("#2"));
+    assert_eq!(press_code(&mut b, KeyCode::Char('E')), open_editor("#2"));
     press(&mut b, "2");
-    assert_eq!(press_code(&mut b, KeyCode::Char('e')), open_editor("#2"));
+    assert_eq!(press_code(&mut b, KeyCode::Char('E')), open_editor("#2"));
+    press(&mut b, "1k");
+    assert_eq!(
+        press_code(&mut b, KeyCode::Char('E')),
+        None,
+        "a header has no task"
+    );
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// A board whose only task, #1, has a description and criteria.
+fn described_board() -> Board {
+    Board::new(vec![TaskDetail {
+        description: Some("Old description".into()),
+        acceptance_criteria: Some("- [ ] old".into()),
+        ..detail(row(1, BoardStatus::Ready))
+    }])
+}
+
+fn started() -> TaskText {
+    TaskText {
+        title: "Task 1".into(),
+        description: Some("Old description".into()),
+        acceptance_criteria: Some("- [ ] old".into()),
+    }
+}
+
+/// The command saving `description` and `criteria` over `started()` makes.
+fn saved(description: Option<&str>, criteria: Option<&str>) -> Option<Command> {
+    edit(
+        "#1",
+        TaskEdit::Text {
+            started: started(),
+            edited: TaskText {
+                description: description.map(Into::into),
+                acceptance_criteria: criteria.map(Into::into),
+                ..started()
+            },
+        },
+    )
 }
 
 #[test]
-fn e_on_a_section_header_or_in_a_prompt_does_not_open_the_editor() {
+fn e_edits_the_description_in_place_across_the_whole_board() {
+    let mut b = described_board();
+    press(&mut b, "e");
+    let screen = render_board(&mut b, 100, 20);
+    assert!(
+        screen[3].contains("[2]-Task Details ─ editing"),
+        "{screen:#?}"
+    );
+    assert!(
+        !screen.iter().any(|l| l.contains("[1]-Tasks")),
+        "{screen:#?}"
+    );
+    assert!(screen.iter().any(|l| l.contains("Task 1")), "{screen:#?}");
+    assert!(
+        screen
+            .iter()
+            .any(|l| l.contains("Description") && l.contains('╭')),
+        "{screen:#?}"
+    );
+    assert!(
+        screen.iter().any(|l| l.contains("Old description")),
+        "{screen:#?}"
+    );
+    assert!(
+        screen.iter().any(|l| l.contains("Ctrl+S: save")),
+        "{screen:#?}"
+    );
+
+    // Keys that would quit, move, or delete type instead.
+    press(&mut b, " qjd");
+    b.handle_key(KeyEvent::from(KeyCode::Enter));
+    press(&mut b, "more");
+    assert!(!b.should_quit());
+    assert_eq!(
+        b.handle_key(ctrl('s')),
+        saved(Some("Old description qjd\nmore"), Some("- [ ] old"))
+    );
+    let screen = render_board(&mut b, 100, 20);
+    assert!(
+        screen.iter().any(|l| l.contains("[1]-Tasks")),
+        "editing ended"
+    );
+}
+
+#[test]
+fn tab_moves_to_the_criteria_box() {
+    let mut b = described_board();
+    press(&mut b, "e");
+    b.handle_key(KeyEvent::from(KeyCode::Tab));
+    press(&mut b, " done");
+    assert_eq!(
+        b.handle_key(ctrl('s')),
+        saved(Some("Old description"), Some("- [ ] old done"))
+    );
+}
+
+#[test]
+fn emptying_a_box_clears_its_field() {
+    let mut b = described_board();
+    press(&mut b, "e");
+    for _ in "Old description".chars() {
+        b.handle_key(KeyEvent::from(KeyCode::Backspace));
+    }
+    assert_eq!(b.handle_key(ctrl('s')), saved(None, Some("- [ ] old")));
+}
+
+#[test]
+fn saving_or_leaving_without_changes_sends_nothing() {
+    let mut b = described_board();
+    press(&mut b, "e");
+    assert_eq!(b.handle_key(ctrl('s')), None);
+    press(&mut b, "e");
+    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
+    assert!(!b.should_quit(), "Esc ended the edit, not the board");
+    let screen = render_board(&mut b, 100, 20);
+    assert!(
+        screen.iter().any(|l| l.contains("[1]-Tasks")),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn esc_after_changes_asks_before_discarding_them() {
+    let mut b = described_board();
+    press(&mut b, "ex");
+    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
+    let screen = render_board(&mut b, 100, 20);
+    assert!(
+        screen.iter().any(|l| l.contains("Discard changes to #1?")),
+        "{screen:#?}"
+    );
+
+    // No keeps editing, with the change intact.
+    press(&mut b, "n");
+    press(&mut b, "y");
+    assert_eq!(
+        b.handle_key(ctrl('s')),
+        saved(Some("Old descriptionxy"), Some("- [ ] old"))
+    );
+
+    // Yes throws the change away.
+    press(&mut b, "ex");
+    press_code(&mut b, KeyCode::Esc);
+    press(&mut b, "y");
+    let screen = render_board(&mut b, 100, 20);
+    assert!(
+        screen.iter().any(|l| l.contains("[1]-Tasks")),
+        "{screen:#?}"
+    );
+    assert_eq!(b.handle_key(ctrl('s')), None, "nothing left to save");
+}
+
+#[test]
+fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
     let mut b = three_section_board();
-    press(&mut b, "k");
-    assert_eq!(press_code(&mut b, KeyCode::Char('e')), None);
+    press(&mut b, "ke");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!screen.iter().any(|l| l.contains("editing")), "{screen:#?}");
 
     press(&mut b, "jr");
     assert_eq!(press_code(&mut b, KeyCode::Char('e')), None, "e types");

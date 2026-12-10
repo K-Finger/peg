@@ -16,4 +16,5 @@ mod recovery;
 mod rules;
 mod service;
 mod task;
+mod text_area;
 mod tui;

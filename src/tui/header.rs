@@ -11,9 +11,10 @@ use super::widgets::panel;
 /// Rows the header takes: the hint line between its borders.
 pub const HEIGHT: u16 = 3;
 /// The keys the hints list, each with what it does.
-const KEYS: [(char, &str); 6] = [
+const KEYS: [(char, &str); 7] = [
     ('n', "new"),
     ('e', "edit"),
+    ('E', "editor"),
     ('r', "rename"),
     ('p', "priority"),
     ('s', "status"),
