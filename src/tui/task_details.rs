@@ -2,7 +2,7 @@
 //! scrollable lines. `Board` selects the task named by the row under its cursor.
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
 use crate::task::model::Priority;
 
+use super::text_area::{Layout, TextArea};
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
 
@@ -82,6 +83,8 @@ pub struct TaskDetails {
     width: u16,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
+    /// Scroll position while the task's text is edited, which follows the text cursor.
+    editing: ListState,
 }
 
 impl TaskDetails {
@@ -168,33 +171,124 @@ impl TaskDetails {
         frame.render_stateful_widget(list, body, &mut self.state);
     }
 
+    /// Draws the panel as [`TaskDetails::render`] does while `boxes` (the description and
+    /// criteria) are edited: the same lines in the same places, the box at `focused` outlined
+    /// in the focus color with the terminal cursor in it, and `hint` in the bottom border.
+    pub fn render_editing(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        detail: &TaskDetail,
+        boxes: &mut [TextArea; 2],
+        focused: usize,
+        hint: &str,
+    ) {
+        let block =
+            panel("[2]-Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
+        let body = block.inner(area);
+        frame.render_widget(block, area);
+        self.width = body.width;
+        let page = body.height as usize;
+        let layouts = boxes
+            .each_mut()
+            .map(|b| b.layout(box_room(body.width), page));
+        let (lines, line, column) = build_edit_lines(detail, body.width, &layouts, focused);
+        // Selecting the cursor line, with no highlight, scrolls the list to keep it in view.
+        self.editing.select(Some(line));
+        let items: Vec<ListItem> = lines.into_iter().map(|l| ListItem::new(l.line)).collect();
+        frame.render_stateful_widget(List::new(items), body, &mut self.editing);
+        let y = line.saturating_sub(self.editing.offset());
+        if y < body.height as usize {
+            // The box's border and padding come before the text.
+            let x = body.x + 2 + column as u16;
+            frame.set_cursor_position(Position::new(x, body.y + y as u16));
+        }
+    }
+
     /// Lays out task details using the panel's last rendered width.
     fn lines(&self, detail: &TaskDetail) -> Vec<DetailLine> {
         build_lines(detail, self.width.max(1))
     }
 }
 
+/// Titles of the boxes holding a task's text, description first.
+const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
+
 /// Lays out the whole panel for an inner width of `width` columns.
 fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
+    let texts = [&detail.description, &detail.acceptance_criteria];
+    let boxes = [0, 1].map(|i| {
+        let text = texts[i].as_deref().map(str::trim).unwrap_or_default();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let rows = TextArea::new(text).layout(box_room(width), 1).rows;
+        boxed(BOX_TITLES[i], rows, width, None)
+    });
+    assemble(detail, width, boxes).0
+}
+
+/// Lays out the panel as [`build_lines`] does, with `layouts` in its boxes and the box at
+/// `focused` drawn focused. Both boxes show even when empty, so either can be filled in.
+/// Returns the lines with the cursor's line and column.
+fn build_edit_lines(
+    detail: &TaskDetail,
+    width: u16,
+    layouts: &[Layout; 2],
+    focused: usize,
+) -> (Vec<DetailLine>, usize, usize) {
+    let boxes = [0, 1].map(|i| {
+        let color = (i == focused).then_some(FOCUS);
+        boxed(BOX_TITLES[i], layouts[i].rows.clone(), width, color)
+    });
+    let (lines, starts) = assemble(detail, width, boxes);
+    let (row, column) = layouts[focused].cursor;
+    // The box's text starts on the line after its top border.
+    (lines, starts[focused] + 1 + row, column)
+}
+
+/// Puts the header, the description box, the dependency and blocking rows, and the criteria
+/// box in order, a blank line before each, skipping any that is empty. Returns the lines and
+/// the index of each box's top border.
+fn assemble(
+    detail: &TaskDetail,
+    width: u16,
+    [description, criteria]: [Vec<DetailLine>; 2],
+) -> (Vec<DetailLine>, [usize; 2]) {
     let mut lines = header(&detail.row, detail.priority, width);
+    let mut starts = [0; 2];
     let sections = [
-        boxed("Description", detail.description.as_deref(), width),
-        headed("Dependencies", task_rows(&detail.dependencies, width, "← ")),
-        headed(
-            "Blocking",
-            task_rows(&detail.blocking, width, "also needs "),
+        (Some(0), description),
+        (
+            None,
+            headed("Dependencies", task_rows(&detail.dependencies, width, "← ")),
         ),
-        boxed(
-            "Acceptance Criteria",
-            detail.acceptance_criteria.as_deref(),
-            width,
+        (
+            None,
+            headed(
+                "Blocking",
+                task_rows(&detail.blocking, width, "also needs "),
+            ),
         ),
+        (Some(1), criteria),
     ];
-    for section in sections.into_iter().filter(|s| !s.is_empty()) {
+    for (box_index, section) in sections {
+        if section.is_empty() {
+            continue;
+        }
         lines.push(DetailLine::blank());
+        if let Some(i) = box_index {
+            starts[i] = lines.len();
+        }
         lines.extend(section);
     }
-    lines
+    (lines, starts)
+}
+
+/// Columns of text a box holds in a panel `width` columns wide: border and padding take two
+/// on each side.
+fn box_room(width: u16) -> usize {
+    (width as usize).saturating_sub(4).max(1)
 }
 
 /// Puts a heading over `body`, or returns nothing when `body` is empty.
@@ -207,20 +301,17 @@ fn headed(title: &str, body: Vec<DetailLine>) -> Vec<DetailLine> {
         .collect()
 }
 
-/// Draws `body` wrapped inside a box titled `title`, like the edit view's boxes,
-/// or returns nothing when `body` is empty. The text lines take the cursor; the borders do not.
-fn boxed(title: &str, body: Option<&str>, width: u16) -> Vec<DetailLine> {
-    let body = body.map(str::trim).unwrap_or_default();
-    if body.is_empty() {
-        return Vec::new();
-    }
+/// Draws `rows` inside a box titled `title`, its border in `color` or grey and its title in
+/// `color` or the heading blue. The text lines take the cursor; the borders do not.
+fn boxed(title: &str, rows: Vec<String>, width: u16, color: Option<Color>) -> Vec<DetailLine> {
+    let room = box_room(width);
     let width = width as usize;
-    // Border and padding take two columns on each side.
-    let room = width.saturating_sub(4).max(1);
-    let border = |s: String| Span::raw(s).fg(BOX_BORDER);
+    let border = |s: String| Span::raw(s).fg(color.unwrap_or(BOX_BORDER));
     let top = Line::from(vec![
         border("╭ ".into()),
-        Span::raw(title.to_owned()).fg(HEADING).bold(),
+        Span::raw(title.to_owned())
+            .fg(color.unwrap_or(HEADING))
+            .bold(),
         border(format!(
             " {}╮",
             "─".repeat(width.saturating_sub(title.width() + 4))
@@ -230,7 +321,7 @@ fn boxed(title: &str, body: Option<&str>, width: u16) -> Vec<DetailLine> {
         kind: Kind::Heading,
         line: top,
     }];
-    lines.extend(wrap(body, room).into_iter().map(|text| {
+    lines.extend(rows.into_iter().map(|text| {
         let gap = room.saturating_sub(text.width());
         DetailLine::text(Line::from(vec![
             border("│".into()),

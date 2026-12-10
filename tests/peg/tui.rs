@@ -324,7 +324,7 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
 }
 
 #[test]
-fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
+fn details_wraps_the_title_to_full_width_and_the_description_as_the_editor_does() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.row.title = "Consume and normalize every agent event".into();
     d.description = Some("- one two three four five six".into());
@@ -338,7 +338,8 @@ fn details_wraps_title_to_full_width_and_description_with_hanging_bullets() {
         boxed_row("- one two three four"),
         "{screen:#?}"
     );
-    assert_eq!(screen[bullet + 1], boxed_row("  five six"), "{screen:#?}");
+    // No hanging indent, so the text does not move when editing starts.
+    assert_eq!(screen[bullet + 1], boxed_row("five six"), "{screen:#?}");
 }
 
 #[test]
@@ -764,18 +765,15 @@ fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
         char_column(&before[3], "╭[2]-Task Details"),
         "{screen:#?}"
     );
-    // A blank line separates the title from the first box.
-    let details = |line: &String| line.split("││").nth(1).unwrap_or_default().to_owned();
-    let first_box = screen
-        .iter()
-        .position(|l| l.contains("╭ Description"))
-        .unwrap();
-    assert_eq!(
-        inner(&details(&screen[first_box - 2])),
-        "Task 1",
-        "{screen:#?}"
-    );
-    assert_eq!(inner(&details(&screen[first_box - 1])), "", "{screen:#?}");
+    // Inside, every line is where it was, down to the boxes' borders and text. Only the
+    // bottom border differs, where the editing keys show.
+    let details = |screen: &[String]| -> Vec<String> {
+        screen[4..19]
+            .iter()
+            .map(|l| l.split("││").nth(1).unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(details(&screen), details(&before), "{screen:#?}");
     assert!(
         screen.iter().any(|l| l.contains("Old description")),
         "{screen:#?}"

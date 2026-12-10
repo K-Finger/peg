@@ -17,8 +17,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::editor::{self, TaskText};
@@ -27,7 +26,7 @@ use prompt::{Edit, Prompt};
 use task_details::{TaskDetail, TaskDetails};
 use task_list::TaskList;
 use text_area::TextArea;
-use widgets::{panel, status_color, status_label};
+use widgets::{status_color, status_label};
 
 /// Idle time before the loop calls `reload`.
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
@@ -168,8 +167,6 @@ impl Purpose {
     }
 }
 
-/// Names of the boxes the details panel edits, in [`TextEdit::boxes`] order.
-const EDIT_BOXES: [&str; 2] = ["Description", "Acceptance Criteria"];
 /// Keys the details panel shows while editing.
 const EDIT_HINT: &str = " Tab: box  Ctrl+S: save  Esc: cancel ";
 
@@ -336,38 +333,25 @@ impl Board {
         }
     }
 
-    /// Draws the details panel, in its usual place, while its text is edited: the task's ID,
-    /// status, and title, then a box each for the description and criteria.
+    /// Draws the details panel while its text is edited, looking as it does otherwise: the
+    /// same header, boxes, and rows, with the edited box outlined and the keys in the border.
     fn draw_editing(&mut self, frame: &mut Frame, area: Rect) {
         let Some(editing) = &mut self.editing else {
             return;
         };
-        let block =
-            panel("[2]-Task Details", true).title_bottom(Line::from(EDIT_HINT).fg(Color::DarkGray));
-        let body = block.inner(area);
-        frame.render_widget(block, area);
-        // The heading is the ID and status line, the title, and a blank line under it.
-        let [heading, description, criteria] = Layout::vertical([
-            Constraint::Length(3),
-            Constraint::Percentage(60),
-            Constraint::Min(3),
-        ])
-        .areas(body);
-        if let Some(detail) = self.data.iter().find(|d| d.row.key == editing.key) {
-            let color = status_color(detail.row.status);
-            let lines = vec![
-                Line::from(vec![
-                    Span::raw(detail.row.label.clone()).fg(color),
-                    Span::raw("  "),
-                    Span::raw(status_label(detail.row.status)).fg(color),
-                ]),
-                Line::from(detail.row.title.clone()).bold(),
-            ];
-            frame.render_widget(Paragraph::new(lines), heading);
-        }
-        for (i, area) in [description, criteria].into_iter().enumerate() {
-            editing.boxes[i].render(frame, area, EDIT_BOXES[i], i == editing.focused);
-        }
+        let Some(detail) = self.data.iter().find(|d| d.row.key == editing.key) else {
+            // A reload dropped the task; saving will report it.
+            self.details.render(frame, area, None, true);
+            return;
+        };
+        self.details.render_editing(
+            frame,
+            area,
+            detail,
+            &mut editing.boxes,
+            editing.focused,
+            EDIT_HINT,
+        );
     }
 
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes

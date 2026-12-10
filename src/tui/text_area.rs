@@ -1,16 +1,17 @@
-//! [`TextArea`] is the plain multi-line text box the board edits a task's description and
-//! criteria in. It wraps text to its width, keeps the cursor in view, and moves by the rows
-//! the user sees. Anything fancier is what `E` and the user's own editor are for.
+//! [`TextArea`] is the plain multi-line text the board edits a task's description and
+//! criteria as. It wraps to a width, moves by the rows the user sees, and hands its rows and
+//! cursor to the details panel, which draws them in the same boxes it always does. Anything
+//! fancier is what `E` and the user's own editor are for.
 
-use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::widgets::FOCUS;
+/// [`Layout`] is the text wrapped for drawing: its rows and the cursor's row and column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub rows: Vec<String>,
+    pub cursor: (usize, usize),
+}
 
 /// [`Row`] is one wrapped line on screen: the bytes `start..end` of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +22,7 @@ struct Row {
     last: bool,
 }
 
-/// [`TextArea`] is editable text with a cursor and a scroll position.
+/// [`TextArea`] is editable text with a cursor.
 #[derive(Debug, Clone, Default)]
 pub struct TextArea {
     text: String,
@@ -29,12 +30,10 @@ pub struct TextArea {
     cursor: usize,
     /// Column that Up and Down aim for, kept across a run of vertical moves.
     goal: Option<usize>,
-    /// First row drawn.
-    scroll: usize,
-    /// Text width from the last draw, which moves wrap to.
+    /// Width from the last layout, which moves wrap to.
     width: usize,
-    /// Text height from the last draw, which PgUp and PgDn move by.
-    height: usize,
+    /// Rows PgUp and PgDn move, from the last layout.
+    page: usize,
 }
 
 impl TextArea {
@@ -44,7 +43,7 @@ impl TextArea {
             text: text.to_owned(),
             cursor: text.len(),
             width: 80,
-            height: 10,
+            page: 10,
             ..Self::default()
         }
     }
@@ -83,44 +82,27 @@ impl TextArea {
             KeyCode::End => self.cursor = self.row_end(self.rows()[self.row()]),
             KeyCode::Up => self.move_rows(-1),
             KeyCode::Down => self.move_rows(1),
-            KeyCode::PageUp => self.move_rows(-(self.height.max(1) as isize)),
-            KeyCode::PageDown => self.move_rows(self.height.max(1) as isize),
+            KeyCode::PageUp => self.move_rows(-(self.page as isize)),
+            KeyCode::PageDown => self.move_rows(self.page as isize),
             _ => return false,
         }
         true
     }
 
-    /// Draws the text in a box titled `title` into `area`, with the terminal cursor at the
-    /// text cursor while `focused`.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, title: &str, focused: bool) {
-        let color = if focused { FOCUS } else { Color::DarkGray };
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(color))
-            .padding(Padding::horizontal(1))
-            .title(Line::from(format!(" {title} ")).fg(color).bold());
-        let body = block.inner(area);
-        // One column stays free so the cursor fits after a full row.
-        self.width = body.width.saturating_sub(1).max(1) as usize;
-        self.height = body.height.max(1) as usize;
+    /// Wraps the text to `width` columns, which later moves keep to, and returns its rows
+    /// with the cursor's row and column. The cursor can sit one column past a full row, so
+    /// the caller leaves that column free. `page` is how many rows PgUp and PgDn move.
+    pub fn layout(&mut self, width: usize, page: usize) -> Layout {
+        self.width = width.max(1);
+        self.page = page.max(1);
         let rows = self.rows();
         let row = self.row_in(&rows);
-        if row < self.scroll {
-            self.scroll = row;
-        } else if row >= self.scroll + self.height {
-            self.scroll = row + 1 - self.height;
-        }
-        self.scroll = self.scroll.min(rows.len().saturating_sub(1));
-        let lines: Vec<Line> = rows[self.scroll..]
-            .iter()
-            .take(self.height)
-            .map(|r| Line::from(self.text[r.start..r.end].to_owned()))
-            .collect();
-        frame.render_widget(Paragraph::new(lines).block(block), area);
-        if focused && body.height > 0 {
-            let column = self.text[rows[row].start..self.cursor].width() as u16;
-            let y = body.y + (row - self.scroll) as u16;
-            frame.set_cursor_position(Position::new(body.x + column, y));
+        Layout {
+            cursor: (row, self.text[rows[row].start..self.cursor].width()),
+            rows: rows
+                .iter()
+                .map(|r| self.text[r.start..r.end].to_owned())
+                .collect(),
         }
     }
 
