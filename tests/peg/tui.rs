@@ -8,7 +8,7 @@ use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
 use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::style::Color;
 use ratatui::{Frame, Terminal};
 
@@ -1187,6 +1187,80 @@ fn moving_the_details_cursor_after_a_shrinking_reload_does_not_panic() {
     press(&mut b, "k");
 
     assert_eq!(selected_key(&b), Some("#1"));
+}
+
+/// Turns the mouse wheel once at column `x`, row `y`.
+fn wheel(board: &mut Board, down: bool, x: u16, y: u16) {
+    let kind = if down {
+        MouseEventKind::ScrollDown
+    } else {
+        MouseEventKind::ScrollUp
+    };
+    board.handle_mouse(MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    });
+}
+
+#[test]
+fn the_wheel_over_the_tasks_panel_moves_its_cursor() {
+    let mut b = three_section_board();
+    render_board(&mut b, 100, 12);
+    wheel(&mut b, true, 10, 6);
+    wheel(&mut b, true, 10, 6);
+    assert_eq!(selected_key(&b), Some("#2"));
+    wheel(&mut b, false, 10, 6);
+    wheel(&mut b, false, 10, 6);
+    assert_eq!(selected_key(&b), Some("#1"));
+    assert_eq!(b.focus(), Focus::Tasks);
+}
+
+#[test]
+fn the_wheel_over_the_details_panel_moves_its_cursor_without_taking_focus() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Canceled)];
+    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
+    render_board(&mut b, 100, 12);
+    // As `2jjj` would: past the top line, the title, and the priority to the dependency.
+    for _ in 0..3 {
+        wheel(&mut b, true, 80, 6);
+    }
+    assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
+    assert_eq!(b.focus(), Focus::Tasks);
+    press(&mut b, "2");
+    press_enter(&mut b);
+    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn the_wheel_moves_the_text_cursor_while_editing_and_does_nothing_under_a_prompt() {
+    let mut b = Board::new(vec![TaskDetail {
+        description: Some("first\nsecond".into()),
+        ..detail(row(1, BoardStatus::Ready))
+    }]);
+    render_board(&mut b, 100, 16);
+    press(&mut b, "e");
+    render_board(&mut b, 100, 16);
+    wheel(&mut b, false, 80, 8);
+    press(&mut b, "^");
+    let Some(Command::EditTask {
+        edit: TaskEdit::Text { edited, .. },
+        ..
+    }) = b.handle_key(ctrl('s'))
+    else {
+        panic!("saving sends the text");
+    };
+    assert_eq!(edited.description.as_deref(), Some("first^\nsecond"));
+
+    press(&mut b, "d");
+    wheel(&mut b, true, 10, 5);
+    assert_eq!(
+        selected_key(&b),
+        Some("#1"),
+        "the prompt keeps the board still"
+    );
 }
 
 #[test]
