@@ -11,144 +11,156 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::text_area::TextArea;
+use super::view::TaskRow;
+use super::widgets::{priority_name, status_color, status_label};
+use super::{Command, TaskEdit};
+use crate::task::model::{BoardStatus, Priority, TaskStatus};
 
 /// Width of the modal as a percentage of the board, within the bounds below.
 const MODAL_PERCENT: u16 = 50;
 const MODAL_MIN_WIDTH: u16 = 30;
 const MODAL_MAX_WIDTH: u16 = 72;
 
-/// [`Edit`] is what a key did to a prompt.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Edit {
-    /// The prompt stays open.
-    Editing,
-    /// Enter submitted this text, trimmed and never empty, or a key answered a question with
-    /// that key as lowercase text.
-    Submit(String),
-    /// Esc, or `n` on a confirmation, closed the prompt.
+/// [`Answer`] tells the board how to finish a prompt. A move still needs a lease check.
+pub(super) enum Answer {
     Cancel,
+    Apply(Command),
+    Move { key: String, status: TaskStatus },
+    DiscardEdit,
 }
 
-/// Body of a confirmation prompt, which takes no text.
-const CONFIRM_HINT: &str = "y: yes   n: no";
-
-/// [`Question`] is a prompt answered by a single key instead of text.
-struct Question {
-    /// The answer keys and what each does, shown as the body.
-    hint: &'static str,
-    /// Keys that submit, matched without case.
-    keys: &'static str,
-    /// Also cancels on `n`.
-    confirm: bool,
+enum Field {
+    Title {
+        status: BoardStatus,
+        text: TextArea,
+    },
+    Question {
+        hint: String,
+        answers: Vec<(char, Answer)>,
+    },
 }
 
-/// [`Prompt`] is a label and the text typed after it, or a single-key question.
-pub struct Prompt {
+/// [`Prompt`] owns the input and outcome of one interaction until the user answers it.
+pub(super) struct Prompt {
     label: String,
     color: Color,
-    text: TextArea,
-    question: Option<Question>,
+    field: Field,
 }
 
 impl Prompt {
-    /// Opens an empty text prompt with the supplied label and border color.
-    pub fn new(label: String, color: Color) -> Self {
+    /// Opens a title field for a task in `status`.
+    pub(super) fn new_task(status: BoardStatus) -> Self {
+        Self {
+            label: format!("New task in {}", status_label(status)),
+            color: status_color(status),
+            field: Field::Title {
+                status,
+                text: TextArea::new(""),
+            },
+        }
+    }
+
+    /// Asks for the priority of `row` using the digits one through four.
+    pub(super) fn priority(row: &TaskRow) -> Self {
+        let options = Priority::ALL.map(|priority| {
+            let key = char::from(b'1' + priority as u8);
+            let command = Command::EditTask {
+                key: row.key.clone(),
+                edit: TaskEdit::Priority(priority),
+            };
+            (key, priority_name(priority), Answer::Apply(command))
+        });
+        Self::choices(format!("Priority of {}", row.label), row.status, options)
+    }
+
+    /// Asks for a status a person can set. Only claiming a task sets it to active.
+    pub(super) fn status(row: &TaskRow) -> Self {
+        let options = [
+            ('b', "Backlog", TaskStatus::Backlog),
+            ('r', "Ready", TaskStatus::Ready),
+            ('l', "Blocked", TaskStatus::Blocked),
+            ('v', "Review", TaskStatus::InReview),
+            ('d', "Done", TaskStatus::Done),
+            ('x', "Canceled", TaskStatus::Canceled),
+        ]
+        .map(|(key, label, status)| {
+            (
+                key,
+                label,
+                Answer::Move {
+                    key: row.key.clone(),
+                    status,
+                },
+            )
+        });
+        Self::choices(format!("Move {}", row.label), row.status, options)
+    }
+
+    /// Builds the visible menu and its accepted answers from the same options.
+    fn choices(
+        label: String,
+        status: BoardStatus,
+        options: impl IntoIterator<Item = (char, &'static str, Answer)>,
+    ) -> Self {
+        let (lines, answers): (Vec<_>, _) = options
+            .into_iter()
+            .map(|(key, name, answer)| (format!("{key}  {name}"), (key, answer)))
+            .unzip();
         Self {
             label,
-            color,
-            text: TextArea::new(""),
-            question: None,
+            color: status_color(status),
+            field: Field::Question {
+                hint: lines.join("\n"),
+                answers,
+            },
         }
     }
 
-    /// Opens a yes/no question with the supplied label and border color.
-    pub fn confirm(label: String, color: Color) -> Self {
-        Self::question(label, color, CONFIRM_HINT, "y", true)
-    }
-
-    /// Opens a question answered by one of `keys`, which `hint` lists.
-    pub fn choose(label: String, color: Color, hint: &'static str, keys: &'static str) -> Self {
-        Self::question(label, color, hint, keys, false)
-    }
-
-    fn question(
-        label: String,
-        color: Color,
-        hint: &'static str,
-        keys: &'static str,
-        confirm: bool,
-    ) -> Self {
+    /// Asks for confirmation and returns `yes` when accepted.
+    pub(super) fn confirm(label: String, yes: Answer) -> Self {
         Self {
-            question: Some(Question {
-                hint,
-                keys,
-                confirm,
-            }),
-            ..Self::new(label, color)
+            label,
+            color: Color::Red,
+            field: Field::Question {
+                hint: "y: yes   n: no".into(),
+                answers: vec![('y', yes), ('n', Answer::Cancel)],
+            },
         }
     }
 
-    /// Submits on Enter, cancels on Esc, and hands the text every other key. Enter on blank
-    /// text keeps the prompt open. A question submits on one of its keys, cancels on Esc,
-    /// and ignores other keys.
-    pub fn handle_key(&mut self, key: KeyEvent) -> Edit {
-        if let Some(question) = &self.question {
-            return match key.code {
-                KeyCode::Esc => Edit::Cancel,
-                KeyCode::Char(c) if question.keys.contains(c.to_ascii_lowercase()) => {
-                    Edit::Submit(c.to_ascii_lowercase().to_string())
-                }
-                KeyCode::Char('n' | 'N') if question.confirm => Edit::Cancel,
-                _ => Edit::Editing,
-            };
+    /// Returns the answer that closes the prompt, or `None` while input continues.
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<Answer> {
+        if key.code == KeyCode::Esc {
+            return Some(Answer::Cancel);
         }
-        match key.code {
-            KeyCode::Esc => return Edit::Cancel,
-            KeyCode::Enter => {
-                let text = self.text.text().trim();
-                if !text.is_empty() {
-                    return Edit::Submit(text.to_owned());
-                }
+        match &mut self.field {
+            Field::Question { answers, .. } => {
+                let KeyCode::Char(c) = key.code else {
+                    return None;
+                };
+                let index = answers
+                    .iter()
+                    .position(|(key, _)| key.eq_ignore_ascii_case(&c))?;
+                Some(answers.swap_remove(index).1)
             }
-            _ => {
-                self.text.handle_key(key);
+            Field::Title { status, text } if key.code == KeyCode::Enter => {
+                let title = text.text().trim();
+                (!title.is_empty()).then(|| {
+                    Answer::Apply(Command::CreateTask {
+                        title: title.to_owned(),
+                        status: *status,
+                    })
+                })
+            }
+            Field::Title { text, .. } => {
+                text.handle_key(key);
+                None
             }
         }
-        Edit::Editing
     }
 
-    /// Draws the prompt as a floating box centered over `area`, titled by the label, with
-    /// the terminal cursor at the text cursor. Text wider than the box wraps, and the box
-    /// grows to show all of it. A question shows its answer keys, one line each, in a box
-    /// sized to them, and no cursor.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let width = match &self.question {
-            Some(question) => {
-                let widest = question.hint.lines().map(str::width).max().unwrap_or(0);
-                // Borders and padding take two columns on each side.
-                (widest.max(self.label.width() + 2) + 4) as u16
-            }
-            None => {
-                let width = (u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16;
-                width.clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
-            }
-        };
-        let width = width.min(area.width);
-        // The text leaves its last column free for the cursor past a full row.
-        let layout = self
-            .text
-            .layout(width.saturating_sub(5) as usize, area.height as usize);
-        let rows = match &self.question {
-            Some(question) => question.hint.lines().count(),
-            None => layout.rows.len(),
-        };
-        let height = (rows as u16 + 2).min(area.height);
-        let modal = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
+    /// Draws the centered prompt and scrolls its title field to keep the cursor visible.
+    pub(super) fn render(&mut self, frame: &mut Frame, area: Rect) {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(self.color))
@@ -158,18 +170,59 @@ impl Prompt {
                     .fg(self.color)
                     .bold(),
             );
-        frame.render_widget(Clear, modal);
-        if let Some(question) = &self.question {
-            frame.render_widget(Paragraph::new(question.hint).block(block), modal);
-            return;
+        match &mut self.field {
+            Field::Question { hint, .. } => {
+                let widest = hint.lines().map(str::width).max().unwrap_or(0);
+                let width = widest.max(self.label.width() + 2) + 4;
+                let body = draw_box(frame, area, block, width, hint.lines().count());
+                frame.render_widget(Paragraph::new(hint.as_str()), body);
+            }
+            Field::Title { text, .. } => {
+                let width = (u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16;
+                let width = width
+                    .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
+                    .min(area.width);
+                // Borders, padding and the cursor past a full line take five columns.
+                let layout = text.layout(
+                    usize::from(width.saturating_sub(5)),
+                    usize::from(area.height),
+                );
+                let body = draw_box(frame, area, block, usize::from(width), layout.rows.len());
+                if body.is_empty() {
+                    return;
+                }
+                let (row, column) = layout.cursor;
+                let skip = (row + 1).saturating_sub(usize::from(body.height));
+                let lines: Vec<Line> = layout
+                    .rows
+                    .into_iter()
+                    .skip(skip)
+                    .take(usize::from(body.height))
+                    .map(Line::from)
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), body);
+                let column = column.min(usize::from(body.width - 1)) as u16;
+                frame.set_cursor_position(Position::new(
+                    body.x + column,
+                    body.y + (row - skip) as u16,
+                ));
+            }
         }
-        let body = block.inner(modal);
-        // Rows past the bottom of a box taller than the board scroll up to keep the cursor.
-        let (row, column) = layout.cursor;
-        let skip = (row + 1).saturating_sub(body.height as usize);
-        let lines: Vec<Line> = layout.rows.into_iter().skip(skip).map(Line::from).collect();
-        frame.render_widget(Paragraph::new(lines).block(block), modal);
-        let y = body.y + (row - skip) as u16;
-        frame.set_cursor_position(Position::new(body.x + column as u16, y));
     }
+}
+
+/// Clears and draws the centered border, returning the area available for its contents.
+fn draw_box(frame: &mut Frame, area: Rect, block: Block<'_>, width: usize, rows: usize) -> Rect {
+    let width = width.min(usize::from(area.width)) as u16;
+    let height = (rows + 2).min(usize::from(area.height)) as u16;
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let body = block.inner(modal);
+    frame.render_widget(Clear, modal);
+    frame.render_widget(block, modal);
+    body
 }

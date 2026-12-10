@@ -82,6 +82,27 @@ fn render_board(board: &mut Board, width: u16, height: u16) -> Vec<String> {
     lines(&draw(width, height, |f| board.draw(f)))
 }
 
+/// Measures a navigation key and full board draw near the end of a large task list.
+#[test]
+#[ignore = "benchmark"]
+fn board_navigation_and_draw() {
+    for count in [100, 10_000] {
+        let mut board = board((1..=count).map(|n| row(n, BoardStatus::Ready)).collect());
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        press(&mut board, "G");
+        terminal.draw(|frame| board.draw(frame)).unwrap();
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            press(&mut board, if i % 2 == 0 { "k" } else { "j" });
+            terminal.draw(|frame| board.draw(frame)).unwrap();
+        }
+        println!(
+            "{count} tasks: {:?} per key and draw",
+            start.elapsed() / 100
+        );
+    }
+}
+
 /// The inside of a panel line: border and padding stripped, trailing spaces trimmed.
 fn inner(line: &str) -> &str {
     line.trim_matches('│').trim()
@@ -208,6 +229,32 @@ fn truncates_long_titles_to_keep_the_assignee_column() {
     let line = screen.iter().find(|l| l.contains("#1")).unwrap();
     assert!(line.contains("…"));
     assert!(line.contains("codex"));
+}
+
+#[test]
+fn task_list_scrolls_and_refills_its_viewport_after_resize_and_reload() {
+    let mut list = TaskList::new((1..=100).map(|n| row(n, BoardStatus::Ready)).collect());
+    assert!(list.select("#99"));
+    let screen = render_list(&mut list, 40, 5);
+    assert!(screen[1].contains("#97 "));
+    assert!(screen[3].contains("#99 "));
+    let screen = render_list(&mut list, 40, 8);
+    assert!(screen[1].contains("#95 "));
+    assert!(screen[6].contains("#100 "));
+    list.set_rows(vec![row(99, BoardStatus::Ready)]);
+    let screen = render_list(&mut list, 40, 5);
+    assert!(screen[1].contains("▼ Ready"));
+    assert!(screen[2].contains("#99 "));
+}
+
+#[test]
+fn narrow_task_rows_show_the_title_before_the_assignee() {
+    let mut task = row(1, BoardStatus::Active);
+    task.assignee = Some("codex".into());
+    let mut list = TaskList::new(vec![task]);
+    let screen = render_list(&mut list, 28, 5);
+    assert!(screen[2].contains("Task 1"), "{screen:#?}");
+    assert!(!screen[2].contains("codex"));
 }
 
 #[test]
@@ -558,6 +605,8 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
         "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete"
     );
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
+    assert!(inner(&render_board(&mut b, 80, 12)[1]).ends_with("d: delete"));
+    assert_eq!(inner(&render_board(&mut b, 15, 12)[1]), "n: new");
 }
 
 /// A board with one task in each of In Progress (#1), Ready (#2), and Blocked (#3). Its
@@ -637,6 +686,21 @@ fn new_task_prompt_draws_centered_over_the_panels_and_edits_its_text() {
         !screen[11].contains("New task"),
         "prompt must not use the status line"
     );
+}
+
+#[test]
+fn new_task_prompt_keeps_its_text_through_a_tiny_resize() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+    press(&mut b, "nHello");
+    for (width, height) in [(20, 2), (2, 10), (1, 1)] {
+        render_board(&mut b, width, height);
+    }
+    assert!(
+        render_board(&mut b, 60, 12)
+            .iter()
+            .any(|l| l.contains("Hello"))
+    );
+    assert_eq!(press_enter(&mut b), create("Hello", BoardStatus::Ready));
 }
 
 #[test]
@@ -1092,6 +1156,29 @@ fn s_then_a_letter_moves_the_selected_task() {
 }
 
 #[test]
+fn open_move_prompt_keeps_its_target_and_checks_the_latest_lease() {
+    let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
+    press(&mut b, "s");
+    let claimed = TaskRow {
+        assignee: Some("worker".into()),
+        ..row(1, BoardStatus::Active)
+    };
+    b.update(vec![detail(claimed), detail(row(2, BoardStatus::Ready))]);
+    assert!(b.select("#2"));
+    assert_eq!(press_code(&mut b, KeyCode::Char('D')), None);
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        screen
+            .iter()
+            .any(|line| line.contains("End worker's lease and move #1 to Completed?"))
+    );
+    assert_eq!(
+        press_code(&mut b, KeyCode::Char('Y')),
+        edit("#1", TaskEdit::Status(TaskStatus::Done))
+    );
+}
+
+#[test]
 fn moving_a_claimed_task_asks_before_ending_its_lease() {
     let claimed = TaskRow {
         assignee: Some("codex".into()),
@@ -1230,6 +1317,20 @@ fn the_wheel_over_the_details_panel_moves_its_cursor_without_taking_focus() {
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
     assert_eq!(b.focus(), Focus::Tasks);
     press(&mut b, "2");
+    press_enter(&mut b);
+    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn wheel_over_the_header_or_error_leaves_the_details_cursor_in_place() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Ready)];
+    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
+    b.show_error("reload failed".into());
+    render_board(&mut b, 100, 12);
+    press(&mut b, "2G");
+    wheel(&mut b, false, 80, 1);
+    wheel(&mut b, false, 80, 11);
     press_enter(&mut b);
     assert_eq!(selected_key(&b), Some("#2"));
 }

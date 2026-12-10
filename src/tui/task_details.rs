@@ -5,12 +5,15 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState};
+use ratatui::widgets::ListState;
 
 use super::Motion;
 use unicode_width::UnicodeWidthStr;
 
-use super::widgets::{FOCUS, SELECTED, panel, status_color, status_label, task_row, truncate};
+use super::widgets::{
+    FOCUS, SELECTED, panel, priority_name, render_rows, status_color, status_label, task_row,
+    truncate,
+};
 use crate::task::model::Priority;
 
 use super::text_area::TextArea;
@@ -22,54 +25,24 @@ const HEADING: Color = Color::LightBlue;
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
 
-/// [`Kind`] is what a [`DetailLine`] holds. The cursor rests only on text and task rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Kind {
-    Blank,
-    Heading,
-    Text,
-    /// A row naming another task, by [`TaskRow::key`].
-    Task(String),
+/// [`DetailLine`] holds one display line. Related tasks are formatted when they scroll into view.
+enum DetailLine<'a> {
+    Decoration(Line<'static>),
+    Text(Line<'static>),
+    Task(&'a TaskRow, &'static str),
 }
 
-/// [`DetailLine`] is one rendered line of the panel.
-struct DetailLine {
-    kind: Kind,
-    line: Line<'static>,
-}
-
-impl DetailLine {
-    fn blank() -> Self {
-        Self {
-            kind: Kind::Blank,
-            line: Line::default(),
-        }
-    }
-
-    fn heading(title: &str) -> Self {
-        Self {
-            kind: Kind::Heading,
-            line: Line::from(title.to_owned()).fg(HEADING).bold(),
-        }
-    }
-
-    fn text(line: impl Into<Line<'static>>) -> Self {
-        Self {
-            kind: Kind::Text,
-            line: line.into(),
-        }
-    }
-
-    fn task(row: &TaskRow, line: Line<'static>) -> Self {
-        Self {
-            kind: Kind::Task(row.key.clone()),
-            line,
-        }
-    }
-
+impl DetailLine<'_> {
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        matches!(self.kind, Kind::Text | Kind::Task(_))
+        !matches!(self, Self::Decoration(_))
+    }
+
+    fn into_line(self, width: u16) -> Line<'static> {
+        match self {
+            Self::Text(line) | Self::Decoration(line) => line,
+            Self::Task(row, prefix) => task_row(row, width, 0, prefix),
+        }
     }
 }
 
@@ -93,11 +66,11 @@ impl TaskDetails {
 
     /// Points the panel at `detail`, resetting the cursor when the task changes.
     pub fn show(&mut self, detail: Option<&TaskDetail>) {
-        let key = detail.map(|d| d.row.key.clone());
-        if key == self.shown {
+        let key = detail.map(|d| d.row.key.as_str());
+        if key == self.shown.as_deref() {
             return;
         }
-        self.shown = key;
+        self.shown = key.map(str::to_owned);
         self.state = ListState::default();
         self.state.select(Some(0));
     }
@@ -108,8 +81,11 @@ impl TaskDetails {
         let Some(key) = self.target(before) else {
             return;
         };
-        let target = Kind::Task(key);
-        if let Some(i) = self.lines(after).iter().position(|l| l.kind == target) {
+        if let Some(i) = self
+            .lines(after)
+            .iter()
+            .position(|l| matches!(l, DetailLine::Task(row, _) if row.key == key))
+        {
             self.state.select(Some(i));
         }
     }
@@ -133,8 +109,8 @@ impl TaskDetails {
     /// Returns the key of the task the cursor line names.
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
-        match &lines.get(self.state.selected()?)?.kind {
-            Kind::Task(id) => Some(id.clone()),
+        match lines.get(self.state.selected()?)? {
+            DetailLine::Task(row, _) => Some(row.key.clone()),
             _ => None,
         }
     }
@@ -155,18 +131,12 @@ impl TaskDetails {
             return;
         };
         let lines = self.lines(detail);
-        if let Some(i) = self.state.selected() {
-            self.state
-                .select(Some(i.min(lines.len().saturating_sub(1))));
-        }
-        let items: Vec<ListItem> = lines.into_iter().map(|l| ListItem::new(l.line)).collect();
         let highlight = if focused {
             Style::new().bg(SELECTED)
         } else {
             Style::new()
         };
-        let list = List::new(items).highlight_style(highlight);
-        frame.render_stateful_widget(list, body, &mut self.state);
+        render_lines(frame, body, lines, &mut self.state, highlight);
     }
 
     /// Draws the panel as [`TaskDetails::render`] does while `editing` changes some of its
@@ -185,6 +155,9 @@ impl TaskDetails {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
+        if body.is_empty() {
+            return;
+        }
         let (width, page) = (body.width, body.height as usize);
         let (lines, line, column) = match editing {
             Editing::Title(title) => {
@@ -196,13 +169,14 @@ impl TaskDetails {
             }
             Editing::Text { boxes, focused } => {
                 let layouts = boxes.each_mut().map(|b| b.layout(box_room(width), page));
-                let boxes = [0, 1].map(|i| {
+                let (row, column) = layouts[focused].cursor;
+                let [description, criteria] = layouts;
+                let boxes = [(0, description), (1, criteria)].map(|(i, layout)| {
                     let color = (i == focused).then_some(FOCUS);
-                    boxed(BOX_TITLES[i], layouts[i].rows.clone(), width, color)
+                    boxed(BOX_TITLES[i], layout.rows, width, color)
                 });
                 let title = shown_title(detail, width);
                 let (lines, starts) = assemble(detail, width, title, boxes);
-                let (row, column) = layouts[focused].cursor;
                 // The box's text starts on the line after its top border, and its border and
                 // padding come before the text.
                 (lines, starts[focused] + 1 + row, 2 + column)
@@ -210,19 +184,35 @@ impl TaskDetails {
         };
         // Selecting the cursor line, with no highlight, scrolls the list to keep it in view.
         self.editing.select(Some(line));
-        let items: Vec<ListItem> = lines.into_iter().map(|l| ListItem::new(l.line)).collect();
-        frame.render_stateful_widget(List::new(items), body, &mut self.editing);
+        render_lines(frame, body, lines, &mut self.editing, Style::new());
         let y = line.saturating_sub(self.editing.offset());
         if y < body.height as usize {
-            let x = body.x + column as u16;
+            let x = body.x + column.min(usize::from(body.width - 1)) as u16;
             frame.set_cursor_position(Position::new(x, body.y + y as u16));
         }
     }
 
     /// Lays out task details using the panel's last rendered width.
-    fn lines(&self, detail: &TaskDetail) -> Vec<DetailLine> {
+    fn lines<'a>(&self, detail: &'a TaskDetail) -> Vec<DetailLine<'a>> {
         build_lines(detail, self.width.max(1))
     }
+}
+
+/// Draws the visible lines and records the first line for cursor placement.
+fn render_lines(
+    frame: &mut Frame,
+    area: Rect,
+    lines: Vec<DetailLine<'_>>,
+    state: &mut ListState,
+    highlight: Style,
+) {
+    render_rows(frame, area, state, lines.len(), highlight, |range| {
+        lines
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .map(|line| line.into_line(area.width))
+    });
 }
 
 /// [`Editing`] is the text of a task being changed in the details panel.
@@ -240,13 +230,13 @@ pub enum Editing<'a> {
 const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
 /// Lays out the whole panel for an inner width of `width` columns.
-fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
+fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
     let title = shown_title(detail, width);
     assemble(detail, width, title, shown_boxes(detail, width)).0
 }
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
-fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
+fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'static>> {
     let rows = TextArea::new(&detail.row.title)
         .layout(width as usize, 1)
         .rows;
@@ -254,11 +244,11 @@ fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
 }
 
 /// Draws the title's rows bold, in `color` if given.
-fn title_lines(rows: Vec<String>, color: Option<Color>) -> Vec<DetailLine> {
+fn title_lines(rows: Vec<String>, color: Option<Color>) -> Vec<DetailLine<'static>> {
     rows.into_iter()
         .map(|row| {
             let line = Line::from(row).bold();
-            DetailLine::text(match color {
+            DetailLine::Text(match color {
                 Some(color) => line.fg(color),
                 None => line,
             })
@@ -267,7 +257,7 @@ fn title_lines(rows: Vec<String>, color: Option<Color>) -> Vec<DetailLine> {
 }
 
 /// Boxes the description and criteria as stored, leaving out an empty one.
-fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine>; 2] {
+fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2] {
     let texts = [&detail.description, &detail.acceptance_criteria];
     [0, 1].map(|i| {
         let text = texts[i].as_deref().map(str::trim).unwrap_or_default();
@@ -282,35 +272,26 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine>; 2] {
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
 /// dependency and blocking rows, and the criteria box, a blank line before each, skipping any
 /// that is empty. Returns the lines and the index of each box's top border.
-fn assemble(
-    detail: &TaskDetail,
+fn assemble<'a>(
+    detail: &'a TaskDetail,
     width: u16,
-    title: Vec<DetailLine>,
-    [description, criteria]: [Vec<DetailLine>; 2],
-) -> (Vec<DetailLine>, [usize; 2]) {
+    title: Vec<DetailLine<'a>>,
+    [description, criteria]: [Vec<DetailLine<'a>>; 2],
+) -> (Vec<DetailLine<'a>>, [usize; 2]) {
     let mut lines = vec![top_line(&detail.row, detail.priority, width)];
     lines.extend(title);
     let mut starts = [0; 2];
     let sections = [
         (Some(0), description),
-        (
-            None,
-            headed("Dependencies", task_rows(&detail.dependencies, width, "← ")),
-        ),
-        (
-            None,
-            headed(
-                "Blocking",
-                task_rows(&detail.blocking, width, "also needs "),
-            ),
-        ),
+        (None, task_rows("Dependencies", &detail.dependencies, "← ")),
+        (None, task_rows("Blocking", &detail.blocking, "also needs ")),
         (Some(1), criteria),
     ];
     for (box_index, section) in sections {
         if section.is_empty() {
             continue;
         }
-        lines.push(DetailLine::blank());
+        lines.push(DetailLine::Decoration(Line::default()));
         if let Some(i) = box_index {
             starts[i] = lines.len();
         }
@@ -325,19 +306,14 @@ fn box_room(width: u16) -> usize {
     (width as usize).saturating_sub(4).max(1)
 }
 
-/// Puts a heading over `body`, or returns nothing when `body` is empty.
-fn headed(title: &str, body: Vec<DetailLine>) -> Vec<DetailLine> {
-    if body.is_empty() {
-        return body;
-    }
-    std::iter::once(DetailLine::heading(title))
-        .chain(body)
-        .collect()
-}
-
 /// Draws `rows` inside a box titled `title`, its border in `color` or grey and its title in
 /// `color` or the heading blue. The text lines take the cursor; the borders do not.
-fn boxed(title: &str, rows: Vec<String>, width: u16, color: Option<Color>) -> Vec<DetailLine> {
+fn boxed(
+    title: &str,
+    rows: Vec<String>,
+    width: u16,
+    color: Option<Color>,
+) -> Vec<DetailLine<'static>> {
     let room = box_room(width);
     let width = width as usize;
     let border = |s: String| Span::raw(s).fg(color.unwrap_or(BOX_BORDER));
@@ -351,29 +327,26 @@ fn boxed(title: &str, rows: Vec<String>, width: u16, color: Option<Color>) -> Ve
             "─".repeat(width.saturating_sub(title.width() + 4))
         )),
     ]);
-    let mut lines = vec![DetailLine {
-        kind: Kind::Heading,
-        line: top,
-    }];
+    let mut lines = vec![DetailLine::Decoration(top)];
     lines.extend(rows.into_iter().map(|text| {
         let gap = room.saturating_sub(text.width());
-        DetailLine::text(Line::from(vec![
+        DetailLine::Text(Line::from(vec![
             border("│".into()),
             Span::raw(format!(" {text}{} ", " ".repeat(gap))),
             border("│".into()),
         ]))
     }));
-    lines.push(DetailLine {
-        kind: Kind::Blank,
-        line: Line::from(border(format!("╰{}╯", "─".repeat(width.saturating_sub(2))))),
-    });
+    lines.push(DetailLine::Decoration(Line::from(border(format!(
+        "╰{}╯",
+        "─".repeat(width.saturating_sub(2))
+    )))));
     lines
 }
 
 /// Lays out the ID and status on the left, and the assignee then the priority on the right.
 /// When they do not fit, the priority drops the word "Priority", then the assignee is cut
 /// short, and only a panel too narrow for even that leaves the assignee out.
-fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine {
+fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static> {
     let color = status_color(row.status);
     let mut line = vec![
         Span::raw(row.label.clone()).fg(color),
@@ -406,23 +379,21 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine {
     let used = left + right.iter().map(Span::width).sum::<usize>();
     line.push(Span::raw(" ".repeat(width.saturating_sub(used))));
     line.extend(right);
-    DetailLine::text(line)
+    DetailLine::Text(Line::from(line))
 }
 
-/// Builds selectable dependency rows that retain the target task key.
-fn task_rows(rows: &[TaskRow], width: u16, waiting_prefix: &str) -> Vec<DetailLine> {
-    rows.iter()
-        .map(|row| DetailLine::task(row, task_row(row, width, 0, waiting_prefix)))
-        .collect()
-}
-
-fn priority_name(priority: Priority) -> &'static str {
-    match priority {
-        Priority::Urgent => "Urgent",
-        Priority::High => "High",
-        Priority::Medium => "Medium",
-        Priority::Low => "Low",
+/// Adds a heading and selectable task rows for a non-empty relationship section.
+fn task_rows<'a>(
+    title: &'static str,
+    rows: &'a [TaskRow],
+    prefix: &'static str,
+) -> Vec<DetailLine<'a>> {
+    if rows.is_empty() {
+        return Vec::new();
     }
+    std::iter::once(DetailLine::Decoration(Line::from(title).fg(HEADING).bold()))
+        .chain(rows.iter().map(|row| DetailLine::Task(row, prefix)))
+        .collect()
 }
 
 fn priority_color(priority: Priority) -> Color {

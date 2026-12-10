@@ -78,8 +78,8 @@ impl TextArea {
             }
             KeyCode::Left => self.cursor = self.previous().unwrap_or(self.cursor),
             KeyCode::Right => self.cursor = self.next().unwrap_or(self.cursor),
-            KeyCode::Home => self.cursor = self.rows()[self.row()].start,
-            KeyCode::End => self.cursor = self.row_end(self.rows()[self.row()]),
+            KeyCode::Home => self.cursor = self.current_row().start,
+            KeyCode::End => self.cursor = self.row_end(self.current_row()),
             KeyCode::Up => self.move_rows(-1),
             KeyCode::Down => self.move_rows(1),
             KeyCode::PageUp => self.move_rows(-(self.page as isize)),
@@ -160,9 +160,10 @@ impl TextArea {
         }
     }
 
-    /// Returns the index of the row holding the cursor.
-    fn row(&self) -> usize {
-        self.row_in(&self.rows())
+    /// Returns the wrapped row holding the cursor.
+    fn current_row(&self) -> Row {
+        let rows = self.rows();
+        rows[self.row_in(&rows)]
     }
 
     fn row_in(&self, rows: &[Row]) -> usize {

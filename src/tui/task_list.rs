@@ -5,10 +5,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{List, ListItem, ListState};
+use ratatui::widgets::ListState;
 
 use super::Motion;
-use super::widgets::{SELECTED, panel, status_color, status_label, task_row};
+use super::widgets::{SELECTED, panel, render_rows, status_color, status_label, task_row};
 use crate::task::model::BoardStatus;
 
 pub use super::view::{TaskLink, TaskRow};
@@ -34,11 +34,15 @@ struct Section {
     collapsed: bool,
 }
 
-/// [`Entry`] is one visible line, by section and row index: a header or an expanded task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
-    Header(usize),
-    Task(usize, usize),
+impl Section {
+    /// Counts the header and the task rows it exposes.
+    fn height(&self) -> usize {
+        if self.collapsed {
+            1
+        } else {
+            1 + self.rows.len()
+        }
+    }
 }
 
 /// [`TaskList`] is the state of the tasks panel.
@@ -50,98 +54,82 @@ pub struct TaskList {
 impl TaskList {
     /// Groups `rows` into non-empty status sections and selects the first task.
     pub fn new(rows: Vec<TaskRow>) -> Self {
-        let mut list = Self {
-            sections: group(rows, &[]),
-            state: ListState::default(),
-        };
-        let first_task = list
-            .entries()
+        let sections = group(rows, &[]);
+        let cursor = sections
             .iter()
-            .position(|l| matches!(l, Entry::Task(..)));
-        list.state.select(first_task.or(Some(0)));
-        list
+            .position(|s| !s.collapsed)
+            .map(|s| s + 1)
+            .unwrap_or(0);
+        Self {
+            sections,
+            state: ListState::default().with_selected(Some(cursor)),
+        }
     }
 
     /// Replaces the rows, keeping collapsed sections and the cursor on the same task or
     /// header. When that entry is gone, the cursor keeps its index.
     pub fn set_rows(&mut self, rows: Vec<TaskRow>) {
-        let cursor = self.cursor_entry().map(|entry| match entry {
-            Entry::Task(s, r) => Ok(self.sections[s].rows[r].key.clone()),
-            Entry::Header(s) => Err(self.sections[s].status),
-        });
-        let collapsed: Vec<_> = self
-            .sections
-            .iter()
-            .map(|s| (s.status, s.collapsed))
-            .collect();
-        self.sections = group(rows, &collapsed);
-        let entries = self.entries();
-        let same = cursor.and_then(|cursor| {
-            entries.iter().position(|&entry| match (&cursor, entry) {
-                (Ok(key), Entry::Task(s, r)) => self.sections[s].rows[r].key == *key,
-                (Err(status), Entry::Header(s)) => self.sections[s].status == *status,
-                _ => false,
-            })
-        });
-        let clamped = self
-            .state
-            .selected()
-            .map(|i| i.min(entries.len().saturating_sub(1)));
-        self.state.select(same.or(clamped));
+        let sections = group(rows, &self.sections);
+        let cursor = self.state.selected().unwrap_or(0);
+        let anchor = match entry_at(&self.sections, cursor) {
+            Some((s, 0)) => sections
+                .iter()
+                .position(|section| section.status == self.sections[s].status)
+                .map(|s| (s, 0)),
+            Some((s, line)) => find_row(&sections, &self.sections[s].rows[line - 1].key)
+                .filter(|&(s, _)| !sections[s].collapsed),
+            None => None,
+        };
+        self.sections = sections;
+        self.state.select(Some(match anchor {
+            Some((s, line)) => height(&self.sections[..s]) + line,
+            None => cursor.min(height(&self.sections).saturating_sub(1)),
+        }));
     }
 
     /// Selects the task with key `key`, expanding its section. Returns false when no row
     /// has it.
     pub fn select(&mut self, key: &str) -> bool {
-        let found = self.sections.iter().enumerate().find_map(|(s, section)| {
-            let r = section.rows.iter().position(|row| row.key == key)?;
-            Some((s, r))
-        });
-        let Some((s, r)) = found else {
+        let Some((s, line)) = find_row(&self.sections, key) else {
             return false;
         };
         self.sections[s].collapsed = false;
-        let index = self.entries().iter().position(|&e| e == Entry::Task(s, r));
-        self.state.select(index);
+        self.state.select(Some(height(&self.sections[..s]) + line));
         true
     }
 
     /// Returns the selected task, or `None` on a section header.
     pub fn selected(&self) -> Option<&TaskRow> {
-        match self.cursor_entry()? {
-            Entry::Task(s, r) => Some(&self.sections[s].rows[r]),
-            Entry::Header(_) => None,
-        }
+        let (s, line) = entry_at(&self.sections, self.state.selected()?)?;
+        self.sections[s].rows.get(line.checked_sub(1)?)
     }
 
     /// Returns the status of the section under the cursor, on its header or one of its rows.
     pub fn selected_status(&self) -> Option<BoardStatus> {
-        let (Entry::Header(s) | Entry::Task(s, _)) = self.cursor_entry()?;
+        let (s, _) = entry_at(&self.sections, self.state.selected()?)?;
         Some(self.sections[s].status)
     }
 
     /// Moves the cursor over sections and rows, staying put at either end.
     pub fn move_cursor(&mut self, motion: Motion) {
-        let last = self.entries().len().saturating_sub(1);
-        let current = self.state.selected().unwrap_or(0);
-        let target = match motion {
-            Motion::Next => (current + 1).min(last),
-            Motion::Previous => current.saturating_sub(1),
+        let last = height(&self.sections).saturating_sub(1);
+        let cursor = self.state.selected().unwrap_or(0);
+        self.state.select(Some(match motion {
+            Motion::Next => (cursor + 1).min(last),
+            Motion::Previous => cursor.saturating_sub(1),
             Motion::First => 0,
             Motion::Last => last,
-        };
-        self.state.select(Some(target));
+        }));
     }
 
     /// Toggles the section under the cursor and moves the cursor to its header.
     pub fn toggle_section(&mut self) {
-        let Some(line) = self.cursor_entry() else {
+        let cursor = self.state.selected().unwrap_or(0);
+        let Some((s, line)) = entry_at(&self.sections, cursor) else {
             return;
         };
-        let (Entry::Header(s) | Entry::Task(s, _)) = line;
         self.sections[s].collapsed = !self.sections[s].collapsed;
-        let header = self.entries().iter().position(|&l| l == Entry::Header(s));
-        self.state.select(header);
+        self.state.select(Some(cursor - line));
     }
 
     /// Draws the panel into `area`, scrolling so the cursor stays visible.
@@ -150,61 +138,74 @@ impl TaskList {
         let body = block.inner(area);
         frame.render_widget(block, area);
 
-        let items: Vec<ListItem> = self
-            .entries()
-            .into_iter()
-            .map(|line| match line {
-                Entry::Header(s) => section_header(&self.sections[s]),
-                Entry::Task(s, r) => {
-                    task_row(&self.sections[s].rows[r], body.width, ROW_INDENT, "← ")
-                }
-            })
-            .map(ListItem::new)
-            .collect();
-        let list = List::new(items).highlight_style(Style::new().bg(SELECTED));
-        frame.render_stateful_widget(list, body, &mut self.state);
-    }
-
-    /// Lists visible headers and task rows in cursor order.
-    fn entries(&self) -> Vec<Entry> {
-        self.sections
-            .iter()
-            .enumerate()
-            .flat_map(|(s, section)| {
-                let rows = if section.collapsed {
-                    0
-                } else {
-                    section.rows.len()
-                };
-                std::iter::once(Entry::Header(s)).chain((0..rows).map(move |r| Entry::Task(s, r)))
-            })
-            .collect()
-    }
-
-    fn cursor_entry(&self) -> Option<Entry> {
-        self.entries().get(self.state.selected()?).copied()
+        render_rows(
+            frame,
+            body,
+            &mut self.state,
+            height(&self.sections),
+            Style::new().bg(SELECTED),
+            |range| {
+                range.filter_map(|index| {
+                    let (s, line) = entry_at(&self.sections, index)?;
+                    let section = &self.sections[s];
+                    Some(match line {
+                        0 => section_header(section),
+                        _ => task_row(&section.rows[line - 1], body.width, ROW_INDENT, "← "),
+                    })
+                })
+            },
+        );
     }
 }
 
+/// Locates a display line by section height. Line zero within a section is its header.
+fn entry_at(sections: &[Section], mut index: usize) -> Option<(usize, usize)> {
+    for (s, section) in sections.iter().enumerate() {
+        let height = section.height();
+        if index < height {
+            return Some((s, index));
+        }
+        index -= height;
+    }
+    None
+}
+
+/// Counts display lines across the supplied sections.
+fn height(sections: &[Section]) -> usize {
+    sections.iter().map(Section::height).sum()
+}
+
+/// Locates a task by section and line, including rows in collapsed sections.
+fn find_row(sections: &[Section], key: &str) -> Option<(usize, usize)> {
+    sections.iter().enumerate().find_map(|(s, section)| {
+        let row = section.rows.iter().position(|row| row.key == key)?;
+        Some((s, row + 1))
+    })
+}
+
 /// Splits `rows` into non-empty sections, taking each one's collapsed state from
-/// `collapsed` or `SECTIONS`.
-fn group(rows: Vec<TaskRow>, collapsed: &[(BoardStatus, bool)]) -> Vec<Section> {
-    SECTIONS
+/// `previous` or `SECTIONS`.
+fn group(rows: Vec<TaskRow>, previous: &[Section]) -> Vec<Section> {
+    let mut sections = SECTIONS
         .iter()
         .map(|&(status, default)| Section {
             status,
-            rows: rows
+            rows: Vec::new(),
+            collapsed: previous
                 .iter()
-                .filter(|r| r.status == status)
-                .cloned()
-                .collect(),
-            collapsed: collapsed
-                .iter()
-                .find_map(|&(s, c)| (s == status).then_some(c))
-                .unwrap_or(default),
+                .find(|s| s.status == status)
+                .map_or(default, |s| s.collapsed),
         })
-        .filter(|s| !s.rows.is_empty())
-        .collect()
+        .collect::<Vec<_>>();
+    for row in rows {
+        let section = sections
+            .iter_mut()
+            .find(|s| s.status == row.status)
+            .expect("every board status has a section");
+        section.rows.push(row);
+    }
+    sections.retain(|s| !s.rows.is_empty());
+    sections
 }
 
 /// Renders the section label with its status color and expansion indicator.

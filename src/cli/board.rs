@@ -45,56 +45,29 @@ impl Source for Database<'_> {
     fn reload(&mut self) -> Result<Option<Vec<TaskDetail>>, CliError> {
         // Recovery commits on this connection, which `data_version` does not count. It
         // writes only when a lease expired, so an idle board never takes the write lock.
-        let recovered = self.db.tasks().recover_expired_leases()? > 0;
+        if self.db.tasks().recover_expired_leases()? > 0 {
+            self.version = None;
+        }
         let current = Some(data_version(self.db.conn)?);
-        if current == self.version && !recovered {
+        if current == self.version {
             return Ok(None);
         }
+        let data = load(self.db, &self.project)?;
         self.version = current;
-        Ok(Some(load(self.db, &self.project)?))
+        Ok(Some(data))
     }
 
     fn apply(&mut self, command: Command) -> Result<Option<String>, CliError> {
-        let created = match command {
+        let follow = match command {
             Command::DeleteTask { key } => {
                 let deleted = self.db.tasks().delete(&key).map_err(|e| self.explain(e))?;
                 if !deleted {
                     return Err(error::Error::NotFound(format!("task {key}").into()).into());
                 }
-                self.version = None;
-                return Ok(None);
+                None
             }
             Command::EditTask { key, edit } => {
-                let update = match edit {
-                    TaskEdit::Text { started, edited } => {
-                        self.db
-                            .task_service()
-                            .replace_text(&key, &started, &edited)
-                            .map_err(|e| self.explain(e))?;
-                        self.version = None;
-                        return Ok(None);
-                    }
-                    TaskEdit::Title(title) => UpdateTask {
-                        title: Some(title),
-                        ..Default::default()
-                    },
-                    TaskEdit::Priority(priority) => UpdateTask {
-                        priority: Some(priority),
-                        ..Default::default()
-                    },
-                    TaskEdit::Status(status) => UpdateTask {
-                        status: Some(status),
-                        ..Default::default()
-                    },
-                };
-                // A new status moves the task to another section, which the cursor follows.
-                let moved = update.status.is_some();
-                self.db
-                    .tasks()
-                    .update(&key, update)
-                    .map_err(|e| self.explain(e))?;
-                self.version = None;
-                return Ok(moved.then_some(key));
+                self.edit_task(key, edit).map_err(|e| self.explain(e))?
             }
             Command::CreateTask { title, status } => {
                 let input = CreateTask {
@@ -107,19 +80,50 @@ impl Source for Database<'_> {
                     priority: Priority::Medium,
                     is_milestone: false,
                 };
-                self.db.task_service().create_in(input, status.into())
+                let task = self
+                    .db
+                    .task_service()
+                    .create_in(input, status.into())
+                    .map_err(|e| self.explain(e))?;
+                Some(task.id)
             }
             // The board loop runs the editor and sends its result as a text edit.
             Command::OpenEditor { .. } => return Ok(None),
         };
-        let task = created.map_err(|e| self.explain(e))?;
         // This connection's own commits leave `data_version` unchanged, so force a load.
         self.version = None;
-        Ok(Some(task.id))
+        Ok(follow)
     }
 }
 
 impl Database<'_> {
+    /// Applies one edit and returns the key to follow when a status change moves the row.
+    fn edit_task(&self, key: String, edit: TaskEdit) -> error::Result<Option<String>> {
+        let update = match edit {
+            TaskEdit::Text { started, edited } => {
+                self.db
+                    .task_service()
+                    .replace_text(&key, &started, &edited)?;
+                return Ok(None);
+            }
+            TaskEdit::Title(title) => UpdateTask {
+                title: Some(title),
+                ..Default::default()
+            },
+            TaskEdit::Priority(priority) => UpdateTask {
+                priority: Some(priority),
+                ..Default::default()
+            },
+            TaskEdit::Status(status) => UpdateTask {
+                status: Some(status),
+                ..Default::default()
+            },
+        };
+        let follow = update.status.is_some();
+        self.db.tasks().update(&key, update)?;
+        Ok(follow.then_some(key))
+    }
+
     /// Rewrites `e` to name tasks by key, as `peg task` errors do.
     fn explain(&self, e: error::Error) -> error::Error {
         match Names::load(self.db) {
