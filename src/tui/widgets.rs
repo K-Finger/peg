@@ -68,6 +68,7 @@ fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
 /// Returns the section name displayed for a board status.
 pub fn status_label(status: BoardStatus) -> &'static str {
     match status {
+        BoardStatus::Backlog => "Backlog",
         BoardStatus::Active => "In Progress",
         BoardStatus::Ready => "Ready",
         BoardStatus::Blocked => "Blocked",
@@ -80,6 +81,7 @@ pub fn status_label(status: BoardStatus) -> &'static str {
 /// Returns the color shared by status headings and task cues.
 pub fn status_color(status: BoardStatus) -> Color {
     match status {
+        BoardStatus::Backlog => Color::Blue,
         BoardStatus::Active => Color::Yellow,
         BoardStatus::Ready => Color::Green,
         BoardStatus::Blocked => Color::Red,

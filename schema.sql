@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     description         TEXT,
     acceptance_criteria TEXT,
     status              TEXT    NOT NULL DEFAULT 'ready'
-                        CHECK (status IN ('ready', 'active', 'in_review', 'blocked', 'done', 'canceled')),
+                        CHECK (status IN ('backlog', 'ready', 'active', 'in_review', 'blocked', 'done', 'canceled')),
     priority            INTEGER NOT NULL DEFAULT 2      -- 0 = urgent, 1 = high, 2 = medium, 3 = low
                         CHECK (priority BETWEEN 0 AND 3),
     is_milestone        INTEGER NOT NULL DEFAULT 0      -- boolean: 1 = milestone

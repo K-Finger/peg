@@ -12,6 +12,7 @@ sql_enum! {
     /// [`TaskStatus`] lists the stored lifecycle states. Only `claim` enters `Active`, and
     /// leaving `Active` ends the lease. Users see [`BoardStatus`] instead.
     pub enum TaskStatus {
+        Backlog => "backlog",
         Ready => "ready",
         Active => "active",
         InReview => "in_review",
@@ -52,6 +53,7 @@ impl TaskStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardStatus {
+    Backlog,
     Ready,
     Active,
     InReview,
@@ -74,6 +76,7 @@ impl BoardStatus {
 impl From<TaskStatus> for BoardStatus {
     fn from(status: TaskStatus) -> Self {
         match status {
+            TaskStatus::Backlog => Self::Backlog,
             TaskStatus::Ready => Self::Ready,
             TaskStatus::Active => Self::Active,
             TaskStatus::InReview => Self::InReview,
@@ -87,6 +90,7 @@ impl From<TaskStatus> for BoardStatus {
 impl From<BoardStatus> for TaskStatus {
     fn from(status: BoardStatus) -> Self {
         match status {
+            BoardStatus::Backlog => Self::Backlog,
             BoardStatus::Ready => Self::Ready,
             BoardStatus::Active => Self::Active,
             BoardStatus::InReview => Self::InReview,

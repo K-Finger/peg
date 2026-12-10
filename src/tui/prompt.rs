@@ -156,12 +156,22 @@ impl Prompt {
 
     /// Draws the prompt as a floating box centered over `area`, titled by the label, with
     /// the terminal cursor at the text cursor. Text wider than the box scrolls to keep the
-    /// cursor in view. A question shows its answer keys and no cursor.
+    /// cursor in view. A question shows its answer keys, one line each, in a box sized to
+    /// them, and no cursor.
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let width = ((u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16)
-            .clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
-            .min(area.width);
-        let height = 3.min(area.height);
+        let (width, height) = match &self.question {
+            Some(question) => {
+                let widest = question.hint.lines().map(str::width).max().unwrap_or(0);
+                // Borders and padding take two columns on each side.
+                let width = (widest.max(self.label.width() + 2) + 4) as u16;
+                (width, question.hint.lines().count() as u16 + 2)
+            }
+            None => {
+                let width = (u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16;
+                (width.clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH), 3)
+            }
+        };
+        let (width, height) = (width.min(area.width), height.min(area.height));
         let modal = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,

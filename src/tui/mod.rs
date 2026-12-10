@@ -92,13 +92,16 @@ pub enum Focus {
     Details,
 }
 
-/// Answer keys of the priority question, each the rank in [`Priority::ALL`] it picks.
-const PRIORITY_KEYS: &str = "0123";
-const PRIORITY_HINT: &str = "0: urgent   1: high   2: medium   3: low";
-/// Answer keys of the status question, in [`STATUSES`] order.
-const STATUS_KEYS: &str = "rbvdx";
-const STATUS_HINT: &str = "r: ready   b: blocked   v: review   d: done   x: canceled";
-const STATUSES: [TaskStatus; 5] = [
+/// Answer keys of the priority question, in [`Priority::ALL`] order. They start at 1, which
+/// sits next to the other digits, rather than at the stored rank 0.
+const PRIORITY_KEYS: &str = "1234";
+const PRIORITY_HINT: &str = "1  Urgent\n2  High\n3  Medium\n4  Low";
+/// Answer keys of the status question, in [`STATUSES`] order. Backlog takes `b` because a
+/// task usually shows Blocked on its own, from its unfinished prerequisites.
+const STATUS_KEYS: &str = "brlvdx";
+const STATUS_HINT: &str = "b  Backlog\nr  Ready\nl  Blocked\nv  Review\nd  Done\nx  Canceled";
+const STATUSES: [TaskStatus; 6] = [
+    TaskStatus::Backlog,
     TaskStatus::Ready,
     TaskStatus::Blocked,
     TaskStatus::InReview,

@@ -13,7 +13,7 @@ use peg::task::repository::TaskRepository;
 use rusqlite::Connection;
 use rusqlite::limits::Limit;
 
-use crate::common::{Fx, ManualClock, new_agent, new_project, new_task, temp_db};
+use crate::common::{Fx, ManualClock, ids, new_agent, new_project, new_task, status, temp_db};
 
 #[test]
 fn open_reopens_existing_database_without_reapplying_schema() {
@@ -35,6 +35,86 @@ fn open_reopens_existing_database_without_reapplying_schema() {
             .unwrap()
             .id,
         id
+    );
+}
+
+/// Rewrites the stored `tasks` definition to the one from before the `backlog` status, as a
+/// database created by an older build has it.
+fn remove_backlog_from_schema(conn: &Connection) {
+    let version: i64 = conn
+        .pragma_query_value(None, "schema_version", |r| r.get(0))
+        .unwrap();
+    conn.pragma_update(None, "writable_schema", true).unwrap();
+    conn.execute(
+        "UPDATE sqlite_master SET sql = replace(sql, '''backlog'', ', '')
+         WHERE type = 'table' AND name = 'tasks'",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "schema_version", version + 1)
+        .unwrap();
+    conn.pragma_update(None, "writable_schema", false).unwrap();
+}
+
+#[test]
+fn open_rebuilds_an_old_tasks_table_to_allow_backlog_and_keeps_every_row() {
+    let (_dir, path) = temp_db();
+    let fx = Fx::with_conn(peg::db::open(&path).unwrap());
+    let parent = fx.task("parent");
+    let child = fx.task_with("child", |t| t.parent_task_id = Some(parent.id.clone()));
+    let waiting = fx.task("waiting");
+    fx.tasks().add_dependency(&waiting.id, &parent.id).unwrap();
+    let claimed = fx.claimed("claimed", "codex");
+    let index_count = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tasks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let indexes = index_count(&fx.conn);
+    remove_backlog_from_schema(&fx.conn);
+    assert!(
+        fx.tasks()
+            .update(&waiting.id, status(TaskStatus::Backlog))
+            .is_err(),
+        "the old CHECK rejects backlog"
+    );
+    drop(fx);
+
+    let conn = peg::db::open(&path).unwrap();
+    let tasks = TaskRepository::new(&conn, &Actor::System);
+    assert_eq!(index_count(&conn), indexes);
+    assert_eq!(
+        tasks.find_by_id(&child.id).unwrap().parent_task_id,
+        Some(parent.id.clone())
+    );
+    assert_eq!(
+        ids(&tasks.list_dependencies(&waiting.id).unwrap()),
+        [parent.id.as_str()]
+    );
+    let held = tasks.find_by_id(&claimed.id).unwrap();
+    assert_eq!(held.status, TaskStatus::Active);
+    assert_eq!(held.lease_id, claimed.lease_id);
+    let foreign_keys: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+        .unwrap();
+    assert_eq!(foreign_keys, 1, "the rebuild turns foreign keys back on");
+
+    let moved = tasks
+        .update(&waiting.id, status(TaskStatus::Backlog))
+        .unwrap();
+    assert_eq!(moved.status, TaskStatus::Backlog);
+    // Reopening a rebuilt database leaves it alone.
+    drop(conn);
+    let conn = peg::db::open(&path).unwrap();
+    assert_eq!(
+        TaskRepository::new(&conn, &Actor::System)
+            .find_by_id(&waiting.id)
+            .unwrap()
+            .status,
+        TaskStatus::Backlog
     );
 }
 

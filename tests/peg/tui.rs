@@ -117,8 +117,9 @@ fn groups_sections_in_workflow_order_and_omits_empty_ones() {
         row(4, BoardStatus::Ready),
         row(5, BoardStatus::InReview),
         row(6, BoardStatus::Blocked),
+        row(7, BoardStatus::Backlog),
     ]);
-    let headers: Vec<String> = render_list(&mut list, 60, 16)
+    let headers: Vec<String> = render_list(&mut list, 60, 18)
         .into_iter()
         .filter(|l| l.contains('▼') || l.contains('▶'))
         .map(|l| inner(&l).to_owned())
@@ -130,6 +131,7 @@ fn groups_sections_in_workflow_order_and_omits_empty_ones() {
             "▼ In Progress",
             "▼ Ready",
             "▼ Blocked",
+            "▼ Backlog",
             "▼ Completed"
         ]
     );
@@ -713,37 +715,63 @@ fn rename_keeps_its_prompt_open_on_blank_text() {
 fn p_then_a_rank_sets_the_priority_from_either_panel() {
     let mut b = three_section_board();
     press(&mut b, "jjp");
-    let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("Priority of #2"), "{screen:#?}");
-    assert!(screen[5].contains("0: urgent"), "{screen:#?}");
-    // Other keys leave the question open.
-    press(&mut b, "x9");
+    let screen = render_board(&mut b, 100, 16);
+    assert_stacked(
+        &screen,
+        "Priority of #2",
+        &["1  Urgent", "2  High", "3  Medium", "4  Low"],
+    );
+    // Other keys, including the stored rank 0, leave the question open.
+    press(&mut b, "x90");
     assert_eq!(
         press_code(&mut b, KeyCode::Char('1')),
-        edit("#2", TaskEdit::Priority(Priority::High))
+        edit("#2", TaskEdit::Priority(Priority::Urgent))
     );
 
     press(&mut b, "2p");
     assert_eq!(
-        press_code(&mut b, KeyCode::Char('3')),
+        press_code(&mut b, KeyCode::Char('4')),
         edit("#2", TaskEdit::Priority(Priority::Low))
     );
+}
+
+/// Asserts that `screen` shows a box titled `label` with `options` on the lines under it.
+fn assert_stacked(screen: &[String], label: &str, options: &[&str]) {
+    let top = screen
+        .iter()
+        .position(|l| l.contains(label))
+        .unwrap_or_else(|| panic!("no {label}: {screen:#?}"));
+    for (i, option) in options.iter().enumerate() {
+        assert!(screen[top + 1 + i].contains(option), "{screen:#?}");
+    }
+    assert!(screen[top + 1 + options.len()].contains('╰'), "{screen:#?}");
 }
 
 #[test]
 fn s_then_a_letter_moves_the_selected_task() {
     let mut b = three_section_board();
     press(&mut b, "jjs");
-    let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("Move #2"), "{screen:#?}");
-    assert!(screen[5].contains("d: done"), "{screen:#?}");
+    let screen = render_board(&mut b, 100, 16);
+    assert_stacked(
+        &screen,
+        "Move #2",
+        &[
+            "b  Backlog",
+            "r  Ready",
+            "l  Blocked",
+            "v  Review",
+            "d  Done",
+            "x  Canceled",
+        ],
+    );
     assert_eq!(
         press_code(&mut b, KeyCode::Char('d')),
         edit("#2", TaskEdit::Status(TaskStatus::Done))
     );
     for (key, status) in [
+        ('b', TaskStatus::Backlog),
         ('r', TaskStatus::Ready),
-        ('b', TaskStatus::Blocked),
+        ('l', TaskStatus::Blocked),
         ('v', TaskStatus::InReview),
         ('x', TaskStatus::Canceled),
     ] {

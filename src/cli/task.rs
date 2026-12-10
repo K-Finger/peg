@@ -47,7 +47,7 @@ pub enum TaskCommand {
     Done(TaskRef),
     /// Change a task's title, description, criteria, priority, or milestone flag.
     Edit(EditArgs),
-    /// Set a task's status: ready, blocked, review, done, or canceled.
+    /// Set a task's status: backlog, ready, blocked, review, done, or canceled.
     Status(StatusArgs),
     /// Remove a dependency: `undepend PEG-2 PEG-1` means PEG-2 no longer waits for PEG-1.
     Undepend(DependArgs),
@@ -123,7 +123,7 @@ pub struct EditArgs {
 #[derive(Debug, Args)]
 pub struct StatusArgs {
     pub key: TaskKey,
-    /// ready, blocked, review, done, or canceled. Only `claim` makes a task active.
+    /// backlog, ready, blocked, review, done, or canceled. Only `claim` makes a task active.
     #[arg(value_parser = parse_status)]
     pub status: TaskStatus,
 }
@@ -168,6 +168,7 @@ fn parse_priority(s: &str) -> Result<Priority, String> {
 /// Parses a manually assignable status and directs callers to claim a task for active work.
 fn parse_status(s: &str) -> Result<TaskStatus, String> {
     match s.to_ascii_lowercase().as_str() {
+        "backlog" => Ok(TaskStatus::Backlog),
         "ready" => Ok(TaskStatus::Ready),
         "blocked" => Ok(TaskStatus::Blocked),
         "review" | "in_review" => Ok(TaskStatus::InReview),
@@ -175,7 +176,7 @@ fn parse_status(s: &str) -> Result<TaskStatus, String> {
         "canceled" | "cancelled" => Ok(TaskStatus::Canceled),
         "active" => Err("only `peg task claim` makes a task active".to_owned()),
         _ => Err(format!(
-            "invalid status '{s}': expected ready, blocked, review, done, or canceled"
+            "invalid status '{s}': expected backlog, ready, blocked, review, done, or canceled"
         )),
     }
 }
