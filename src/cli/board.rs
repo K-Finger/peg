@@ -10,7 +10,7 @@ use super::{CliError, GlobalArgs};
 use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
-use crate::task::model::{BoardStatus, CreateTask, Priority, Task, UpdateTask};
+use crate::task::model::{BoardStatus, CreateTask, Priority, Task, TaskStatus, UpdateTask};
 use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
 use crate::tui::{self, Board, Command, Source, TaskEdit};
 
@@ -69,7 +69,7 @@ impl Source for Database<'_> {
             Command::EditTask { key, edit } => {
                 self.edit_task(key, edit).map_err(|e| self.explain(e))?
             }
-            Command::CreateTask { title, status } => {
+            Command::CreateTask { title } => {
                 let input = CreateTask {
                     id: None,
                     project_id: self.project.id.clone(),
@@ -83,7 +83,7 @@ impl Source for Database<'_> {
                 let task = self
                     .db
                     .task_service()
-                    .create_in(input, status.into())
+                    .create_in(input, TaskStatus::Backlog)
                     .map_err(|e| self.explain(e))?;
                 Some(task.id)
             }

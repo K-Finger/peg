@@ -36,8 +36,8 @@ const TASKS_PERCENT: u16 = 58;
 /// [`Command`] is a change the user asked for, which [`Source::apply`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Create a task titled `title` in the `status` section.
-    CreateTask { title: String, status: BoardStatus },
+    /// Create a task titled `title` in Backlog.
+    CreateTask { title: String },
     /// Delete the task with key `key`.
     DeleteTask { key: String },
     /// Change one field of the task with key `key`.
@@ -422,15 +422,10 @@ impl Board {
         None
     }
 
-    /// Opens the prompt for a new task in the section under the cursor, or Ready on an empty
-    /// board. Only an agent's claim starts a task, so In Progress refuses.
+    /// Opens the prompt for a new task. New tasks always start in Backlog, whichever section
+    /// the cursor is in, so a task reaches Ready or Review only by being moved there.
     fn open_new_task(&mut self) {
-        let status = self.tasks.selected_status().unwrap_or(BoardStatus::Ready);
-        if status == BoardStatus::Active {
-            self.error = Some("tasks enter In Progress only when an agent claims them".into());
-            return;
-        }
-        self.input = Some(Prompt::new_task(status));
+        self.input = Some(Prompt::new_task());
     }
 
     /// Starts editing the selected task's description and criteria in the details panel. A

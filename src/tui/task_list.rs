@@ -104,12 +104,6 @@ impl TaskList {
         self.sections[s].rows.get(line.checked_sub(1)?)
     }
 
-    /// Returns the status of the section under the cursor, on its header or one of its rows.
-    pub fn selected_status(&self) -> Option<BoardStatus> {
-        let (s, _) = entry_at(&self.sections, self.state.selected()?)?;
-        Some(self.sections[s].status)
-    }
-
     /// Moves the cursor over sections and rows, staying put at either end.
     pub fn move_cursor(&mut self, motion: Motion) {
         let last = height(&self.sections).saturating_sub(1);

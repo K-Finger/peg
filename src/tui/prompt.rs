@@ -31,7 +31,6 @@ pub(super) enum Answer {
 
 enum Field {
     Title {
-        status: BoardStatus,
         text: TextArea,
     },
     Question {
@@ -48,13 +47,13 @@ pub(super) struct Prompt {
 }
 
 impl Prompt {
-    /// Opens a title field for a task in `status`.
-    pub(super) fn new_task(status: BoardStatus) -> Self {
+    /// Opens a title field for a new task, which always starts in Backlog.
+    pub(super) fn new_task() -> Self {
+        let status = BoardStatus::Backlog;
         Self {
             label: format!("New task in {}", status_label(status)),
             color: status_color(status),
             field: Field::Title {
-                status,
                 text: TextArea::new(""),
             },
         }
@@ -143,12 +142,11 @@ impl Prompt {
                     .position(|(key, _)| key.eq_ignore_ascii_case(&c))?;
                 Some(answers.swap_remove(index).1)
             }
-            Field::Title { status, text } if key.code == KeyCode::Enter => {
+            Field::Title { text } if key.code == KeyCode::Enter => {
                 let title = text.text().trim();
                 (!title.is_empty()).then(|| {
                     Answer::Apply(Command::CreateTask {
                         title: title.to_owned(),
-                        status: *status,
                     })
                 })
             }
