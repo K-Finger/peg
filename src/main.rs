@@ -1,5 +1,5 @@
-// `main.rs` is the `peg` binary. It passes the parsed command line to `cli::run` and prints
-// any error to stderr, as JSON with `--json`, exiting with the error's code.
+//! `main.rs` is the `peg` binary. It passes the parsed command line to `cli::run` and prints
+//! any error to stderr, as JSON with `--json`, exiting with the error's code.
 
 use std::process::ExitCode;
 

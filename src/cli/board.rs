@@ -1,6 +1,5 @@
-// `board.rs` implements `peg board`: it loads the project into the `tui` view types and
-// reloads when another connection commits or a lease expires, so `tui` never touches the
-// database.
+//! The `peg board` handler supplies a project's tasks to the TUI. Its [`Database`] adapter applies
+//! board commands and reloads the view after a commit or lease expiry.
 
 use std::collections::HashMap;
 
@@ -8,30 +7,126 @@ use rusqlite::Connection;
 
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
+use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
-use crate::store::Store;
-use crate::task::model::{BoardStatus, Task};
+use crate::task::model::{BoardStatus, CreateTask, Priority, Task, TaskStatus, UpdateTask};
 use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
-use crate::tui::{self, Board};
+use crate::tui::{self, Board, Command, Source, TaskEdit};
 
+/// Opens the selected project's board and connects it to the SQLite data source.
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let session = Session::open(global)?;
     let project = session.project()?;
-    let (conn, store) = (&session.conn, session.store());
-    let mut version = data_version(conn)?;
-    let board = Board::new(load(store, &project)?);
-    tui::run(board, || -> Result<_, CliError> {
+    let db = session.db_context();
+    let version = Some(data_version(db.conn)?);
+    let board = Board::new(load(db, &project)?);
+    tui::run(
+        board,
+        Database {
+            db,
+            project,
+            version,
+        },
+    )
+}
+
+/// [`Database`] is the board's [`Source`]: one project read and written through `db`.
+struct Database<'s> {
+    db: DbContext<'s>,
+    project: Project,
+    /// `data_version` at the last load, or `None` to load on the next reload.
+    version: Option<i64>,
+}
+
+impl Source for Database<'_> {
+    type Error = CliError;
+
+    fn reload(&mut self) -> Result<Option<Vec<TaskDetail>>, CliError> {
         // Recovery commits on this connection, which `data_version` does not count. It
         // writes only when a lease expired, so an idle board never takes the write lock.
-        let recovered = store.tasks().recover_expired_leases()? > 0;
-        let current = data_version(conn)?;
-        if current == version && !recovered {
+        let recovered = self.db.tasks().recover_expired_leases()? > 0;
+        let current = Some(data_version(self.db.conn)?);
+        if current == self.version && !recovered {
             return Ok(None);
         }
-        version = current;
-        Ok(Some(load(store, &project)?))
-    })
+        self.version = current;
+        Ok(Some(load(self.db, &self.project)?))
+    }
+
+    fn apply(&mut self, command: Command) -> Result<Option<String>, CliError> {
+        let created = match command {
+            Command::DeleteTask { key } => {
+                let deleted = self.db.tasks().delete(&key).map_err(|e| self.explain(e))?;
+                if !deleted {
+                    return Err(error::Error::NotFound(format!("task {key}").into()).into());
+                }
+                self.version = None;
+                return Ok(None);
+            }
+            Command::EditTask { key, edit } => {
+                let update = match edit {
+                    TaskEdit::Text { started, edited } => {
+                        self.db
+                            .task_service()
+                            .replace_text(&key, &started, &edited)
+                            .map_err(|e| self.explain(e))?;
+                        self.version = None;
+                        return Ok(None);
+                    }
+                    TaskEdit::Title(title) => UpdateTask {
+                        title: Some(title),
+                        ..Default::default()
+                    },
+                    TaskEdit::Priority(priority) => UpdateTask {
+                        priority: Some(priority),
+                        ..Default::default()
+                    },
+                    TaskEdit::Status(status) => UpdateTask {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                };
+                // A new status moves the task to another section, which the cursor follows.
+                let moved = update.status.is_some();
+                self.db
+                    .tasks()
+                    .update(&key, update)
+                    .map_err(|e| self.explain(e))?;
+                self.version = None;
+                return Ok(moved.then_some(key));
+            }
+            Command::CreateTask { title } => {
+                let input = CreateTask {
+                    id: None,
+                    project_id: self.project.id.clone(),
+                    parent_task_id: None,
+                    title,
+                    description: None,
+                    acceptance_criteria: None,
+                    priority: Priority::Medium,
+                    is_milestone: false,
+                };
+                self.db.task_service().create_in(input, TaskStatus::Backlog)
+            }
+            // The board loop runs the editor and sends its result as a text edit.
+            Command::OpenEditor { .. } => return Ok(None),
+        };
+        let task = created.map_err(|e| self.explain(e))?;
+        // This connection's own commits leave `data_version` unchanged, so force a load.
+        self.version = None;
+        Ok(Some(task.id))
+    }
+}
+
+impl Database<'_> {
+    /// Rewrites `e` to name tasks by key, as `peg task` errors do.
+    fn explain(&self, e: error::Error) -> error::Error {
+        match Names::load(self.db) {
+            Ok(names) => names.explain(e, &self.db.tasks()),
+            Err(_) => e,
+        }
+    }
 }
 
 /// Returns SQLite's `data_version`, which changes when another connection commits.
@@ -42,10 +137,10 @@ fn data_version(conn: &Connection) -> error::Result<i64> {
 /// Builds the details of every task in `project`. Tasks from other projects show their
 /// stored status, since their prerequisites are not loaded. Names and tasks come from one
 /// snapshot, so every task's project is in `names`.
-fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
-    let (names, mut contexts) = store.snapshot(|| {
-        let names = Names::load(store)?;
-        Ok((names, store.task_service().project_contexts(&project.id)?))
+fn load(db: DbContext, project: &Project) -> error::Result<Vec<TaskDetail>> {
+    let (names, mut contexts) = db.snapshot(|| {
+        let names = Names::load(db)?;
+        Ok((names, db.task_service().project_contexts(&project.id)?))
     })?;
     for context in &mut contexts {
         context.prerequisites.sort_by_key(Task::is_finished);
@@ -70,7 +165,6 @@ fn load(store: Store, project: &Project) -> error::Result<Vec<TaskDetail>> {
         assignee: names.assignee(task),
         waiting_on,
     };
-    // Rows for this project's tasks, each listing its unfinished prerequisites.
     let rows: HashMap<&str, TaskRow> = contexts
         .iter()
         .map(|c| {

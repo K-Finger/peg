@@ -1,5 +1,5 @@
-// Tests for `ProjectRepository`: creation, lookup, partial updates, sequence allocation
-// errors, and deletion guarded by foreign keys.
+//! These tests exercise project creation, lookup, updates, and deletion through
+//! `ProjectRepository`. They also check sequence allocation and foreign key failures.
 
 use peg::error::Error;
 use peg::project::model::{CreateProject, UpdateProject};

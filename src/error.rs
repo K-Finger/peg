@@ -1,12 +1,10 @@
-// `error.rs` defines `Error` and `Result`, returned by `db`, the repositories, and CLI
-// commands. It classifies SQLite FOREIGN KEY failures so every repository reports dangling
-// references the same way, and keeps the row an error is about apart from its message so the
-// CLI can name that row the way users know it.
+//! [`Error`](enum@Error) classifies failures from the database and domain rules. CLI handlers use [`Subject`]
+//! to replace stored IDs with task keys and agent names in error messages.
 
 use rusqlite::ffi;
 use thiserror::Error;
 
-/// `Error` enumerates every failure peg reports.
+/// [`Error`](enum@Error) enumerates every failure peg reports.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("database error: {0}")]
@@ -64,7 +62,7 @@ impl Subject {
     }
 }
 
-/// `Detail` is what went wrong, and the row it concerns when there is one. It displays as
+/// [`Detail`] is what went wrong, and the row it concerns when there is one. It displays as
 /// `task '<id>' <reason>`, or just the reason without a subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
@@ -190,4 +188,5 @@ impl Error {
     }
 }
 
+/// `Result` carries a successful domain value or a Peg error.
 pub type Result<T> = std::result::Result<T, Error>;

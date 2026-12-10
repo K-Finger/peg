@@ -1,16 +1,15 @@
-// Shared fixtures for the integration tests in `tests/peg`. `ManualClock` replaces the
-// system clock so tests move time explicitly, and `Fx` bundles an in-memory database,
-// the clock, and a seeded `PEG` project behind repository and service accessors.
+//! `Fx` supplies the database and project shared by repository tests. `ManualClock` lets tests
+//! set exact lease and heartbeat boundaries.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use peg::agent::model::{Agent, RegisterAgent};
 use peg::agent::repository::AgentRepository;
+use peg::db_context::DbContext;
 use peg::project::model::{CreateProject, Project};
 use peg::project::repository::ProjectRepository;
 use peg::service::agent::AgentService;
 use peg::service::task::TaskService;
-use peg::store::Store;
 use peg::task::model::{Actor, CreateTask, Lease, Priority, Task, TaskStatus, UpdateTask};
 use peg::task::repository::TaskRepository;
 use peg::time::Clock;
@@ -27,6 +26,7 @@ pub const LEASE: i64 = 30;
 pub struct ManualClock(AtomicI64);
 
 impl ManualClock {
+    /// Starts the fixture clock at `T0`.
     pub fn new() -> Self {
         Self(AtomicI64::new(T0))
     }
@@ -35,6 +35,7 @@ impl ManualClock {
         self.0.store(t, Ordering::SeqCst);
     }
 
+    /// Moves the fixture clock by `secs` seconds.
     pub fn advance(&self, secs: i64) {
         self.0.fetch_add(secs, Ordering::SeqCst);
     }
@@ -59,6 +60,7 @@ pub struct Fx {
 }
 
 impl Fx {
+    /// Creates the fixture project in a fresh in-memory database.
     pub fn new() -> Self {
         Self::with_conn(peg::db::open_in_memory().unwrap())
     }
@@ -95,17 +97,17 @@ impl Fx {
         TaskRepository::with_clock(&self.conn, &self.clock, &self.user)
     }
 
-    /// Returns a store acting as `Actor::System`.
-    pub fn store(&self) -> Store<'_> {
-        Store::with_clock(&self.conn, &self.clock, &Actor::System)
+    /// Returns a database context acting as `Actor::System`.
+    pub fn db_context(&self) -> DbContext<'_> {
+        DbContext::with_clock(&self.conn, &self.clock, &Actor::System)
     }
 
     pub fn task_service(&self) -> TaskService<'_> {
-        self.store().task_service()
+        self.db_context().task_service()
     }
 
     pub fn agent_service(&self) -> AgentService<'_> {
-        self.store().agent_service()
+        self.db_context().agent_service()
     }
 
     /// Creates a medium-priority top-level task in the `PEG` project.
@@ -133,6 +135,7 @@ impl Fx {
     }
 }
 
+/// Builds a project input with a lowercase name derived from its prefix.
 pub fn new_project(prefix: &str) -> CreateProject {
     CreateProject {
         prefix: prefix.into(),
@@ -141,6 +144,7 @@ pub fn new_project(prefix: &str) -> CreateProject {
     }
 }
 
+/// Builds a medium-priority task input for the supplied project.
 pub fn new_task(project_id: &str, title: &str) -> CreateTask {
     CreateTask {
         id: None,
@@ -154,6 +158,7 @@ pub fn new_task(project_id: &str, title: &str) -> CreateTask {
     }
 }
 
+/// Builds an agent registration for the fixture host with the given capabilities.
 pub fn new_agent(name: &str, capabilities: &[&str]) -> RegisterAgent {
     RegisterAgent {
         name: name.into(),

@@ -1,16 +1,16 @@
-// `task.rs` defines `TaskService`, the task use cases that compose several writes or depend
-// on who is acting: creating a task with its prerequisites, changing a status on behalf of
-// an agent or a human, and loading tasks with their dependency edges and board status.
-// Single-repository operations are called on `Store::tasks` directly.
+//! [`TaskService`] creates tasks with prerequisites, resolves their board status, and checks
+//! ownership when a caller finishes work. The CLI and board use [`TaskContext`] to display
+//! dependencies.
 
-use crate::error::{Error, Result};
-use crate::store::Store;
+use crate::db_context::DbContext;
+use crate::editor::TaskText;
+use crate::error::{Detail, Error, Result};
 use crate::task::model::{BoardStatus, CreateTask, Task, TaskStatus, UpdateTask};
 
-/// `TaskContext` is a task with its dependency edges and the status users see.
+/// [`TaskContext`] is a task with its dependency edges and the status users see.
 pub struct TaskContext {
     pub task: Task,
-    /// `Task::board_status` computed from `prerequisites`.
+    /// [`Task::board_status`] computed from `prerequisites`.
     pub status: BoardStatus,
     /// Tasks this one waits for, by priority then creation time.
     pub prerequisites: Vec<Task>,
@@ -18,27 +18,80 @@ pub struct TaskContext {
     pub dependents: Vec<Task>,
 }
 
-/// `TaskService` runs task use cases on a `Store`.
+/// [`TaskService`] runs task use cases on a [`DbContext`].
 pub struct TaskService<'a> {
-    store: Store<'a>,
+    db: DbContext<'a>,
 }
 
 impl<'a> TaskService<'a> {
-    pub fn new(store: Store<'a>) -> Self {
-        Self { store }
+    /// Reads submission notes and human feedback in posting order.
+    pub fn notes(&self, task_id: &str) -> Result<Vec<crate::task::review::Note>> {
+        self.db.tasks().notes(task_id)
     }
 
-    /// Creates a task that depends on each of `prerequisite_ids`, in one transaction so a
-    /// failed edge leaves no task behind and the project's numbering gapless. Fails as
-    /// `TaskRepository::create` and `TaskRepository::add_dependency` do.
+    /// Creates a task service using the supplied context for reads and transactions.
+    pub fn new(db: DbContext<'a>) -> Self {
+        Self { db }
+    }
+
+    /// Creates a task that depends on each of `prerequisite_ids`
     pub fn create(&self, input: CreateTask, prerequisite_ids: &[&str]) -> Result<Task> {
-        let tasks = self.store.tasks();
-        self.store.write(|| {
+        let tasks = self.db.tasks();
+
+        // A rejected prerequisite rolls back the task and its sequence number.
+        self.db.write(|| {
             let task = tasks.create(input)?;
             for prerequisite in prerequisite_ids {
                 tasks.add_dependency(&task.id, prerequisite)?;
             }
             Ok(task)
+        })
+    }
+
+    /// Replaces the text of `task_id` with `edited`, changing only the fields that differ.
+    /// The task is read and written in one transaction. Fails with `Conflict` when its text
+    /// no longer matches `started`, the text the edit began from, so an edit never silently
+    /// overwrites someone else's.
+    pub fn replace_text(
+        &self,
+        task_id: &str,
+        started: &TaskText,
+        edited: &TaskText,
+    ) -> Result<Task> {
+        let tasks = self.db.tasks();
+        self.db.write(|| {
+            let task = tasks.find_by_id(task_id)?;
+            let current = TaskText::of(&task);
+            if current != *started {
+                return Err(Error::Conflict(Detail::task(
+                    task_id,
+                    "changed while you were editing",
+                )));
+            }
+            let changed = |before: &Option<String>, after: &Option<String>| {
+                (before != after).then(|| after.clone())
+            };
+            let update = UpdateTask {
+                title: (current.title != edited.title).then(|| edited.title.clone()),
+                description: changed(&current.description, &edited.description),
+                acceptance_criteria: changed(
+                    &current.acceptance_criteria,
+                    &edited.acceptance_criteria,
+                ),
+                ..Default::default()
+            };
+            tasks.update(task_id, update)
+        })
+    }
+
+    /// Creates a task without prerequisites for TUI task creation.
+    pub fn create_in(&self, input: CreateTask, status: TaskStatus) -> Result<Task> {
+        self.db.write(|| {
+            let task = self.create(input, &[])?;
+            if task.status == status {
+                return Ok(task);
+            }
+            self.db.tasks().update(&task.id, with_status(status))
         })
     }
 
@@ -48,8 +101,8 @@ impl<'a> TaskService<'a> {
     /// is read and written in one transaction, so a claim in between cannot be overwritten.
     /// Fails with `HeldBy` when another agent holds the task, and as the repository call does.
     pub fn finish(&self, task_id: &str, actor: Option<&str>) -> Result<Task> {
-        let tasks = self.store.tasks();
-        self.store.write(|| {
+        let tasks = self.db.tasks();
+        self.db.write(|| {
             let task = tasks.find_by_id(task_id)?;
             if task.status != TaskStatus::Active {
                 return tasks.update(task_id, with_status(TaskStatus::Done));
@@ -73,15 +126,15 @@ impl<'a> TaskService<'a> {
     /// Returns the context of every task in a project, in `list_by_project` order, all read
     /// from one snapshot so a concurrent write never shows half applied.
     pub fn project_contexts(&self, project_id: &str) -> Result<Vec<TaskContext>> {
-        self.store
-            .snapshot(|| self.contexts(self.store.tasks().list_by_project(project_id)?))
+        self.db
+            .snapshot(|| self.contexts(self.db.tasks().list_by_project(project_id)?))
     }
 
     /// Returns the status users see for each of `tasks`, in order, loading every task's
     /// prerequisites in one query.
     pub fn board_statuses(&self, tasks: &[Task]) -> Result<Vec<BoardStatus>> {
         let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
-        let prerequisites = self.store.tasks().prerequisites_of(&ids)?;
+        let prerequisites = self.db.tasks().prerequisites_of(&ids)?;
         Ok(tasks
             .iter()
             .map(|t| t.board_status(prerequisites.get(&t.id).map_or(&[], Vec::as_slice)))
@@ -90,7 +143,7 @@ impl<'a> TaskService<'a> {
 
     /// Returns each task's context, in order, with two queries for all of their edges.
     fn contexts(&self, tasks: Vec<Task>) -> Result<Vec<TaskContext>> {
-        let repo = self.store.tasks();
+        let repo = self.db.tasks();
         let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
         let mut prerequisites = repo.prerequisites_of(&ids)?;
         let mut dependents = repo.dependents_of(&ids)?;
@@ -109,7 +162,7 @@ impl<'a> TaskService<'a> {
     }
 }
 
-/// Returns an `UpdateTask` that only changes the status.
+/// Returns an [`UpdateTask`] that only changes the status.
 fn with_status(status: TaskStatus) -> UpdateTask {
     UpdateTask {
         status: Some(status),

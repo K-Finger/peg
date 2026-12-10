@@ -1,5 +1,5 @@
-// Tests for `TaskService` and `AgentService`: creating a task with prerequisites in one
-// transaction, loading task contexts, and resolving agents by name.
+//! These tests check how `TaskService` and `AgentService` combine repository operations and
+//! handle transaction failures.
 
 use peg::error::Error;
 use peg::task::model::UpdateTask;
@@ -55,6 +55,37 @@ fn create_retried_with_the_same_id_returns_the_task_and_its_edges() {
 
     assert_eq!(second.id, first.id);
     assert_eq!(fx.tasks().list_dependencies(&first.id).unwrap().len(), 1);
+}
+
+#[test]
+fn create_in_stores_the_task_with_the_given_status() {
+    let fx = Fx::new();
+    for wanted in [TaskStatus::Ready, TaskStatus::Blocked, TaskStatus::Done] {
+        let task = fx
+            .task_service()
+            .create_in(new_task(&fx.project.id, "t"), wanted)
+            .unwrap();
+        assert_eq!(fx.tasks().find_by_id(&task.id).unwrap().status, wanted);
+    }
+}
+
+#[test]
+fn create_in_active_leaves_no_task_and_no_gap() {
+    let fx = Fx::new();
+
+    let err = fx
+        .task_service()
+        .create_in(new_task(&fx.project.id, "t"), TaskStatus::Active)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    assert!(
+        fx.tasks()
+            .list_by_project(&fx.project.id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fx.task("next").sequence_number, 1);
 }
 
 #[test]

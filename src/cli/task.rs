@@ -1,5 +1,5 @@
-// `task.rs` implements `peg task ...`. Output names tasks by key and agents by name, errors
-// included, and shows `BoardStatus`, so a task reads as ready only when an agent can claim it.
+//! The `peg task` handler manages tasks and their dependencies. The worker CLI also uses its task
+//! detail view for claim and handoff responses.
 
 use std::collections::HashMap;
 
@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
+use crate::editor::{self, TaskText};
 use crate::error::{self, Error};
 use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{
@@ -24,8 +25,13 @@ const DEFAULT_LEASE_SECS: i64 = 15 * 60;
 /// Events `history` shows when not given `--limit`.
 const DEFAULT_HISTORY_LIMIT: u32 = 20;
 
+/// [`TaskCommand`] selects a task operation for the local database.
 #[derive(Debug, Subcommand)]
 pub enum TaskCommand {
+    /// Approve a submission and mark the task done.
+    Approve(TaskRef),
+    /// Return a submission to the ready queue with feedback.
+    Return { key: TaskKey, feedback: String },
     /// Create a task.
     Create(CreateArgs),
     /// List tasks.
@@ -40,9 +46,10 @@ pub enum TaskCommand {
     Claim(ClaimArgs),
     /// Mark a task done.
     Done(TaskRef),
-    /// Change a task's title, description, criteria, priority, or milestone flag.
+    /// Change a task's title, description, criteria, priority, or milestone flag. With no flags,
+    /// open its title, description, and criteria in your editor.
     Edit(EditArgs),
-    /// Set a task's status: ready, blocked, review, done, or canceled.
+    /// Set a task's status: backlog, ready, blocked, review, done, or canceled.
     Status(StatusArgs),
     /// Remove a dependency: `undepend PEG-2 PEG-1` means PEG-2 no longer waits for PEG-1.
     Undepend(DependArgs),
@@ -52,6 +59,7 @@ pub enum TaskCommand {
     History(HistoryArgs),
 }
 
+/// `CreateArgs` describes a task and its initial prerequisites.
 #[derive(Debug, Args)]
 pub struct CreateArgs {
     /// Task title.
@@ -73,12 +81,13 @@ pub struct CreateArgs {
     pub depends_on: Vec<TaskKey>,
 }
 
-/// A task key such as `PEG-1`, or `1` when a default project is set.
+/// [`TaskRef`] accepts a full task key or a sequence number within the default project.
 #[derive(Debug, Args)]
 pub struct TaskRef {
     pub key: TaskKey,
 }
 
+/// `DependArgs` names the waiting task first and its prerequisite second.
 #[derive(Debug, Args)]
 pub struct DependArgs {
     /// The task that waits.
@@ -87,8 +96,10 @@ pub struct DependArgs {
     pub depends_on: TaskKey,
 }
 
+/// `EditArgs` selects the task fields to update. With none, `edit` opens the task in the
+/// user's editor.
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("change").required(true).multiple(true)))]
+#[command(group(ArgGroup::new("change").multiple(true)))]
 pub struct EditArgs {
     pub key: TaskKey,
     /// New title.
@@ -111,14 +122,16 @@ pub struct EditArgs {
     pub no_milestone: bool,
 }
 
+/// `StatusArgs` identifies a task and the status to assign.
 #[derive(Debug, Args)]
 pub struct StatusArgs {
     pub key: TaskKey,
-    /// ready, blocked, review, done, or canceled. Only `claim` makes a task active.
+    /// backlog, ready, blocked, review, done, or canceled. Only `claim` makes a task active.
     #[arg(value_parser = parse_status)]
     pub status: TaskStatus,
 }
 
+/// `ClaimArgs` identifies a task and the requested lease duration in seconds.
 #[derive(Debug, Args)]
 pub struct ClaimArgs {
     pub key: TaskKey,
@@ -127,6 +140,7 @@ pub struct ClaimArgs {
     pub lease: i64,
 }
 
+/// `HistoryArgs` selects a task and limits the number of recent events to print.
 #[derive(Debug, Args)]
 pub struct HistoryArgs {
     pub key: TaskKey,
@@ -141,6 +155,7 @@ pub struct HistoryArgs {
     pub limit: u32,
 }
 
+/// Accepts a priority name or its equivalent label from `P0` through `P3`.
 fn parse_priority(s: &str) -> Result<Priority, String> {
     match s.to_ascii_lowercase().as_str() {
         "p0" | "urgent" => Ok(Priority::Urgent),
@@ -153,8 +168,10 @@ fn parse_priority(s: &str) -> Result<Priority, String> {
     }
 }
 
+/// Parses a manually assignable status and directs callers to claim a task for active work.
 fn parse_status(s: &str) -> Result<TaskStatus, String> {
     match s.to_ascii_lowercase().as_str() {
+        "backlog" => Ok(TaskStatus::Backlog),
         "ready" => Ok(TaskStatus::Ready),
         "blocked" => Ok(TaskStatus::Blocked),
         "review" | "in_review" => Ok(TaskStatus::InReview),
@@ -162,7 +179,7 @@ fn parse_status(s: &str) -> Result<TaskStatus, String> {
         "canceled" | "cancelled" => Ok(TaskStatus::Canceled),
         "active" => Err("only `peg task claim` makes a task active".to_owned()),
         _ => Err(format!(
-            "invalid status '{s}': expected ready, blocked, review, done, or canceled"
+            "invalid status '{s}': expected backlog, ready, blocked, review, done, or canceled"
         )),
     }
 }
@@ -172,10 +189,13 @@ fn clearable(value: Option<String>) -> Option<Option<String>> {
     value.map(|v| Some(v).filter(|v| !v.is_empty()))
 }
 
+/// Runs the selected task operation and formats errors using task keys and agent names.
 pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     let session = Session::open(global)?;
     let mut handler = Handler::new(&session)?;
     let result = match cmd {
+        TaskCommand::Approve(r) => handler.review(&r.key, None),
+        TaskCommand::Return { key, feedback } => handler.review(&key, Some(&feedback)),
         TaskCommand::Create(args) => handler.create(args),
         TaskCommand::List => handler.list(),
         TaskCommand::Ready => handler.ready(),
@@ -192,7 +212,7 @@ pub fn run(global: &GlobalArgs, cmd: TaskCommand) -> Result<(), CliError> {
     result.map_err(|e| handler.explain(e))
 }
 
-/// `Handler` runs one `peg task` command. Each command is a method, sharing the session and
+/// [`Handler`] runs one `peg task` command. Each command is a method, sharing the session and
 /// the names output uses.
 struct Handler<'s> {
     session: &'s Session<'s>,
@@ -202,16 +222,19 @@ struct Handler<'s> {
 }
 
 impl<'s> Handler<'s> {
+    /// Loads project prefixes and agent names for one command.
     fn new(session: &'s Session<'s>) -> Result<Self, CliError> {
-        let store = session.store();
+        let db = session.db_context();
         Ok(Self {
             session,
-            tasks: store.tasks(),
-            service: store.task_service(),
-            names: Names::load(store)?,
+            tasks: db.tasks(),
+            service: db.task_service(),
+            names: Names::load(db)?,
         })
     }
 
+    /// Creates the task with all its requested prerequisites and prints its display key or JSON
+    /// detail.
     fn create(&self, args: CreateArgs) -> Result<(), CliError> {
         let project = self.session.project()?;
         let prerequisites = args
@@ -236,22 +259,38 @@ impl<'s> Handler<'s> {
         self.session.emit(&view, || view.key.clone())
     }
 
+    /// Lists the selected project's tasks with their computed board status.
     fn list(&self) -> Result<(), CliError> {
         let list = self.tasks.list_by_project(&self.session.project()?.id)?;
         self.print_list(&list)
     }
 
+    /// Lists ready tasks in claim order for the selected project.
     fn ready(&self) -> Result<(), CliError> {
         let project = self.session.project()?;
         let ready = self.tasks.list_ready(&project.id, DEFAULT_READY_LIMIT)?;
         self.print_list(&ready)
     }
 
+    /// Prints the task, its dependency links, and its review notes.
     fn show(&self, key: &TaskKey) -> Result<(), CliError> {
         let task = self.session.task(key)?;
         self.print_detail(&task, TaskDetail::text)
     }
 
+    /// Approves a submission or returns it with feedback from the human reviewer.
+    fn review(&self, key: &TaskKey, feedback: Option<&str>) -> Result<(), CliError> {
+        if self.session.global.agent.is_some() {
+            return Err(
+                Error::InvalidInput("human review requires an unset --agent".into()).into(),
+            );
+        }
+        let task = self.session.task(key)?;
+        let task = self.tasks.review(&task.id, feedback)?;
+        self.print_detail(&task, |view| view.summary.line())
+    }
+
+    /// Adds the prerequisite to the waiting task and prints the updated dependency.
     fn depend(&self, args: &DependArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.task)?;
         let prerequisite = self.session.task(&args.depends_on)?;
@@ -260,6 +299,7 @@ impl<'s> Handler<'s> {
         self.print_detail(&task, |_| format!("{waiter} waits for {waited}"))
     }
 
+    /// Registers the worker if necessary and claims the specified task for its lease duration.
     fn claim(&mut self, args: &ClaimArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.key)?;
         let me = self.session.agent()?;
@@ -271,6 +311,7 @@ impl<'s> Handler<'s> {
         })
     }
 
+    /// Closes the task after checking ownership of any active lease.
     fn done(&self, key: &TaskKey) -> Result<(), CliError> {
         let task = self.session.task(key)?;
         let actor = self.session.known_agent()?;
@@ -279,8 +320,19 @@ impl<'s> Handler<'s> {
         self.print_detail(&task, |view| format!("{} done", view.summary.key))
     }
 
+    /// Applies the supplied field changes and prints the updated task. With none, opens the
+    /// task's text in the user's editor instead.
     fn edit(&self, args: EditArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.key)?;
+        let flags = args.title.is_some()
+            || args.description.is_some()
+            || args.criteria.is_some()
+            || args.priority.is_some()
+            || args.milestone
+            || args.no_milestone;
+        if !flags {
+            return self.edit_in_editor(&task);
+        }
         let update = UpdateTask {
             title: args.title,
             description: clearable(args.description),
@@ -291,6 +343,28 @@ impl<'s> Handler<'s> {
         };
         let task = self.tasks.update(&task.id, update)?;
         self.print_detail(&task, |view| view.summary.line())
+    }
+
+    /// Opens the title, description, and criteria of `task` in the user's editor and saves
+    /// what changed. A failed save keeps the edited file and names it.
+    fn edit_in_editor(&self, task: &Task) -> Result<(), CliError> {
+        let key = self.names.key(task);
+        let started = TaskText::of(task);
+        let Some(edited) = editor::edit(&key, &started)? else {
+            println!("{key} unchanged");
+            return Ok(());
+        };
+        match self.service.replace_text(&task.id, &started, &edited.text) {
+            Ok(task) => {
+                // The text is stored, so a leftover file would only be clutter.
+                let _ = std::fs::remove_file(&edited.file);
+                self.print_detail(&task, |view| view.summary.line())
+            }
+            Err(e) => Err(CliError::Unsaved {
+                source: Box::new(self.explain(e.into())),
+                file: edited.file,
+            }),
+        }
     }
 
     /// Sets a status as a human, who may move any task and so end an agent's lease. Only
@@ -305,6 +379,7 @@ impl<'s> Handler<'s> {
         self.print_detail(&task, |view| view.summary.line())
     }
 
+    /// Removes the prerequisite or reports that the edge does not exist.
     fn undepend(&self, args: &DependArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.task)?;
         let prerequisite = self.session.task(&args.depends_on)?;
@@ -316,6 +391,7 @@ impl<'s> Handler<'s> {
         self.print_detail(&task, |_| format!("{waiter} no longer waits for {waited}"))
     }
 
+    /// Deletes the task by key and prints its key on success.
     fn delete(&self, key: &TaskKey) -> Result<(), CliError> {
         let task = self.session.task(key)?;
         let key = self.names.key(&task);
@@ -326,6 +402,7 @@ impl<'s> Handler<'s> {
         self.session.emit(&view, || format!("{key} deleted"))
     }
 
+    /// Prints the most recent task events in chronological order.
     fn history(&self, args: &HistoryArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.key)?;
         let events = self.tasks.history(&task.id, args.limit)?;
@@ -356,6 +433,7 @@ impl<'s> Handler<'s> {
         }
     }
 
+    /// Prints task summaries with dependency-aware status and assignee names.
     fn print_list(&self, tasks: &[Task]) -> Result<(), CliError> {
         let statuses = self.service.board_statuses(tasks)?;
         let views: Vec<TaskSummary> = tasks
@@ -384,7 +462,7 @@ impl<'s> Handler<'s> {
     }
 }
 
-/// `TaskSummary` is one task in a list.
+/// [`TaskSummary`] is one task in a list.
 #[derive(Serialize)]
 struct TaskSummary {
     key: String,
@@ -398,6 +476,7 @@ struct TaskSummary {
 }
 
 impl TaskSummary {
+    /// Builds a task summary using the supplied board status and resolved display names.
     fn with_status(names: &Names, task: &Task, status: BoardStatus) -> Self {
         Self {
             key: names.key(task),
@@ -428,16 +507,22 @@ impl TaskSummary {
     }
 }
 
-/// `TaskLink` is a task named by a dependency edge.
+/// [`TaskLink`] is a task named by a dependency edge.
 #[derive(Serialize)]
 struct TaskLink {
     key: String,
     status: BoardStatus,
 }
 
-/// `TaskDetail` is everything `show` prints about one task.
+/// [`TaskDetail`] is everything `show` prints about one task.
 #[derive(Serialize)]
-struct TaskDetail {
+pub(super) struct TaskDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<crate::task::review::Note>,
     #[serde(flatten)]
     summary: TaskSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,7 +539,12 @@ struct TaskDetail {
 }
 
 impl TaskDetail {
-    fn load(names: &Names, tasks: &TaskService, context: TaskContext) -> error::Result<Self> {
+    /// Loads dependency statuses and review notes for the CLI detail view.
+    pub(super) fn load(
+        names: &Names,
+        tasks: &TaskService,
+        context: TaskContext,
+    ) -> error::Result<Self> {
         let links = |list: &[Task]| -> error::Result<Vec<TaskLink>> {
             let statuses = tasks.board_statuses(list)?;
             Ok(list
@@ -468,7 +558,10 @@ impl TaskDetail {
         };
         let task = context.task;
         Ok(Self {
+            notes: tasks.notes(&task.id)?,
             summary: TaskSummary::with_status(names, &task, context.status),
+            branch: task.git_branch,
+            worktree: task.git_worktree,
             depends_on: links(&context.prerequisites)?,
             blocks: links(&context.dependents)?,
             lease_expires_at: task
@@ -503,11 +596,20 @@ impl TaskDetail {
             out.push("Acceptance criteria:".to_owned());
             out.push(criteria.clone());
         }
+        for note in &self.notes {
+            out.push(format!("{}: {}", note.author, note.body));
+        }
+        if let Some(branch) = &self.branch {
+            out.push(format!("Branch: {branch}"));
+        }
+        if let Some(path) = &self.worktree {
+            out.push(format!("Worktree: {path}"));
+        }
         out.join("\n")
     }
 }
 
-/// `HistoryEntry` is one event `history` prints. Its `detail` names tasks by key, agents by
+/// [`HistoryEntry`] is one event `history` prints. Its `detail` names tasks by key, agents by
 /// name, and priorities by label, as the rest of the CLI output does.
 #[derive(Serialize)]
 struct HistoryEntry {

@@ -1,17 +1,16 @@
-// `rules.rs` defines the tables of conditions every task write must meet: `CLAIM_RULES`,
-// `UPDATE_RULES`, `DELETE_RULES`, and `DEPENDENCY_RULES`. `TaskRepository` loads the subject
-// and checks its table inside the write transaction, so editing a table changes that write
-// everywhere. A rejected write reports the first rule it breaks.
+//! The task repository checks these rules before claims, updates, deletions, and dependency
+//! changes. [`broken_rule`] returns the first condition that rejects the proposed write.
 
 use super::model::{Task, TaskStatus};
 
-/// `Subject` names what a rule table judges. Subjects borrow the tasks a write loaded, so
+/// [`Subject`] names what a rule table judges. Subjects borrow the tasks a write loaded, so
 /// `Of` takes that borrow's lifetime and one `const` table serves every write.
 pub trait Subject {
+    /// Borrows the rows a rule needs for one proposed write.
     type Of<'a>;
 }
 
-/// `Rule` is one condition a subject must meet for a write to proceed.
+/// [`Rule`] is one condition a subject must meet for a write to proceed.
 pub struct Rule<S: Subject> {
     /// Completes "task X ..." when a write breaks the rule.
     pub reason: &'static str,
@@ -32,14 +31,14 @@ pub fn prerequisites_finished(prerequisites: &[Task]) -> bool {
     prerequisites.iter().all(Task::is_finished)
 }
 
-/// `Claim` is the subject of `CLAIM_RULES`.
+/// [`Claim`] is the subject of `CLAIM_RULES`.
 pub enum Claim {}
 
 impl Subject for Claim {
     type Of<'a> = Candidate<'a>;
 }
 
-/// `Candidate` is a task an agent wants to claim, with its prerequisites.
+/// [`Candidate`] is a task an agent wants to claim, with its prerequisites.
 pub struct Candidate<'a> {
     pub task: &'a Task,
     pub prerequisites: &'a [Task],
@@ -66,14 +65,14 @@ pub const CLAIM_RULES: [Rule<Claim>; 4] = [
     },
 ];
 
-/// `Update` is the subject of `UPDATE_RULES`.
+/// [`Update`] is the subject of `UPDATE_RULES`.
 pub enum Update {}
 
 impl Subject for Update {
     type Of<'a> = Transition<'a>;
 }
 
-/// `Transition` is an edit to a task: the stored row, the row the edit would write, and the
+/// [`Transition`] is an edit to a task: the stored row, the row the edit would write, and the
 /// task's dependency edges.
 pub struct Transition<'a> {
     pub before: &'a Task,
@@ -120,14 +119,14 @@ pub const UPDATE_RULES: [Rule<Update>; 4] = [
     },
 ];
 
-/// `Delete` is the subject of `DELETE_RULES`.
+/// [`Delete`] is the subject of `DELETE_RULES`.
 pub enum Delete {}
 
 impl Subject for Delete {
     type Of<'a> = Doomed<'a>;
 }
 
-/// `Doomed` is a task about to be deleted, with what still points at it.
+/// [`Doomed`] is a task about to be deleted, with what still points at it.
 pub struct Doomed<'a> {
     pub task: &'a Task,
     pub dependents: &'a [Task],
@@ -151,14 +150,14 @@ pub const DELETE_RULES: [Rule<Delete>; 3] = [
     },
 ];
 
-/// `Dependency` is the subject of `DEPENDENCY_RULES`.
+/// [`Dependency`] is the subject of `DEPENDENCY_RULES`.
 pub enum Dependency {}
 
 impl Subject for Dependency {
     type Of<'a> = Edge<'a>;
 }
 
-/// `Edge` is a proposed dependency: `dependent` would wait on `prerequisite`.
+/// [`Edge`] is a proposed dependency: `dependent` would wait on `prerequisite`.
 pub struct Edge<'a> {
     pub dependent: &'a Task,
     pub prerequisite: &'a Task,

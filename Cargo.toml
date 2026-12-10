@@ -24,7 +24,8 @@ serde = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
 ratatui = "0.29"
 serde_json = "1"
-textwrap = { version = "0.16", default-features = false }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tempfile = "3"
 # `unicode-width` pads and truncates board columns by terminal width, as ratatui measures them.
 unicode-width = "0.2"
 
@@ -33,4 +34,3 @@ unicode-width = "0.2"
 # `limits` lets the db tests shrink SQLite's length limit to make parameter binding fail.
 # `hooks` lets the recovery tests crash a child process at an exact SQLite VM step.
 rusqlite = { version = "0.43", features = ["bundled", "trace", "limits", "hooks"] }
-tempfile = "3"

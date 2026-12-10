@@ -1,6 +1,6 @@
-// `key.rs` parses project prefixes and task keys as typed on the command line: `PEG-14`, or
-// `14` when `--project` or `PEG_PROJECT` sets a default project. Parsing is syntactic only;
-// `TaskRepository::find_by_display_id` performs the lookup.
+//! `key.rs` parses project prefixes and task keys as typed on the command line: `PEG-14`, or
+//! `14` when `--project` or `PEG_PROJECT` sets a default project. Parsing is syntactic only;
+//! `TaskRepository::find_by_display_id` performs the lookup.
 
 use std::fmt;
 use std::str::FromStr;
@@ -8,7 +8,7 @@ use std::str::FromStr;
 use crate::error::Error;
 use crate::validate;
 
-/// `Prefix` is a project prefix as typed, uppercased so `peg-14` and `PEG-14` name the same
+/// [`Prefix`] is a project prefix as typed, uppercased so `peg-14` and `PEG-14` name the same
 /// task and `peg project create peg` makes the `PEG` project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefix(String);
@@ -72,7 +72,7 @@ impl FromStr for TaskKey {
 
 impl TaskKey {
     /// Resolves to `(prefix, sequence)`, using `default_project` for a bare number.
-    /// Fails with `Error::InvalidInput` when a bare number has no default project.
+    /// Fails with [`Error::InvalidInput`] when a bare number has no default project.
     pub fn resolve(&self, default_project: Option<&Prefix>) -> Result<(Prefix, i64), Error> {
         match self {
             Self::Full { prefix, sequence } => Ok((prefix.clone(), *sequence)),

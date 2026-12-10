@@ -1,10 +1,5 @@
-// Disaster recovery tests for `peg::db` and the repositories on a file database. A child
-// process (this binary re-run on `child_workload`) exits mid-write or is killed, leaving
-// uncheckpointed WAL frames and possibly an open transaction, as a crashed server would. The
-// parent reopens the files and checks that committed writes and invariants survived.
-//
-// The suite spawns dozens of processes, so it is ignored by default. Run it with
-// `cargo test -- --ignored recovery::`.
+//! These tests interrupt SQLite writes in a child process and check committed data after
+//! reopening the database. Run the recovery suite with `cargo test -- --ignored recovery::`.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};

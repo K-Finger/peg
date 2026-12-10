@@ -1,6 +1,6 @@
-// `model.rs` defines the task domain types: `Task`, `TaskStatus`, `Priority`, `Lease`, the
-// `CreateTask` and `UpdateTask` inputs, and the activity history types `TaskEvent`,
-// `EventType`, and `Actor`. `TaskRepository` in `repository.rs` persists them.
+//! `model.rs` defines the task domain types: [`Task`], [`TaskStatus`], [`Priority`], [`Lease`], the
+//! [`CreateTask`] and [`UpdateTask`] inputs, and the activity history types [`TaskEvent`],
+//! [`EventType`], and [`Actor`]. `TaskRepository` in `repository.rs` persists them.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
@@ -9,9 +9,10 @@ use super::rules::prerequisites_finished;
 use crate::db::sql_enum;
 
 sql_enum! {
-    /// `TaskStatus` lists the stored lifecycle states. Only `claim` enters `Active`, and
-    /// leaving `Active` ends the lease. Users see `BoardStatus` instead.
+    /// [`TaskStatus`] lists the stored lifecycle states. Only `claim` enters `Active`, and
+    /// leaving `Active` ends the lease. Users see [`BoardStatus`] instead.
     pub enum TaskStatus {
+        Backlog => "backlog",
         Ready => "ready",
         Active => "active",
         InReview => "in_review",
@@ -22,7 +23,7 @@ sql_enum! {
 }
 
 impl TaskStatus {
-    /// Returns whether the task is done or canceled. Unlike `Task::is_finished`, a canceled
+    /// Returns whether the task is done or canceled. Unlike [`Task::is_finished`], a canceled
     /// milestone counts.
     pub fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::Canceled)
@@ -45,13 +46,14 @@ impl TaskStatus {
     }
 }
 
-/// `BoardStatus` is the status users see, which `Task::board_status` derives from the stored
-/// `TaskStatus` and the task's prerequisites. A stored-ready task waiting on prerequisites
+/// [`BoardStatus`] is the status users see, which [`Task::board_status`] derives from the stored
+/// [`TaskStatus`] and the task's prerequisites. A stored-ready task waiting on prerequisites
 /// shows `Blocked`, and a milestone ready for sign-off shows `InReview`, so `Ready` always
 /// means an agent can claim it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardStatus {
+    Backlog,
     Ready,
     Active,
     InReview,
@@ -74,6 +76,7 @@ impl BoardStatus {
 impl From<TaskStatus> for BoardStatus {
     fn from(status: TaskStatus) -> Self {
         match status {
+            TaskStatus::Backlog => Self::Backlog,
             TaskStatus::Ready => Self::Ready,
             TaskStatus::Active => Self::Active,
             TaskStatus::InReview => Self::InReview,
@@ -87,6 +90,7 @@ impl From<TaskStatus> for BoardStatus {
 impl From<BoardStatus> for TaskStatus {
     fn from(status: BoardStatus) -> Self {
         match status {
+            BoardStatus::Backlog => Self::Backlog,
             BoardStatus::Ready => Self::Ready,
             BoardStatus::Active => Self::Active,
             BoardStatus::InReview => Self::InReview,
@@ -97,7 +101,7 @@ impl From<BoardStatus> for TaskStatus {
     }
 }
 
-/// `LeaseState` classifies a task against a lease presented by an agent.
+/// [`LeaseState`] classifies a task against a lease presented by an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseState {
     /// The lease holds the active task and has not expired.
@@ -112,7 +116,7 @@ pub enum LeaseState {
     Ended,
 }
 
-/// `Priority` ranks tasks. Lower values are higher priority.
+/// [`Priority`] ranks tasks. Lower values are higher priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Priority {
     Urgent = 0,
@@ -125,6 +129,7 @@ impl Priority {
     /// Every priority, indexed by its stored integer value.
     pub const ALL: [Self; 4] = [Self::Urgent, Self::High, Self::Medium, Self::Low];
 
+    /// Maps a stored rank from zero through three to a priority.
     pub fn from_i64(v: i64) -> Option<Self> {
         usize::try_from(v)
             .ok()
@@ -150,13 +155,15 @@ impl FromSql for Priority {
     }
 }
 
-/// `Task` is the core work unit. It belongs to a project, and its per-project sequence number
+/// [`Task`] is the core work unit. It belongs to a project, and its per-project sequence number
 /// forms a display ID like PEG-14.
 #[derive(Debug, Clone, Serialize)]
 pub struct Task {
     pub id: String,
     pub project_id: String,
+    /// Project-local number used in the display key.
     pub sequence_number: i64,
+    /// Parent task in the same project, if this is a subtask.
     pub parent_task_id: Option<String>,
     pub title: String,
     pub description: Option<String>,
@@ -164,13 +171,18 @@ pub struct Task {
     pub status: TaskStatus,
     pub priority: Priority,
     pub is_milestone: bool,
+    /// Agent ID retained on reviewed or completed work for attribution.
     pub claimed_by: Option<String>,
     pub lease_id: Option<String>,
+    /// Unix timestamp in seconds when the active lease stops accepting work.
     pub lease_expires_at: Option<i64>,
     pub git_branch: Option<String>,
     pub git_worktree: Option<String>,
+    /// Unix timestamp of creation, in seconds.
     pub created_at: i64,
+    /// Unix timestamp of the most recent change, in seconds.
     pub updated_at: i64,
+    /// Unix timestamp of completion, in seconds, while the task is done.
     pub completed_at: Option<i64>,
 }
 
@@ -261,7 +273,7 @@ fn set<T>(field: &mut T, value: Option<T>) {
     }
 }
 
-/// `Lease` identifies an agent's hold on a task by the task, agent, and lease ID from `claim`
+/// [`Lease`] identifies an agent's hold on a task by the task, agent, and lease ID from `claim`
 /// or `claim_next`. `renew`, `release`, and `complete` take it whole so the IDs cannot be swapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lease<'a> {
@@ -270,11 +282,12 @@ pub struct Lease<'a> {
     pub lease_id: &'a str,
 }
 
-/// `CreateTask` holds the fields for a new task.
+/// [`CreateTask`] holds the fields for a new task.
 pub struct CreateTask {
     /// Client-generated UUIDv7 that makes retries idempotent. `None` lets the server assign one.
     pub id: Option<String>,
     pub project_id: String,
+    /// Parent task in the same project, if this is a subtask.
     pub parent_task_id: Option<String>,
     pub title: String,
     pub description: Option<String>,
@@ -285,7 +298,7 @@ pub struct CreateTask {
     pub is_milestone: bool,
 }
 
-/// `UpdateTask` lists the task fields to change. `None` keeps a field, so
+/// [`UpdateTask`] lists the task fields to change. `None` keeps a field, so
 /// `UpdateTask::default()` changes nothing.
 #[derive(Default, Clone)]
 pub struct UpdateTask {
@@ -299,18 +312,19 @@ pub struct UpdateTask {
     pub git_worktree: Option<Option<String>>,
 }
 
-/// `TaskDependency` is an edge recording that `task_id` depends on `depends_on_id`.
+/// [`TaskDependency`] is an edge recording that `task_id` depends on `depends_on_id`.
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskDependency {
     pub id: String,
     pub task_id: String,
+    /// ID of the prerequisite that the waiting task depends on.
     pub depends_on_id: String,
+    /// Unix timestamp of creation, in seconds.
     pub created_at: i64,
 }
 
 sql_enum! {
-    /// `EventType` names what an event records. `TaskRepository` writes the task events;
-    /// the rest are reserved for comments, labels, agents, and projects.
+    /// [`EventType`] identifies the recorded change in the SQLite event log.
     pub enum EventType {
         TaskCreated => "task_created",
         TaskUpdated => "task_updated",
@@ -334,7 +348,7 @@ sql_enum! {
     }
 }
 
-/// `Actor` is who makes a change, recorded on every event it causes.
+/// [`Actor`] is who makes a change, recorded on every event it causes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     /// A registered agent, by ID. Events store its name as of the change.
@@ -345,8 +359,25 @@ pub enum Actor {
     System,
 }
 
-/// `TaskEvent` is one row of the `events` audit log. `detail` holds the event-specific
-/// fields `TaskRepository` documents for each `EventType`.
+/// [`TaskEvent`] records a committed change and the actor responsible for it.
+///
+/// The event type determines which fields appear in `detail`.
+///
+/// ```text
+/// task_created        title, priority, is_milestone
+/// task_updated        {field: {from, to}} per changed title, description,
+///                     acceptance_criteria, is_milestone, git_branch, git_worktree
+/// status_changed      from, to (stored status strings)
+/// priority_changed    from, to (stored priority integers)
+/// task_completed      from (by `update`), or lease_id (by `complete`)
+/// task_claimed        lease_id, expires_at
+/// task_released       lease_id
+/// lease_expired       agent_id, lease_id, expires_at
+/// dependency_added    depends_on (task ID)
+/// dependency_removed  depends_on (task ID)
+/// task_deleted        task_id, sequence_number, title
+/// comment_added       comment_id
+/// ```
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskEvent {
     pub id: i64,
@@ -356,5 +387,6 @@ pub struct TaskEvent {
     pub actor: String,
     pub event_type: EventType,
     pub detail: Option<serde_json::Value>,
+    /// Unix timestamp of creation, in seconds.
     pub created_at: i64,
 }

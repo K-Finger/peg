@@ -1,4 +1,5 @@
--- peg schema. Requires SQLite 3.35+ for RETURNING.
+-- `db::open` applies this SQLite schema to each Peg database.
+-- The repositories use these tables to store projects, tasks, leases, and history.
 --
 -- Conventions:
 --   - Primary keys are UUIDv7 TEXT, generated client-side. The time-ordered prefix keeps
@@ -7,11 +8,10 @@
 --     name as its key because it is a small lookup table.
 --   - Timestamps are Unix epoch seconds (INTEGER), avoiding timezones and string parsing.
 --   - Text enums use CHECK constraints because SQLite has no enum type.
---   - Every table that agents or the TUI query directly has a covering index for its
---     hottest access pattern.
+--   - The query-plan tests check index use for repository reads.
 
--- `db::open` runs this file on every connection. Pragmas other than journal_mode are
--- per-connection, and IF NOT EXISTS makes the DDL a no-op on an existing database.
+-- `db::open` sets connection pragmas on every open. `IF NOT EXISTS` creates missing schema
+-- objects and preserves existing table definitions.
 PRAGMA busy_timeout = 5000;          -- wait 5s on lock contention; set first so journal_mode waits too
 PRAGMA journal_mode = WAL;           -- concurrent reads during writes
 PRAGMA foreign_keys = ON;            -- enforce referential integrity
@@ -41,9 +41,8 @@ CREATE TABLE IF NOT EXISTS projects (
 -------------------------------------------------------------------------------
 -- agents
 --
--- Registered agents across machines, each with a unique name. The server marks agents
--- offline when heartbeats stop. Capabilities live in capabilities and agent_capabilities
--- for query filtering.
+-- Each registered worker has a unique name. `AgentRepository::mark_stale_offline` compares
+-- the last heartbeat with a caller-supplied threshold.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS agents (
     id                TEXT    PRIMARY KEY,          -- UUIDv7
@@ -107,8 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 -- claim names the first rule broken: a milestone, already claimed, not ready, or an
 -- unfinished prerequisite.
 --
--- TaskRepository::complete's UPDATE requires the calling agent, a matching lease_id, and
--- an unexpired lease.
+-- `TaskRepository::complete` checks the agent, lease ID, and expiry under the write lock.
 --
 -- A lease is valid while now < lease_expires_at and recoverable once
 -- lease_expires_at <= now, so it is always either completable or recoverable. All lease
@@ -126,7 +124,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     description         TEXT,
     acceptance_criteria TEXT,
     status              TEXT    NOT NULL DEFAULT 'ready'
-                        CHECK (status IN ('ready', 'active', 'in_review', 'blocked', 'done', 'canceled')),
+                        CHECK (status IN ('backlog', 'ready', 'active', 'in_review', 'blocked', 'done', 'canceled')),
     priority            INTEGER NOT NULL DEFAULT 2      -- 0 = urgent, 1 = high, 2 = medium, 3 = low
                         CHECK (priority BETWEEN 0 AND 3),
     is_milestone        INTEGER NOT NULL DEFAULT 0      -- boolean: 1 = milestone
@@ -242,8 +240,8 @@ CREATE INDEX IF NOT EXISTS idx_task_labels_label ON task_labels (label_id, task_
 -------------------------------------------------------------------------------
 -- comments
 --
--- Threaded task comments. `author` is free text (agent name or human username), not a
--- foreign key, because humans have no agents row.
+-- Reviewers and workers append notes to a task in posting order. The text in `author`
+-- preserves the name of a worker or human reviewer.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS comments (
     id          TEXT    PRIMARY KEY,                -- UUIDv7
@@ -260,13 +258,8 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 -------------------------------------------------------------------------------
 -- events
 --
--- Append-only audit log of state transitions. Drives `peg task history`, TUI activity
--- history, SSE streaming to remote clients, and token usage tracking. TaskRepository
--- inserts each task event in the transaction of the change it records (src/task/history.rs),
--- so an event exists exactly when its change committed.
---
--- The INTEGER PK is monotonic and server-generated, so SSE clients resume with
--- "WHERE id > last_seen".
+-- `TaskRepository` writes each event in the transaction that changes the task.
+-- `peg task history` reads events in insertion order using the integer primary key.
 --
 -- `actor` names who acted, as of the event: an agent's name, a human user name, or
 -- 'system' for server work such as lease recovery. It is text so it outlives a deleted
@@ -275,14 +268,14 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON comments (task_id, created_at);
 -- `detail` is a JSON object with event-specific fields, for example:
 --   {"from": "ready", "to": "blocked"}
 --   {"lease_id": "019abc...", "expires_at": 1702000000}
---   {"tokens_used": 1500}
+--   {"comment_id": "019abc..."}
 --
 -- task_id is NULL for project-level events such as project_created, and for task_deleted
 -- because the task row is gone. ON DELETE SET NULL keeps a deleted task's events in the
 -- project feed. An event cannot outlive its project, so deleting the project cascades.
 -------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic SSE cursor, never reused
+    id          INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic event ID, never reused
     project_id  TEXT    NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     task_id     TEXT    REFERENCES tasks (id) ON DELETE SET NULL,
     agent_id    TEXT    REFERENCES agents (id) ON DELETE SET NULL,
@@ -311,13 +304,12 @@ CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id)
 CREATE INDEX IF NOT EXISTS idx_events_agent ON events (agent_id)
     WHERE agent_id IS NOT NULL;
 
--- The project activity feed uses idx_events_stream. In an append-only table id and
--- created_at share one order, so queries ORDER BY id instead of created_at.
-
--- SSE cursor and project feed: (project_id, id) streams one project's events from the
--- client's last-seen ID without scanning the table. Also serves the ON DELETE CASCADE
--- action on project_id.
+-- The project index supports reading events after a saved ID and deleting a project's events.
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
+
+-- Look up a claim retry after its lease has been cleared from the task.
+CREATE INDEX IF NOT EXISTS idx_events_claim_request
+    ON events (agent_id, json_extract(detail, '$.lease_id')) WHERE event_type = 'task_claimed';
 
 
 -------------------------------------------------------------------------------
@@ -347,11 +339,11 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --    PK lookups in one write transaction: load the task and its prerequisites, check
 --    the claim rules, then set the lease.
 --
--- 5. Lease expiry recovery (server background job)
+-- 5. Lease expiry recovery (repository operation)
 --    TaskRepository::recover_expired_leases
 --    Covered by: idx_tasks_lease_expiry
 --
--- 6. Stale agent detection (server background job)
+-- 6. Stale agent detection (repository operation)
 --    AgentRepository::mark_stale_offline
 --    Covered by: idx_agents_heartbeat
 --
@@ -363,14 +355,13 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 --    TaskRepository::history
 --    Covered by: idx_events_task (equality on task_id yields id order)
 --
--- 9. SSE streaming (remote client sync)
+-- 9. Proposed event stream for remote clients
 --    SELECT * FROM events WHERE project_id = ? AND id > ? ORDER BY id
 --    Covered by: idx_events_stream
 --
 -- 10. Agent workload (which tasks does agent X hold now?)
 --     SELECT * FROM tasks WHERE claimed_by = ? AND status = 'active'
---     Covered by: idx_tasks_claimed_by. TaskRepository::claim_next uses it to find the
---     lease it is retrying, and AgentRepository::delete to check for a held lease.
+--     `AgentRepository::delete` checks for an active lease with `idx_tasks_claimed_by`.
 --
 -- 11. Subtask listing (expand a parent task)
 --     TaskRepository::list_subtasks
@@ -397,12 +388,10 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 -- synchronous = FULL: each commit fsyncs the WAL before returning. NORMAL survives
 -- application crashes but can lose the last commits on power loss or an OS crash. A lost
 -- claim lets a second agent claim the same task, so both do the work and the first
--- agent's completion is rejected. Claims and completions are a few writes per second at
--- most, so durability is worth the fsync.
+-- agent's completion is rejected. Peg uses FULL to keep an acknowledged claim durable.
 --
 -- UUIDv7 TEXT PK: new rows append near the end of the B-tree. 36-byte TEXT is larger
--- than INTEGER but needs no distributed ID coordination, an acceptable cost for a task
--- tracker that won't reach millions of rows.
+-- than INTEGER but needs no distributed ID coordination, which lets callers generate IDs before issuing a write.
 --
 -- INTEGER PK on events: monotonic IDs are the natural SSE cursor and avoid TEXT
 -- comparisons on the highest-volume table.

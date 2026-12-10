@@ -1,6 +1,5 @@
-// Tests for `TaskRepository` under concurrent writers. Most tests give each thread its own
-// connection to one file database, as separate processes would when agents on different
-// machines run the CLI. A `Barrier` releases the threads together to maximize interleaving.
+//! These tests run competing `TaskRepository` operations on separate connections to one SQLite
+//! database. A barrier releases the writers together.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};

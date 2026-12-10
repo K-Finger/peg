@@ -1,13 +1,10 @@
-// `db.rs` opens SQLite connections, applies `schema.sql`, and provides query helpers.
-// The server, CLI, and TUI connect through `open` or `open_in_memory`. The `project`, `task`,
-// and `agent` repositories map rows with `FromRow` and run statements through these helpers.
-//
-// A server should send every write through one connection. SQLite's busy wait is unfair, so
-// tight write loops can starve another connection past its busy timeout (`SQLITE_BUSY`).
+//! The database module opens SQLite connections and applies `schema.sql`. Repositories use its
+//! query and transaction helpers to read and write domain records.
 
 use rusqlite::types::FromSql;
 use rusqlite::{
-    Connection, Params, Row, Statement, Transaction, TransactionBehavior, TransactionState,
+    Connection, OptionalExtension, Params, Row, Statement, Transaction, TransactionBehavior,
+    TransactionState,
 };
 
 use crate::error::{Error, Result};
@@ -40,22 +37,97 @@ pub fn backup(conn: &Connection, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Applies pragmas and creates missing tables and indexes. `IF NOT EXISTS` leaves an existing
-/// table unchanged, so a database from an older schema must be recreated.
+/// Configures the connection and creates missing tables and indexes from `schema.sql`.
+/// Existing table definitions require an explicit migration when columns or constraints change.
 fn initialize(conn: Connection) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     conn.execute_batch(SCHEMA)?;
+    if allow_backlog(&conn)? {
+        // Dropping the old table dropped its indexes.
+        conn.execute_batch(SCHEMA)?;
+    }
     Ok(conn)
 }
 
-/// `FromRow` builds a domain value from a result row by column name, so queries can select
+/// Rebuilds `tasks` from `schema.sql` when its stored definition predates the `backlog`
+/// status, since SQLite cannot change a CHECK constraint in place. Follows SQLite's table
+/// rebuild procedure: with foreign keys off, copy every row into a new table, swap it in, and
+/// check every reference before committing. Returns whether it rebuilt the table.
+fn allow_backlog(conn: &Connection) -> Result<bool> {
+    if !lacks_backlog(conn)? {
+        return Ok(false);
+    }
+    // `foreign_keys` cannot change inside a transaction, and dropping `tasks` with it on
+    // would cascade to every table that references it.
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let rebuilt = immediate(conn, || {
+        // Another connection may have rebuilt it while this one waited for the lock.
+        if !lacks_backlog(conn)? {
+            return Ok(false);
+        }
+        let columns: String = conn.query_row(
+            "SELECT group_concat(name, ', ') FROM pragma_table_info('tasks')",
+            [],
+            |row| row.get(0),
+        )?;
+        let create = tasks_definition().replacen(
+            "CREATE TABLE IF NOT EXISTS tasks (",
+            "CREATE TABLE tasks_rebuilt (",
+            1,
+        );
+        conn.execute_batch(&format!(
+            "{create};
+             INSERT INTO tasks_rebuilt ({columns}) SELECT {columns} FROM tasks;
+             DROP TABLE tasks;
+             ALTER TABLE tasks_rebuilt RENAME TO tasks;"
+        ))?;
+        let broken: i64 =
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if broken > 0 {
+            return Err(Error::Conflict(
+                format!("rebuilding tasks would break {broken} foreign key references").into(),
+            ));
+        }
+        Ok(true)
+    });
+    conn.pragma_update(None, "foreign_keys", true)?;
+    rebuilt
+}
+
+/// Returns whether the stored `tasks` table rejects the `backlog` status.
+fn lacks_backlog(conn: &Connection) -> Result<bool> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(sql.is_some_and(|sql| !sql.contains("'backlog'")))
+}
+
+/// Returns the `CREATE TABLE` statement for `tasks` from `schema.sql`, without its semicolon.
+fn tasks_definition() -> &'static str {
+    let start = SCHEMA
+        .find("CREATE TABLE IF NOT EXISTS tasks (")
+        .expect("schema.sql defines tasks");
+    let end = SCHEMA[start..]
+        .find("\n);")
+        .expect("the tasks definition ends with `);` on its own line");
+    &SCHEMA[start..start + end + 2]
+}
+
+/// [`FromRow`] builds a domain value from a result row by column name, so queries can select
 /// `*` or `RETURNING *` without depending on column positions.
 pub(crate) trait FromRow: Sized {
+    /// Decodes a database row into the implementing type or returns the column conversion error.
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
 }
 
-/// Implements `FromRow` for a struct whose fields match its column names. Listing fields in
-/// table order lets `next_column` find each one at its expected position.
+/// Implements [`FromRow`] for a struct whose fields match its column names. Listing fields in
+/// table order lets [`next_column`] find each one at its expected position.
 macro_rules! impl_from_row {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $crate::db::FromRow for $ty {
@@ -70,10 +142,8 @@ macro_rules! impl_from_row {
 }
 pub(crate) use impl_from_row;
 
-/// Reads the column `name` from `row` and advances `position`.
-///
-/// Checking the column at `position` first avoids searching every column per field, which
-/// dominated row-mapping cost. A column at any other position is still found by name.
+/// Reads the next field for [`impl_from_row!`] by name if its expected position no longer matches,
+/// then advances the cursor.
 pub(crate) fn next_column<T: FromSql>(
     row: &Row<'_>,
     position: &mut usize,
@@ -137,7 +207,7 @@ pub(crate) fn execute(conn: &Connection, sql: &str, params: impl Params) -> Resu
     Ok(conn.prepare_cached(sql)?.execute(params)?)
 }
 
-/// Runs a cached statement and collects every row.
+/// Runs a cached statement and collects every row as a [`FromRow`] value.
 pub(crate) fn query_all<T: FromRow>(
     conn: &Connection,
     sql: &str,
@@ -160,6 +230,7 @@ pub(crate) fn query_one<T: FromRow>(
 }
 
 /// Runs a cached statement and returns the first row, or `None` when no row matches.
+/// Uses [`first_row`] to finish stepping through the statement.
 pub(crate) fn query_opt<T: FromRow>(
     conn: &Connection,
     sql: &str,

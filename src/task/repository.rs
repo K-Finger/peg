@@ -1,6 +1,5 @@
-// `repository.rs` defines `TaskRepository` with task CRUD on the `tasks` table and the helpers
-// that `lease.rs` (leases and recovery), `dependency.rs` (edges and cycle detection), and
-// `history.rs` (activity events) build on.
+//! [`TaskRepository`] stores and queries tasks for services and CLI handlers. Its other methods
+//! in this module's sibling files manage dependencies, leases, reviews, and history.
 
 use std::collections::HashMap;
 
@@ -8,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde_json::json;
 
 use crate::db::{self, FromRow, impl_from_row};
+use crate::db_context::DbContext;
 use crate::error::{Detail, Error, Result};
-use crate::store::Store;
 use crate::time::{self, Clock};
 use crate::validate;
 
@@ -44,13 +43,13 @@ pub const DEFAULT_READY_LIMIT: u32 = 10;
 /// so a crashed agent holds a task for at most 30 minutes.
 pub const MAX_LEASE_SECS: i64 = 30 * 60;
 
-/// `TaskRepository` reads and writes tasks, their leases, and their dependency edges, and
+/// [`TaskRepository`] reads and writes tasks, their leases, and their dependency edges, and
 /// records each change in the task's activity history in the same transaction.
 pub struct TaskRepository<'a> {
     pub(super) conn: &'a Connection,
     pub(super) clock: &'a dyn Clock,
     /// Who history credits for creates, updates, deletes, and dependency changes. Lease
-    /// changes credit the lease's agent, and lease recovery credits `Actor::System`.
+    /// changes credit the lease's agent, and lease recovery credits [`Actor::System`].
     pub(super) actor: &'a Actor,
 }
 
@@ -60,6 +59,8 @@ impl<'a> TaskRepository<'a> {
         Self::with_clock(conn, &time::SYSTEM, actor)
     }
 
+    /// Creates a task repository that timestamps writes with `clock` and credits them to
+    /// `actor`.
     pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock, actor: &'a Actor) -> Self {
         Self { conn, clock, actor }
     }
@@ -77,7 +78,7 @@ impl<'a> TaskRepository<'a> {
             if let Some(parent) = &input.parent_task_id {
                 self.check_parent(parent, &input.project_id)?;
             }
-            let sequence = Store::with_clock(self.conn, self.clock, self.actor)
+            let sequence = DbContext::with_clock(self.conn, self.clock, self.actor)
                 .projects()
                 .next_sequence(&input.project_id)?;
             let task = self.insert(&input, sequence)?;
@@ -161,7 +162,7 @@ impl<'a> TaskRepository<'a> {
         )
     }
 
-    /// Applies the `Some` fields of `input` as `Task::apply` describes and returns the stored
+    /// Applies the `Some` fields of `input` as [`Task::apply`] describes and returns the stored
     /// task. Fails with `InvalidInput` for `Active` or a blank title, and `Conflict` naming the
     /// first broken `UPDATE_RULES` entry.
     pub fn update(&self, id: &str, input: UpdateTask) -> Result<Task> {

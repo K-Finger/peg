@@ -1,5 +1,5 @@
-// Tests for `AgentRepository`: registration with capabilities, lookups, heartbeats,
-// stale-agent detection at the threshold boundary, and deletion.
+//! These tests exercise agent registration, capability lookup, heartbeat expiry, and deletion
+//! through `AgentRepository`.
 
 use peg::agent::model::{AgentStatus, RegisterAgent};
 use peg::error::Error;

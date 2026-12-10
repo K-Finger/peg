@@ -1,7 +1,5 @@
-// Tests for `TaskRepository::claim`, `claim_next`, `renew`, `release`, `complete`, and
-// `recover_expired_leases` over an unreliable network: lost responses and retries, a
-// partitioned agent losing its lease to another, the exact expiry second, and server clock
-// jumps. `ManualClock` stands in for the server clock.
+//! These tests exercise lease expiry, renewal, and retries through `TaskRepository`.
+//! `ManualClock` simulates late requests and clock changes.
 
 use std::cell::Cell;
 

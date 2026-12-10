@@ -1,5 +1,5 @@
-// `task_list.rs` is the [1] Tasks panel. `TaskList` groups `TaskRow`s into collapsible
-// status sections. `cli::board` builds the rows.
+//! `task_list.rs` is the `[1]` Tasks panel. [`TaskList`] groups `TaskRow`s into collapsible
+//! status sections. `cli::board` builds the rows.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -17,30 +17,31 @@ pub use super::view::{TaskLink, TaskRow};
 const ROW_INDENT: u16 = 3;
 
 /// Status sections in display order, with whether each starts collapsed.
-const SECTIONS: [(BoardStatus, bool); 6] = [
+const SECTIONS: [(BoardStatus, bool); 7] = [
     (BoardStatus::InReview, false),
     (BoardStatus::Active, false),
     (BoardStatus::Ready, false),
     (BoardStatus::Blocked, false),
+    (BoardStatus::Backlog, false),
     (BoardStatus::Done, false),
     (BoardStatus::Canceled, true),
 ];
 
-/// `Section` holds the rows of one status and whether they are hidden.
+/// [`Section`] holds the rows of one status and whether they are hidden.
 struct Section {
     status: BoardStatus,
     rows: Vec<TaskRow>,
     collapsed: bool,
 }
 
-/// `Entry` is one visible line, by section and row index: a header or an expanded task.
+/// [`Entry`] is one visible line, by section and row index: a header or an expanded task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Header(usize),
     Task(usize, usize),
 }
 
-/// `TaskList` is the state of the tasks panel.
+/// [`TaskList`] is the state of the tasks panel.
 pub struct TaskList {
     sections: Vec<Section>,
     state: ListState,
@@ -158,6 +159,7 @@ impl TaskList {
         frame.render_stateful_widget(list, body, &mut self.state);
     }
 
+    /// Lists visible headers and task rows in cursor order.
     fn entries(&self) -> Vec<Entry> {
         self.sections
             .iter()
@@ -199,6 +201,7 @@ fn group(rows: Vec<TaskRow>, collapsed: &[(BoardStatus, bool)]) -> Vec<Section> 
         .collect()
 }
 
+/// Renders the section label with its status color and expansion indicator.
 fn section_header(section: &Section) -> Line<'static> {
     let arrow = if section.collapsed { "▶" } else { "▼" };
     let style = Style::new()
