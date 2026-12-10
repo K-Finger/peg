@@ -10,9 +10,9 @@ use super::{CliError, GlobalArgs};
 use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
-use crate::task::model::{BoardStatus, CreateTask, Priority, Task};
+use crate::task::model::{BoardStatus, CreateTask, Priority, Task, UpdateTask};
 use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
-use crate::tui::{self, Board, Command, Source};
+use crate::tui::{self, Board, Command, Source, TaskEdit};
 
 /// Opens the selected project's board and connects it to the SQLite data source.
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
@@ -61,6 +61,32 @@ impl Source for Database<'_> {
                 if !deleted {
                     return Err(error::Error::NotFound(format!("task {key}").into()).into());
                 }
+                self.version = None;
+                return Ok(None);
+            }
+            Command::EditTask { key, edit } => {
+                let update = match edit {
+                    TaskEdit::Title(title) => UpdateTask {
+                        title: Some(title),
+                        ..Default::default()
+                    },
+                    TaskEdit::Priority(priority) => UpdateTask {
+                        priority: Some(priority),
+                        ..Default::default()
+                    },
+                    TaskEdit::Description(description) => UpdateTask {
+                        description: Some(description),
+                        ..Default::default()
+                    },
+                    TaskEdit::Criteria(criteria) => UpdateTask {
+                        acceptance_criteria: Some(criteria),
+                        ..Default::default()
+                    },
+                };
+                self.db
+                    .tasks()
+                    .update(&key, update)
+                    .map_err(|e| self.explain(e))?;
                 self.version = None;
                 return Ok(None);
             }

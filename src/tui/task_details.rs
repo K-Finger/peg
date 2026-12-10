@@ -19,12 +19,22 @@ const HEADING: Color = Color::LightBlue;
 /// Prefixes whose wrapped lines indent to align with the text after them.
 const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
 
+/// [`Field`] is a task field the board can edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Title,
+    Priority,
+    Description,
+    Criteria,
+}
+
 /// [`Kind`] is what a [`DetailLine`] holds. The cursor rests only on text and task rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Blank,
     Heading,
-    Text,
+    /// Text, part of the named field if it shows one.
+    Text(Option<Field>),
     /// A row naming another task, by [`TaskRow::key`].
     Task(String),
 }
@@ -50,9 +60,9 @@ impl DetailLine {
         }
     }
 
-    fn text(line: impl Into<Line<'static>>) -> Self {
+    fn text(field: Option<Field>, line: impl Into<Line<'static>>) -> Self {
         Self {
-            kind: Kind::Text,
+            kind: Kind::Text(field),
             line: line.into(),
         }
     }
@@ -66,7 +76,7 @@ impl DetailLine {
 
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        matches!(self.kind, Kind::Text | Kind::Task(_))
+        matches!(self.kind, Kind::Text(_) | Kind::Task(_))
     }
 }
 
@@ -134,6 +144,15 @@ impl TaskDetails {
         }
     }
 
+    /// Returns the field the cursor line shows, if any.
+    pub fn field(&self, detail: &TaskDetail) -> Option<Field> {
+        let lines = self.lines(detail);
+        match lines.get(self.state.selected()?)?.kind {
+            Kind::Text(field) => field,
+            _ => None,
+        }
+    }
+
     /// Draws the panel into `area`, highlighting the cursor line only while focused.
     pub fn render(
         &mut self,
@@ -181,7 +200,10 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
         lines.push(DetailLine::heading(title));
         lines.extend(body);
     };
-    section("Description", text(detail.description.as_deref(), width));
+    section(
+        "Description",
+        text(Field::Description, detail.description.as_deref(), width),
+    );
     section("Dependencies", task_rows(&detail.dependencies, width, "← "));
     section(
         "Blocking",
@@ -189,7 +211,11 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine> {
     );
     section(
         "Acceptance Criteria",
-        text(detail.acceptance_criteria.as_deref(), width),
+        text(
+            Field::Criteria,
+            detail.acceptance_criteria.as_deref(),
+            width,
+        ),
     );
     lines
 }
@@ -212,28 +238,29 @@ fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
     let mut top = left;
     top.extend([Span::raw(" ".repeat(gap)), assignee]);
 
-    let mut lines = vec![DetailLine::text(top)];
+    let mut lines = vec![DetailLine::text(None, top)];
     lines.extend(
         wrap(&row.title, width as usize)
             .into_iter()
-            .map(|title| DetailLine::text(Line::from(title).bold())),
+            .map(|title| DetailLine::text(Some(Field::Title), Line::from(title).bold())),
     );
     lines.push(DetailLine::blank());
     lines.push(DetailLine::text(
+        Some(Field::Priority),
         Line::from(priority_label(priority)).fg(priority_color(priority)),
     ));
     lines
 }
 
 /// Wraps an optional description or acceptance criteria to the available column width.
-fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
+fn text(field: Field, body: Option<&str>, width: u16) -> Vec<DetailLine> {
     let body = body.map(str::trim).unwrap_or_default();
     if body.is_empty() {
         return Vec::new();
     }
     wrap(body, width as usize)
         .into_iter()
-        .map(DetailLine::text)
+        .map(|line| DetailLine::text(Some(field), line))
         .collect()
 }
 

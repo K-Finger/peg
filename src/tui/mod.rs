@@ -18,9 +18,9 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::task::model::BoardStatus;
+use crate::task::model::{BoardStatus, Priority};
 use prompt::{Edit, Prompt};
-use task_details::{TaskDetail, TaskDetails};
+use task_details::{Field, TaskDetail, TaskDetails};
 use task_list::TaskList;
 use widgets::{status_color, status_label};
 
@@ -36,6 +36,19 @@ pub enum Command {
     CreateTask { title: String, status: BoardStatus },
     /// Delete the task with key `key`.
     DeleteTask { key: String },
+    /// Change one field of the task with key `key`.
+    EditTask { key: String, edit: TaskEdit },
+}
+
+/// [`TaskEdit`] is the new value of one task field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskEdit {
+    Title(String),
+    Priority(Priority),
+    /// `None` clears the description.
+    Description(Option<String>),
+    /// `None` clears the acceptance criteria.
+    Criteria(Option<String>),
 }
 
 /// [`Source`] loads the board's data and applies its commands. `cli::board` implements it over
@@ -81,23 +94,55 @@ pub enum Focus {
     Details,
 }
 
+/// Answer keys of the prompt asking which field to edit, in [`FIELDS`] order.
+const FIELD_KEYS: &str = "tpdc";
+const FIELD_HINT: &str = "t: title   p: priority   d: description   c: criteria";
+const FIELDS: [Field; 4] = [
+    Field::Title,
+    Field::Priority,
+    Field::Description,
+    Field::Criteria,
+];
+/// Answer keys of the priority prompt, each the rank of [`Priority::ALL`] it picks.
+const PRIORITY_KEYS: &str = "0123";
+const PRIORITY_HINT: &str = "0: urgent   1: high   2: medium   3: low";
+
 /// [`Purpose`] is what an open prompt's text becomes once submitted.
 enum Purpose {
     NewTask(BoardStatus),
     /// Deletes the task with this key once confirmed.
     DeleteTask(String),
+    /// Asks which field of the task with this key to edit.
+    ChooseField(String),
+    /// Sets this field of the task with this key.
+    EditTask(String, Field),
 }
 
 impl Purpose {
     /// Converts submitted prompt text into the corresponding board command.
-    fn command(self, text: String) -> Command {
-        match self {
+    fn command(self, text: String) -> Option<Command> {
+        let command = match self {
             Self::NewTask(status) => Command::CreateTask {
                 title: text,
                 status,
             },
             Self::DeleteTask(key) => Command::DeleteTask { key },
-        }
+            Self::ChooseField(_) => return None,
+            Self::EditTask(key, field) => {
+                let clearable = || Some(text.clone()).filter(|t| !t.is_empty());
+                let edit = match field {
+                    Field::Title => TaskEdit::Title(text.clone()),
+                    Field::Priority => {
+                        let rank = PRIORITY_KEYS.find(text.as_str())?;
+                        TaskEdit::Priority(Priority::ALL[rank])
+                    }
+                    Field::Description => TaskEdit::Description(clearable()),
+                    Field::Criteria => TaskEdit::Criteria(clearable()),
+                };
+                Command::EditTask { key, edit }
+            }
+        };
+        Some(command)
     }
 }
 
@@ -208,17 +253,26 @@ impl Board {
     /// every key. Otherwise `1`/`2` switch focus, motions move the cursor, `za` or Enter
     /// toggles a task section, `n` opens a prompt for a new task in the section under the
     /// cursor, `d` asks to delete the task under the cursor, and Enter on a details row jumps to that task.
+    /// `e` edits the field under the details cursor, or asks which field of the selected task
+    /// to edit.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some((prompt, _)) = &mut self.input {
-            let edit = prompt.handle_key(key.code);
+            let edit = prompt.handle_key(key);
             if edit == Edit::Editing {
                 return None;
             }
             let (_, purpose) = self.input.take().expect("prompt is open");
-            return match edit {
-                Edit::Submit(text) => Some(purpose.command(text)),
-                _ => None,
+            let Edit::Submit(text) = edit else {
+                return None;
             };
+            if let Purpose::ChooseField(key) = &purpose {
+                let field = FIELD_KEYS.find(text.as_str()).map(|i| FIELDS[i]);
+                if let Some(field) = field {
+                    self.open_edit(key.clone(), field);
+                }
+                return None;
+            }
+            return purpose.command(text);
         }
         let chord = self.pending.take();
         match key.code {
@@ -239,13 +293,14 @@ impl Board {
                     (_, KeyCode::Char('z')) => self.pending = Some('z'),
                     (_, KeyCode::Char('n')) => self.open_new_task(),
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
+                    (_, KeyCode::Char('e')) => self.open_choose_field(),
                     _ => {}
                 },
-                (Focus::Details, None) => {
-                    if code == KeyCode::Enter {
-                        self.jump_to_target();
-                    }
-                }
+                (Focus::Details, None) => match code {
+                    KeyCode::Enter => self.jump_to_target(),
+                    KeyCode::Char('e') => self.open_edit_at_cursor(),
+                    _ => {}
+                },
             },
         }
         self.sync_details();
@@ -263,6 +318,53 @@ impl Board {
         let label = format!("New task in {}", status_label(status));
         let prompt = Prompt::new(label, status_color(status));
         self.input = Some((prompt, Purpose::NewTask(status)));
+    }
+
+    /// Asks which field of the selected task to edit. A section header has no task to edit.
+    fn open_choose_field(&mut self) {
+        let Some(row) = self.tasks.selected() else {
+            return;
+        };
+        let label = format!("Edit {}", row.label);
+        let prompt = Prompt::choose(label, status_color(row.status), FIELD_HINT, FIELD_KEYS);
+        self.input = Some((prompt, Purpose::ChooseField(row.key.clone())));
+    }
+
+    /// Edits the field under the details cursor, or asks which field to edit when the cursor
+    /// line shows none.
+    fn open_edit_at_cursor(&mut self) {
+        let Some(detail) = find_detail(&self.data, &self.tasks) else {
+            return;
+        };
+        match self.details.field(detail) {
+            Some(field) => self.open_edit(detail.row.key.clone(), field),
+            None => self.open_choose_field(),
+        }
+    }
+
+    /// Opens a prompt holding the current value of `field` of the task with key `key`.
+    fn open_edit(&mut self, key: String, field: Field) {
+        let Some(detail) = self.data.iter().find(|d| d.row.key == key) else {
+            return;
+        };
+        let color = status_color(detail.row.status);
+        let label = |name: &str| format!("Edit {} {name}", detail.row.label);
+        let current = |text: &Option<String>| text.clone().unwrap_or_default();
+        let prompt = match field {
+            Field::Title => Prompt::edit(label("title"), color, detail.row.title.clone()),
+            Field::Priority => {
+                Prompt::choose(label("priority"), color, PRIORITY_HINT, PRIORITY_KEYS)
+            }
+            Field::Description => {
+                Prompt::multiline(label("description"), color, current(&detail.description))
+            }
+            Field::Criteria => Prompt::multiline(
+                label("acceptance criteria"),
+                color,
+                current(&detail.acceptance_criteria),
+            ),
+        };
+        self.input = Some((prompt, Purpose::EditTask(key, field)));
     }
 
     /// Asks to delete the task under the cursor. A section header has no task to delete.

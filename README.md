@@ -16,7 +16,7 @@ peg board
 
 `peg init WEB` selects the existing `WEB` project or creates it. Plain `peg init` derives a prefix from the folder name. Commit the generated `.peg.toml` so other checkouts select the same project. Commands find the file from subdirectories and stop at the Git checkout boundary. An explicit `--project` or `PEG_PROJECT` takes precedence.
 
-The binding contains the project prefix. Task data lives in `~/.peg/peg.db` on the planning machine. Set `PEG_DB` to use a different database. In the board, press `n` to add a task or `q` to exit.
+The binding contains the project prefix. Task data lives in `~/.peg/peg.db` on the planning machine. Set `PEG_DB` to use a different database. In the board, press `n` to add a task, `e` to edit one, or `q` to exit.
 
 ## Onboard a worker
 

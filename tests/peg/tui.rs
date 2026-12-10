@@ -4,10 +4,10 @@
 use peg::task::model::{BoardStatus, Priority};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
 use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
-use peg::tui::{Board, Command, Focus};
+use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
 use ratatui::{Frame, Terminal};
 
@@ -644,6 +644,165 @@ fn d_on_a_section_header_or_in_details_asks_nothing() {
     assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
     press(&mut b, "j2d");
     assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
+}
+
+fn edit(key: &str, edit: TaskEdit) -> Option<Command> {
+    Some(Command::EditTask {
+        key: key.into(),
+        edit,
+    })
+}
+
+/// A board whose only task, #1, has a two-line description. Its details lines are: ID and
+/// status, title, blank, priority, blank, heading, and the two description lines.
+fn described_board() -> Board {
+    let task = TaskDetail {
+        description: Some("first\nsecond".into()),
+        ..detail(row(1, BoardStatus::Ready))
+    };
+    let mut b = Board::new(vec![task]);
+    // The details cursor lays out lines at the width of the last draw.
+    render_board(&mut b, 100, 16);
+    b
+}
+
+#[test]
+fn e_then_t_edits_the_selected_title_starting_from_its_current_text() {
+    let mut b = three_section_board();
+    press(&mut b, "jje");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(screen[4].contains("Edit #2"), "{screen:#?}");
+    assert!(screen[5].contains("t: title"), "{screen:#?}");
+
+    press(&mut b, "t");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(screen[4].contains("Edit #2 title"), "{screen:#?}");
+    assert!(screen[5].contains("Task 2"), "{screen:#?}");
+
+    // Keys that would quit or move type into the prompt instead.
+    press(&mut b, "!q");
+    assert_eq!(
+        press_enter(&mut b),
+        edit("#2", TaskEdit::Title("Task 2!q".into()))
+    );
+    assert!(!b.should_quit());
+}
+
+#[test]
+fn a_title_edit_keeps_its_prompt_open_on_blank_text() {
+    let mut b = three_section_board();
+    press(&mut b, "et");
+    for _ in "Task 1".chars() {
+        b.handle_key(KeyEvent::from(KeyCode::Backspace));
+    }
+    assert_eq!(press_enter(&mut b), None);
+    assert!(
+        render_board(&mut b, 100, 12)
+            .iter()
+            .any(|l| l.contains("Edit #1 title"))
+    );
+}
+
+#[test]
+fn e_on_a_section_header_asks_nothing_and_esc_cancels_the_field_question() {
+    let mut b = three_section_board();
+    press(&mut b, "ket");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!screen.iter().any(|l| l.contains("Edit")), "{screen:#?}");
+
+    press(&mut b, "je");
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Esc)), None);
+    assert!(!b.should_quit());
+    press(&mut b, "t");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!screen.iter().any(|l| l.contains("Edit")), "{screen:#?}");
+}
+
+#[test]
+fn e_in_details_edits_the_title_under_the_cursor() {
+    let mut b = described_board();
+    press(&mut b, "2je");
+    let screen = render_board(&mut b, 100, 16);
+    assert!(
+        screen.iter().any(|l| l.contains("Edit #1 title")),
+        "{screen:#?}"
+    );
+    press(&mut b, "s");
+    assert_eq!(
+        press_enter(&mut b),
+        edit("#1", TaskEdit::Title("Task 1s".into()))
+    );
+}
+
+#[test]
+fn e_in_details_on_the_priority_picks_a_new_one_by_rank() {
+    let mut b = described_board();
+    press(&mut b, "2jje");
+    let screen = render_board(&mut b, 100, 16);
+    assert!(
+        screen.iter().any(|l| l.contains("0: urgent")),
+        "{screen:#?}"
+    );
+    // Other keys leave the question open.
+    press(&mut b, "x9");
+    assert_eq!(
+        b.handle_key(KeyEvent::from(KeyCode::Char('1'))),
+        edit("#1", TaskEdit::Priority(Priority::High))
+    );
+}
+
+#[test]
+fn e_in_details_edits_the_description_over_several_lines() {
+    let mut b = described_board();
+    press(&mut b, "2Ge");
+    let screen = render_board(&mut b, 100, 16);
+    let top = screen
+        .iter()
+        .position(|l| l.contains("Edit #1 description"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert!(screen[top + 1].contains("first"), "{screen:#?}");
+    assert!(screen[top + 2].contains("second"), "{screen:#?}");
+    assert!(screen[top + 3].contains("Alt+Enter"), "{screen:#?}");
+
+    b.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+    press(&mut b, "third");
+    b.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+    press(&mut b, "fourth");
+    assert_eq!(
+        press_enter(&mut b),
+        edit(
+            "#1",
+            TaskEdit::Description(Some("first\nsecond\nthird\nfourth".into()))
+        )
+    );
+}
+
+#[test]
+fn submitting_a_blank_description_clears_it() {
+    let mut b = described_board();
+    press(&mut b, "2Ge");
+    for _ in "first\nsecond".chars() {
+        b.handle_key(KeyEvent::from(KeyCode::Backspace));
+    }
+    assert_eq!(press_enter(&mut b), edit("#1", TaskEdit::Description(None)));
+}
+
+#[test]
+fn e_in_details_off_a_field_asks_which_field_so_an_empty_one_can_be_filled() {
+    let mut b = described_board();
+    press(&mut b, "2ec");
+    let screen = render_board(&mut b, 100, 16);
+    assert!(
+        screen
+            .iter()
+            .any(|l| l.contains("Edit #1 acceptance criteria")),
+        "{screen:#?}"
+    );
+    press(&mut b, "- [ ] works");
+    assert_eq!(
+        press_enter(&mut b),
+        edit("#1", TaskEdit::Criteria(Some("- [ ] works".into())))
+    );
 }
 
 #[test]
