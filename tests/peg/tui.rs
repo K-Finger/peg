@@ -734,7 +734,18 @@ fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
         char_column(&before[3], "╭[2]-Task Details"),
         "{screen:#?}"
     );
-    assert!(screen.iter().any(|l| l.contains("Task 1")), "{screen:#?}");
+    // A blank line separates the title from the first box.
+    let details = |line: &String| line.split("││").nth(1).unwrap_or_default().to_owned();
+    let first_box = screen
+        .iter()
+        .position(|l| l.contains("╭ Description"))
+        .unwrap();
+    assert_eq!(
+        inner(&details(&screen[first_box - 2])),
+        "Task 1",
+        "{screen:#?}"
+    );
+    assert_eq!(inner(&details(&screen[first_box - 1])), "", "{screen:#?}");
     assert!(
         screen.iter().any(|l| l.contains("Old description")),
         "{screen:#?}"

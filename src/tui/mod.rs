@@ -346,8 +346,9 @@ impl Board {
             panel("[2]-Task Details", true).title_bottom(Line::from(EDIT_HINT).fg(Color::DarkGray));
         let body = block.inner(area);
         frame.render_widget(block, area);
+        // The heading is the ID and status line, the title, and a blank line under it.
         let [heading, description, criteria] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Percentage(60),
             Constraint::Min(3),
         ])

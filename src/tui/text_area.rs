@@ -12,6 +12,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::widgets::FOCUS;
 
+/// Background inside the box: a dark grey that sets the text apart from the panel.
+const FILL: Color = Color::Indexed(236);
+
 /// [`Row`] is one wrapped line on screen: the bytes `start..end` of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Row {
@@ -90,16 +93,20 @@ impl TextArea {
         true
     }
 
-    /// Draws the text in a box titled `title` into `area`, with the terminal cursor at the
-    /// text cursor while `focused`.
+    /// Draws the text in a box titled `title` into `area`, filled grey inside its border, with
+    /// the terminal cursor at the text cursor while `focused`.
     pub fn render(&mut self, frame: &mut Frame, area: Rect, title: &str, focused: bool) {
         let color = if focused { FOCUS } else { Color::DarkGray };
-        let block = Block::bordered()
+        let border = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(color))
-            .padding(Padding::horizontal(1))
             .title(Line::from(format!(" {title} ")).fg(color).bold());
-        let body = block.inner(area);
+        let inside = border.inner(area);
+        frame.render_widget(border, area);
+        let fill = Block::new()
+            .style(Style::new().bg(FILL))
+            .padding(Padding::horizontal(1));
+        let body = fill.inner(inside);
         // One column stays free so the cursor fits after a full row.
         self.width = body.width.saturating_sub(1).max(1) as usize;
         self.height = body.height.max(1) as usize;
@@ -116,7 +123,7 @@ impl TextArea {
             .take(self.height)
             .map(|r| Line::from(self.text[r.start..r.end].to_owned()))
             .collect();
-        frame.render_widget(Paragraph::new(lines).block(block), area);
+        frame.render_widget(Paragraph::new(lines).block(fill), inside);
         if focused && body.height > 0 {
             let column = self.text[rows[row].start..self.cursor].width() as u16;
             let y = body.y + (row - self.scroll) as u16;
