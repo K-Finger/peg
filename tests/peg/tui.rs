@@ -665,10 +665,28 @@ fn n_on_an_empty_board_creates_a_backlog_task() {
 }
 
 #[test]
-fn n_does_nothing_while_the_details_panel_has_focus() {
+fn n_in_the_details_panel_creates_a_backlog_task() {
     let mut b = three_section_board();
-    press(&mut b, "jj2nx");
-    assert_eq!(press_enter(&mut b), None);
+    // Focus details, move onto a row there, then press n.
+    press(&mut b, "jj2jn");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        screen.iter().any(|l| l.contains("New task in Backlog")),
+        "{screen:#?}"
+    );
+    press(&mut b, "x");
+    assert_eq!(press_enter(&mut b), create("x"));
+}
+
+#[test]
+fn n_types_into_an_open_edit_instead_of_starting_a_task() {
+    let mut b = three_section_board();
+    press(&mut b, "jjrn");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        !screen.iter().any(|l| l.contains("New task in")),
+        "{screen:#?}"
+    );
 }
 
 #[test]

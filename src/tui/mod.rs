@@ -357,10 +357,10 @@ impl Board {
 
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
     /// every key. Otherwise `1`/`2` switch focus, motions move the cursor, `za` or Enter
-    /// toggles a task section, `n` opens a prompt for a new task in the section under the
-    /// cursor, `d` asks to delete the task under the cursor, and Enter on a details row jumps to that task.
-    /// In either panel, `r` renames the selected task, `p` asks for its new priority, and `s`
-    /// for its new status.
+    /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
+    /// details row jumps to that task. In either panel, `n` opens a prompt for a new Backlog
+    /// task, `r` renames the selected task, `p` asks for its new priority, and `s` for its new
+    /// status.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
@@ -385,6 +385,7 @@ impl Board {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
+            KeyCode::Char('n') => self.open_new_task(),
             KeyCode::Char('r') => self.open_rename(),
             KeyCode::Char('e') => self.open_text_edit(),
             KeyCode::Char('E') => {
@@ -407,7 +408,6 @@ impl Board {
                         self.tasks.toggle_section()
                     }
                     (_, KeyCode::Char('z')) => self.pending = Some('z'),
-                    (_, KeyCode::Char('n')) => self.open_new_task(),
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
                 },
