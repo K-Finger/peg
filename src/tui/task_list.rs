@@ -114,12 +114,6 @@ impl TaskList {
         }
     }
 
-    /// Returns the status of the section under the cursor, on its header or one of its rows.
-    pub fn selected_status(&self) -> Option<BoardStatus> {
-        let (Entry::Header(s) | Entry::Task(s, _)) = self.cursor_entry()?;
-        Some(self.sections[s].status)
-    }
-
     /// Moves the cursor over sections and rows, staying put at either end.
     pub fn move_cursor(&mut self, motion: Motion) {
         let last = self.entries().len().saturating_sub(1);

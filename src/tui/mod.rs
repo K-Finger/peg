@@ -41,8 +41,8 @@ const TASKS_PERCENT: u16 = 58;
 /// [`Command`] is a change the user asked for, which [`Source::apply`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Create a task titled `title` in the `status` section.
-    CreateTask { title: String, status: BoardStatus },
+    /// Create a task titled `title` in Backlog.
+    CreateTask { title: String },
     /// Delete the task with key `key`.
     DeleteTask { key: String },
     /// Change one field of the task with key `key`.
@@ -131,7 +131,7 @@ const STATUSES: [TaskStatus; 6] = [
 /// [`Purpose`] is what an open prompt's text becomes once submitted. Each but `NewTask`
 /// names its task by key.
 enum Purpose {
-    NewTask(BoardStatus),
+    NewTask,
     /// Deletes the task once confirmed.
     DeleteTask(String),
     /// Sets the priority whose rank key was pressed.
@@ -148,12 +148,7 @@ impl Purpose {
     /// Converts submitted prompt text into the corresponding board command.
     fn command(self, text: String) -> Option<Command> {
         let (key, edit) = match self {
-            Self::NewTask(status) => {
-                return Some(Command::CreateTask {
-                    title: text,
-                    status,
-                });
-            }
+            Self::NewTask => return Some(Command::CreateTask { title: text }),
             Self::DeleteTask(key) => return Some(Command::DeleteTask { key }),
             Self::Reprioritize(key) => {
                 let rank = PRIORITY_KEYS.find(text.as_str())?;
@@ -498,17 +493,13 @@ impl Board {
         None
     }
 
-    /// Opens the prompt for a new task in the section under the cursor, or Ready on an empty
-    /// board. Only an agent's claim starts a task, so In Progress refuses.
+    /// Opens the prompt for a new task. New tasks always start in Backlog, whichever section
+    /// the cursor is in, so a task reaches Ready or Review only by being moved there.
     fn open_new_task(&mut self) {
-        let status = self.tasks.selected_status().unwrap_or(BoardStatus::Ready);
-        if status == BoardStatus::Active {
-            self.error = Some("tasks enter In Progress only when an agent claims them".into());
-            return;
-        }
+        let status = BoardStatus::Backlog;
         let label = format!("New task in {}", status_label(status));
         let prompt = Prompt::new(label, status_color(status));
-        self.input = Some((prompt, Purpose::NewTask(status)));
+        self.input = Some((prompt, Purpose::NewTask));
     }
 
     /// Starts editing the selected task's description and criteria in the details panel. A

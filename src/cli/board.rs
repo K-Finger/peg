@@ -10,7 +10,7 @@ use super::{CliError, GlobalArgs};
 use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
-use crate::task::model::{BoardStatus, CreateTask, Priority, Task, UpdateTask};
+use crate::task::model::{BoardStatus, CreateTask, Priority, Task, TaskStatus, UpdateTask};
 use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
 use crate::tui::{self, Board, Command, Source, TaskEdit};
 
@@ -96,7 +96,7 @@ impl Source for Database<'_> {
                 self.version = None;
                 return Ok(moved.then_some(key));
             }
-            Command::CreateTask { title, status } => {
+            Command::CreateTask { title } => {
                 let input = CreateTask {
                     id: None,
                     project_id: self.project.id.clone(),
@@ -107,7 +107,7 @@ impl Source for Database<'_> {
                     priority: Priority::Medium,
                     is_milestone: false,
                 };
-                self.db.task_service().create_in(input, status.into())
+                self.db.task_service().create_in(input, TaskStatus::Backlog)
             }
             // The board loop runs the editor and sends its result as a text edit.
             Command::OpenEditor { .. } => return Ok(None),

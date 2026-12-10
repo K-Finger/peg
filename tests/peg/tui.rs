@@ -570,50 +570,49 @@ fn three_section_board() -> Board {
     ])
 }
 
-fn create(title: &str, status: BoardStatus) -> Option<Command> {
+fn create(title: &str) -> Option<Command> {
     Some(Command::CreateTask {
         title: title.into(),
-        status,
     })
 }
 
 #[test]
-fn n_creates_a_task_in_the_section_of_the_selected_task() {
+fn n_creates_a_backlog_task_from_the_selected_task() {
     let mut b = three_section_board();
     press(&mut b, "jjn");
     // Keys that would quit or move type into the prompt instead.
     press(&mut b, "quick job");
-    assert_eq!(press_enter(&mut b), create("quick job", BoardStatus::Ready));
+    assert_eq!(press_enter(&mut b), create("quick job"));
     assert!(!b.should_quit());
     assert_eq!(selected_key(&b), Some("#2"), "cursor stays put");
 }
 
 #[test]
-fn n_on_a_section_header_creates_a_task_in_that_section() {
-    let mut b = three_section_board();
-    press(&mut b, "jjjjn");
-    press(&mut b, "x");
-    assert_eq!(press_enter(&mut b), create("x", BoardStatus::Blocked));
+fn n_creates_a_backlog_task_whichever_section_is_selected() {
+    // The lines are: Review header, #1, In Progress header, #2, Blocked header, #3, with the
+    // cursor on #1. Try a Review task, the Review header, an In Progress task, and Blocked.
+    for keys in ["n", "kn", "jjn", "jjjn"] {
+        let mut b = board(vec![
+            row(1, BoardStatus::InReview),
+            row(2, BoardStatus::Active),
+            row(3, BoardStatus::Blocked),
+        ]);
+        press(&mut b, keys);
+        let screen = render_board(&mut b, 100, 12);
+        assert!(
+            screen.iter().any(|l| l.contains("New task in Backlog")),
+            "{keys}: {screen:#?}"
+        );
+        press(&mut b, "x");
+        assert_eq!(press_enter(&mut b), create("x"), "{keys}");
+    }
 }
 
 #[test]
-fn n_on_an_empty_board_creates_a_ready_task() {
+fn n_on_an_empty_board_creates_a_backlog_task() {
     let mut b = board(Vec::new());
     press(&mut b, "nfirst");
-    assert_eq!(press_enter(&mut b), create("first", BoardStatus::Ready));
-}
-
-#[test]
-fn n_in_progress_explains_that_only_a_claim_starts_a_task() {
-    let mut b = three_section_board();
-    press(&mut b, "n");
-    let screen = render_board(&mut b, 100, 12);
-    assert!(
-        screen[11].contains("only when an agent claims"),
-        "{screen:#?}"
-    );
-    press(&mut b, "x");
-    assert_eq!(press_enter(&mut b), None, "no prompt opened");
+    assert_eq!(press_enter(&mut b), create("first"));
 }
 
 #[test]
@@ -630,7 +629,7 @@ fn new_task_prompt_draws_centered_over_the_panels_and_edits_its_text() {
     b.handle_key(KeyEvent::from(KeyCode::Backspace));
     press(&mut b, "c");
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("New task in Ready"), "{screen:#?}");
+    assert!(screen[4].contains("New task in Backlog"), "{screen:#?}");
     assert!(screen[5].contains("abc"), "{screen:#?}");
     assert!(screen[6].contains('╰'), "{screen:#?}");
     assert!(
@@ -648,7 +647,7 @@ fn new_task_prompt_grows_to_show_a_long_title() {
     );
     let screen = render_board(&mut b, 100, 12);
     // The prompt is 50 columns wide, leaving 45 for its text.
-    assert!(screen[4].contains("New task in Ready"), "{screen:#?}");
+    assert!(screen[4].contains("New task in Backlog"), "{screen:#?}");
     assert!(
         screen[5].contains("│ one two three four five six seven eight nine "),
         "{screen:#?}"
@@ -665,7 +664,7 @@ fn blank_enter_keeps_the_prompt_and_esc_closes_it_without_quitting() {
     assert!(
         render_board(&mut b, 100, 12)
             .iter()
-            .any(|line| line.contains("New task in Ready"))
+            .any(|line| line.contains("New task in Backlog"))
     );
 
     assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Esc)), None);
