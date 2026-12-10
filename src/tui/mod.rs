@@ -13,9 +13,12 @@ use std::fmt::Display;
 use std::io;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseEvent, MouseEventKind,
+};
 use ratatui::crossterm::{execute, terminal};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
@@ -233,6 +236,9 @@ pub struct Board {
     input: Option<(Prompt, Purpose)>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
     editing: Option<TextEdit>,
+    /// Where the last draw put the tasks panel, so the scroll wheel knows which panel it is
+    /// over.
+    tasks_area: Rect,
     /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
@@ -249,6 +255,7 @@ impl Board {
             pending: None,
             input: None,
             editing: None,
+            tasks_area: Rect::default(),
             error: None,
             quit: false,
         };
@@ -295,6 +302,31 @@ impl Board {
         self.quit
     }
 
+    /// Scrolls with the mouse wheel: the panel under the pointer moves its cursor one line,
+    /// as `j` and `k` do, without taking focus. While text is edited the wheel moves the text
+    /// cursor, and an open prompt ignores it.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let (motion, key) = match mouse.kind {
+            MouseEventKind::ScrollDown => (Motion::Next, KeyCode::Down),
+            MouseEventKind::ScrollUp => (Motion::Previous, KeyCode::Up),
+            _ => return,
+        };
+        if self.input.is_some() {
+            return;
+        }
+        if let Some(editing) = &mut self.editing {
+            editing.boxes[editing.focused].handle_key(KeyEvent::from(key));
+            return;
+        }
+        let pointer = Position::new(mouse.column, mouse.row);
+        if self.tasks_area.contains(pointer) {
+            self.tasks.move_cursor(motion);
+        } else if let Some(detail) = find_detail(&self.data, &self.tasks) {
+            self.details.move_cursor(motion, detail);
+        }
+        self.sync_details();
+    }
+
     /// Returns the details of the selected task.
     pub fn selected_detail(&self) -> Option<&TaskDetail> {
         find_detail(&self.data, &self.tasks)
@@ -318,6 +350,7 @@ impl Board {
             Constraint::Percentage(100 - TASKS_PERCENT),
         ])
         .areas(panels);
+        self.tasks_area = left;
         let editing = self.editing.is_some();
         self.tasks
             .render(frame, left, self.focus == Focus::Tasks && !editing);
@@ -579,9 +612,21 @@ fn find_detail<'a>(data: &'a [TaskDetail], tasks: &TaskList) -> Option<&'a TaskD
 /// error and keeps the last data, so a briefly locked or unreachable database never closes
 /// the board; only terminal errors end it. Ratatui restores the terminal on return and on
 /// panic.
+///
+/// The board captures the mouse so the scroll wheel reaches it. Without that, terminals
+/// turn the wheel into arrow keys only until a program such as an editor turns mouse input
+/// on, after which the wheel did nothing.
 pub fn run<S: Source>(board: Board, source: S) -> Result<(), S::Error> {
     let terminal = ratatui::init();
-    let result = event_loop(terminal, board, source);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        previous(info);
+    }));
+    let result = execute!(io::stdout(), EnableMouseCapture)
+        .map_err(S::Error::from)
+        .and_then(|()| event_loop(terminal, board, source));
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
@@ -608,12 +653,14 @@ fn event_loop<S: Source>(
                 break;
             }
             wait = Duration::ZERO;
-            let Event::Key(key) = event::read()? else {
-                continue;
+            let key = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => key,
+                Event::Mouse(mouse) => {
+                    board.handle_mouse(mouse);
+                    continue;
+                }
+                _ => continue,
             };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
             if !reload_failed {
                 board.clear_error();
             }
@@ -677,6 +724,7 @@ fn edit_text<S: Source>(
     };
     let label = detail.row.label.clone();
 
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     let edited = editor::edit(&label, &started);
     resume(terminal)?;
@@ -706,10 +754,15 @@ fn edit_text<S: Source>(
     Ok(())
 }
 
-/// Takes the terminal back after an editor ran in it: raw mode, the alternate screen, and a
-/// full redraw, since the editor drew over the board.
+/// Takes the terminal back after an editor ran in it: raw mode, the alternate screen, mouse
+/// capture, and a full redraw, since the editor drew over the board and may have changed
+/// the terminal's mouse settings.
 fn resume(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal::enable_raw_mode()?;
-    execute!(io::stdout(), terminal::EnterAlternateScreen)?;
+    execute!(
+        io::stdout(),
+        terminal::EnterAlternateScreen,
+        EnableMouseCapture
+    )?;
     terminal.clear()
 }
