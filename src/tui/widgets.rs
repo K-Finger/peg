@@ -1,5 +1,5 @@
-// `widgets.rs` holds the drawing helpers `task_list.rs` and `task_details.rs` share: the
-// panel border, task row, status palette, and padding and truncation by terminal column.
+//! `widgets.rs` holds the drawing helpers `task_list.rs` and `task_details.rs` share: the
+//! panel border, task row, status palette, and padding and truncation by terminal column.
 
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -65,6 +65,7 @@ fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
     spans
 }
 
+/// Returns the section name displayed for a board status.
 pub fn status_label(status: BoardStatus) -> &'static str {
     match status {
         BoardStatus::Active => "In Progress",
@@ -76,6 +77,7 @@ pub fn status_label(status: BoardStatus) -> &'static str {
     }
 }
 
+/// Returns the color shared by status headings and task cues.
 pub fn status_color(status: BoardStatus) -> Color {
     match status {
         BoardStatus::Active => Color::Yellow,

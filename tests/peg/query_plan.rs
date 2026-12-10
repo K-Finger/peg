@@ -1,7 +1,6 @@
-// Verifies that every statement issued by `ProjectRepository`, `AgentRepository`, and
-// `TaskRepository` reaches rows through an index. One test checks `EXPLAIN QUERY PLAN` of
-// each traced statement for full scans. The other counts VM steps per statement on a
-// worst-case database, since a plan can name an index and still walk thousands of rows.
+//! These tests inspect SQLite query plans and count virtual machine steps for repository
+//! statements. The step counts detect queries that use an index but still traverse most of its
+//! entries.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +19,7 @@ thread_local! {
     static STEPS: RefCell<BTreeMap<String, (i32, i32)>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+/// Captures traced SQL for inspection by the query-plan tests.
 fn record(event: TraceEvent<'_>) {
     if let TraceEvent::Stmt(_, sql) = event {
         STATEMENTS.with(|s| s.borrow_mut().insert(sql.to_owned()));
@@ -97,6 +97,7 @@ fn exercise(fx: &Fx) {
     projects.delete("missing").unwrap();
 }
 
+/// Returns the detail column from SQLite's query plan for `sql`.
 fn plan(fx: &Fx, sql: &str) -> Vec<String> {
     let mut stmt = fx
         .conn

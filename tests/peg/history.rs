@@ -1,6 +1,5 @@
-// Tests for task activity history: which `TaskRepository` writes record which events, who
-// they credit, what `history` returns, and that every event commits or rolls back with the
-// change it records.
+//! These tests verify which events task writes produce, who receives credit, and whether a failed
+//! transaction rolls back its history.
 
 use peg::error::Error;
 use peg::task::model::{Actor, EventType, Priority, Task, TaskEvent, TaskStatus, UpdateTask};
@@ -23,6 +22,7 @@ fn as_user(fx: &Fx) -> TaskRepository<'_> {
     fx.tasks_as_user()
 }
 
+/// Counts all committed events, including events for deleted tasks.
 fn count_events(fx: &Fx) -> i64 {
     fx.conn
         .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
@@ -49,7 +49,7 @@ fn create_records_the_actor_task_time_and_initial_fields() {
     );
 }
 
-/// Builds `CreateTask` inputs the default fixture helpers do not cover.
+/// `CreateTaskExt` supplies milestone inputs for history assertions.
 struct CreateTaskExt;
 
 impl CreateTaskExt {
@@ -429,6 +429,7 @@ fn break_event_log(fx: &Fx) {
         .unwrap();
 }
 
+/// Restores the events table after a test deliberately makes history writes fail.
 fn restore_event_log(fx: &Fx) {
     fx.conn
         .execute_batch("ALTER TABLE moved_events RENAME TO events")

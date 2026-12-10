@@ -1,6 +1,5 @@
-// `repository.rs` defines `AgentRepository`, which owns all SQL for the `agents`,
-// `capabilities`, and `agent_capabilities` tables: registration, heartbeats, capability
-// lookup, and stale agent detection.
+//! [`AgentRepository`] stores agent identities, capabilities, and heartbeats. Worker commands use
+//! it to resolve the agent that holds a lease.
 
 use rusqlite::{Connection, params};
 
@@ -26,17 +25,19 @@ const ADD_CAPABILITY: &str = "INSERT OR IGNORE INTO capabilities (name) VALUES (
 const LINK_CAPABILITY: &str =
     "INSERT OR IGNORE INTO agent_capabilities (agent_id, capability_name) VALUES (?1, ?2)";
 
-/// `AgentRepository` provides CRUD and lifecycle operations for agents.
+/// [`AgentRepository`] provides CRUD and lifecycle operations for agents.
 pub struct AgentRepository<'a> {
     conn: &'a Connection,
     clock: &'a dyn Clock,
 }
 
 impl<'a> AgentRepository<'a> {
+    /// Creates an agent repository that timestamps heartbeats with the system clock.
     pub fn new(conn: &'a Connection) -> Self {
         Self::with_clock(conn, &time::SYSTEM)
     }
 
+    /// Creates an agent repository that timestamps registrations and heartbeats with `clock`.
     pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
         Self { conn, clock }
     }

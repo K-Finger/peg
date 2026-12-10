@@ -1,5 +1,5 @@
-// `task_details.rs` is the [2] Task Details panel. `TaskDetails` shows one `TaskDetail` as
-// scrollable lines. `Board` selects the task named by the row under its cursor.
+//! `task_details.rs` is the `[2]` Task Details panel. [`TaskDetails`] shows one `TaskDetail` as
+//! scrollable lines. `Board` selects the task named by the row under its cursor.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -19,17 +19,17 @@ const HEADING: Color = Color::LightBlue;
 /// Prefixes whose wrapped lines indent to align with the text after them.
 const HANGING_PREFIXES: [&str; 5] = ["[ ] ", "[x] ", "[X] ", "- ", "* "];
 
-/// `Kind` is what a `DetailLine` holds. The cursor rests only on text and task rows.
+/// [`Kind`] is what a [`DetailLine`] holds. The cursor rests only on text and task rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Blank,
     Heading,
     Text,
-    /// A row naming another task, by `TaskRow::key`.
+    /// A row naming another task, by [`TaskRow::key`].
     Task(String),
 }
 
-/// `DetailLine` is one rendered line of the panel.
+/// [`DetailLine`] is one rendered line of the panel.
 struct DetailLine {
     kind: Kind,
     line: Line<'static>,
@@ -64,12 +64,13 @@ impl DetailLine {
         }
     }
 
+    /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
         matches!(self.kind, Kind::Text | Kind::Task(_))
     }
 }
 
-/// `TaskDetails` is the details panel's cursor and scroll position for one task.
+/// [`TaskDetails`] is the details panel's cursor and scroll position for one task.
 #[derive(Default)]
 pub struct TaskDetails {
     state: ListState,
@@ -80,6 +81,7 @@ pub struct TaskDetails {
 }
 
 impl TaskDetails {
+    /// Creates a details panel with its cursor at the start.
     pub fn new() -> Self {
         Self::default()
     }
@@ -162,6 +164,7 @@ impl TaskDetails {
         frame.render_stateful_widget(list, body, &mut self.state);
     }
 
+    /// Lays out task details using the panel's last rendered width.
     fn lines(&self, detail: &TaskDetail) -> Vec<DetailLine> {
         build_lines(detail, self.width.max(1))
     }
@@ -222,6 +225,7 @@ fn header(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine> {
     lines
 }
 
+/// Wraps an optional description or acceptance criteria to the available column width.
 fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
     let body = body.map(str::trim).unwrap_or_default();
     if body.is_empty() {
@@ -233,6 +237,7 @@ fn text(body: Option<&str>, width: u16) -> Vec<DetailLine> {
         .collect()
 }
 
+/// Builds selectable dependency rows that retain the target task key.
 fn task_rows(rows: &[TaskRow], width: u16, waiting_prefix: &str) -> Vec<DetailLine> {
     rows.iter()
         .map(|row| DetailLine::task(row, task_row(row, width, 0, waiting_prefix)))

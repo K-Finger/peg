@@ -1,5 +1,5 @@
-// Tests for `peg::db` connection setup and backups, `peg::error::Error` classification of
-// SQLite failures, and the SQL conversions of `TaskStatus`, `AgentStatus`, and `Priority`.
+//! These tests check SQLite connection setup, backups, error classification, and conversions
+//! between stored values and domain types.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1,5 +1,5 @@
-// `dependency.rs` adds the dependency-edge methods to `TaskRepository`: adding an edge with
-// cycle detection, removing one, and listing a task's prerequisites and dependents.
+//! `dependency.rs` adds the dependency-edge methods to [`TaskRepository`]: adding an edge with
+//! cycle detection, removing one, and listing a task's prerequisites and dependents.
 
 use std::collections::HashMap;
 

@@ -1,15 +1,16 @@
-// `time.rs` defines `Clock`, the Unix epoch time source every repository reads, so one
-// server clock judges lease expiry, heartbeats, and ordering. Tests substitute a manual
-// clock to simulate clock jumps and lease expiry without sleeping.
+//! `time.rs` defines [`Clock`], the Unix epoch time source every repository reads, so one
+//! server clock judges lease expiry, heartbeats, and ordering. Tests substitute a manual
+//! clock to simulate clock jumps and lease expiry without sleeping.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `Clock` supplies the current time as Unix epoch seconds.
+/// [`Clock`] supplies the current time as Unix epoch seconds.
 pub trait Clock {
+    /// Returns the current time in whole seconds since the Unix epoch.
     fn now(&self) -> i64;
 }
 
-/// `SystemClock` reads the operating system wall clock.
+/// [`SystemClock`] reads the operating system wall clock.
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -21,7 +22,7 @@ impl Clock for SystemClock {
     }
 }
 
-/// `SYSTEM` is the `SystemClock` that repository `new` constructors use.
+/// `SYSTEM` is the [`SystemClock`] that repository `new` constructors use.
 pub static SYSTEM: SystemClock = SystemClock;
 
 /// Formats Unix epoch seconds as UTC minutes, such as "2023-11-14 22:13".

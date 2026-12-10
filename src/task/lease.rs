@@ -1,7 +1,5 @@
-// `lease.rs` adds the lease methods to `TaskRepository`: claim, renew, release, complete, and
-// expired-lease recovery. Lease timestamps come only from the server `Clock`, read inside the
-// write transaction, so neither clock skew between agent machines nor waiting for the write
-// lock can extend or shorten a lease.
+//! [`TaskRepository`] manages worker leases for the CLI. Each write reads the repository clock
+//! after acquiring the write lock so ownership checks use the time of the decision.
 
 use rusqlite::params;
 use serde_json::json;
@@ -20,6 +18,26 @@ use super::rules::{self, CLAIM_RULES, Candidate};
 type LeaseDecision = std::result::Result<Option<Task>, &'static str>;
 
 impl TaskRepository<'_> {
+    /// Resumes the oldest live assignment in this project or claims ready work in the same transaction.
+    pub fn resume_or_claim(
+        &self,
+        project_id: &str,
+        agent_id: &str,
+        seconds: i64,
+    ) -> Result<Option<Task>> {
+        check_lease_secs(seconds)?;
+        db::immediate(self.conn, || {
+            let now = self.clock.now();
+            self.recover_at(now)?;
+            if let Some(task) = db::query_opt(self.conn,
+                "SELECT * FROM tasks WHERE claimed_by = ?1 AND status = 'active' AND project_id = ?2
+                 ORDER BY created_at, id LIMIT 1", params![agent_id, project_id])? {
+                return Ok(Some(task));
+            }
+            self.claim_next(project_id, agent_id, &db::new_id(), seconds)
+        })
+    }
+
     /// Claims `task_id` for `agent_id` under a new lease, checking `CLAIM_RULES` in the same
     /// transaction after recovering expired leases. A retry by the current holder returns its
     /// live lease unchanged. Fails with `Conflict` naming the broken rule, `InvalidInput` for a
@@ -67,6 +85,18 @@ impl TaskRepository<'_> {
             if let Some(task) = self.find_by_lease(agent_id, lease_id)? {
                 return self.replay_claim(task, project_id, agent_id, lease_id, now);
             }
+            // Release, review and recovery clear the task's lease. Its claim event survives.
+            let used: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE event_type = 'task_claimed'
+                 AND agent_id = ?1 AND json_extract(detail, '$.lease_id') = ?2)",
+                params![agent_id, lease_id],
+                |row| row.get(0),
+            )?;
+            if used {
+                return Err(Error::Conflict(
+                    "request ID already used for an ended lease".into(),
+                ));
+            }
             self.recover_at(now)?;
             let Some(task) = self.list_ready(project_id, 1)?.pop() else {
                 return Ok(None);
@@ -83,7 +113,7 @@ impl TaskRepository<'_> {
     /// outside 1..=`MAX_LEASE_SECS`.
     pub fn renew(&self, lease: Lease<'_>, lease_duration_secs: i64) -> Result<Task> {
         check_lease_secs(lease_duration_secs)?;
-        // Renewals are heartbeats, too frequent to be worth a history entry.
+        // Renewals extend task ownership without adding periodic entries to task history.
         self.with_lease(lease, None, |task, state, now| match state {
             LeaseState::Live => Ok(Some(Task {
                 lease_expires_at: Some(now + lease_duration_secs),

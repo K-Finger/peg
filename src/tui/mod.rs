@@ -1,7 +1,8 @@
-// `tui/mod.rs` defines `Board`, the TUI that `peg board` opens. `Board` routes keys to the
-// focused panel, and `run` owns the terminal loop. Panels render the plain view data in
-// `view.rs`, so tests draw them without a terminal.
+//! [`Board`] draws the task list, details, and active prompt for `peg board`. [`run`] sends edits
+//! to a [`Source`] and reloads the board when its data changes.
 
+mod header;
+mod prompt;
 pub mod task_details;
 pub mod task_list;
 pub mod view;
@@ -17,15 +18,41 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::task::model::BoardStatus;
+use prompt::{Edit, Prompt};
 use task_details::{TaskDetail, TaskDetails};
 use task_list::TaskList;
+use widgets::{status_color, status_label};
 
 /// Idle time before the loop calls `reload`.
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// Width percentage of the tasks panel. The details panel takes the rest.
 const TASKS_PERCENT: u16 = 58;
 
-/// `Motion` is a cursor movement both panels support.
+/// [`Command`] is a change the user asked for, which [`Source::apply`] makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Create a task titled `title` in the `status` section.
+    CreateTask { title: String, status: BoardStatus },
+    /// Delete the task with key `key`.
+    DeleteTask { key: String },
+}
+
+/// [`Source`] loads the board's data and applies its commands. `cli::board` implements it over
+/// the database.
+pub trait Source {
+    /// Reports source failures and terminal I/O failures from the board loop.
+    type Error: From<io::Error> + Display;
+
+    /// Returns the latest data, or `None` when nothing changed since the last call.
+    fn reload(&mut self) -> Result<Option<Vec<TaskDetail>>, Self::Error>;
+
+    /// Makes the change `command` asks for and returns the key of the task it created, if
+    /// any. The next `reload` returns fresh data.
+    fn apply(&mut self, command: Command) -> Result<Option<String>, Self::Error>;
+}
+
+/// [`Motion`] is a cursor movement both panels support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     Next,
@@ -47,14 +74,34 @@ impl Motion {
     }
 }
 
-/// `Focus` names the panel that receives navigation keys.
+/// [`Focus`] names the panel that receives navigation keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Tasks,
     Details,
 }
 
-/// `Board` is the whole TUI state.
+/// [`Purpose`] is what an open prompt's text becomes once submitted.
+enum Purpose {
+    NewTask(BoardStatus),
+    /// Deletes the task with this key once confirmed.
+    DeleteTask(String),
+}
+
+impl Purpose {
+    /// Converts submitted prompt text into the corresponding board command.
+    fn command(self, text: String) -> Command {
+        match self {
+            Self::NewTask(status) => Command::CreateTask {
+                title: text,
+                status,
+            },
+            Self::DeleteTask(key) => Command::DeleteTask { key },
+        }
+    }
+}
+
+/// [`Board`] is the whole TUI state.
 pub struct Board {
     pub tasks: TaskList,
     details: TaskDetails,
@@ -62,12 +109,15 @@ pub struct Board {
     focus: Focus,
     /// The first key of a two-key chord such as `za`.
     pending: Option<char>,
-    /// Why the last reload failed, shown under the panels until a reload succeeds.
+    /// The open prompt, which takes every key until submitted or canceled.
+    input: Option<(Prompt, Purpose)>,
+    /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
 }
 
 impl Board {
+    /// Opens the tasks panel with the first available task selected.
     pub fn new(data: Vec<TaskDetail>) -> Self {
         let mut board = Self {
             tasks: TaskList::new(data.iter().map(|d| d.row.clone()).collect()),
@@ -75,6 +125,7 @@ impl Board {
             data,
             focus: Focus::Tasks,
             pending: None,
+            input: None,
             error: None,
             quit: false,
         };
@@ -97,7 +148,14 @@ impl Board {
         self.sync_details();
     }
 
-    /// Shows why a reload failed until `clear_error`. The board keeps its last data.
+    /// Selects the task with key `key`, as after creating it. Returns false when no row has it.
+    pub fn select(&mut self, key: &str) -> bool {
+        let found = self.tasks.select(key);
+        self.sync_details();
+        found
+    }
+
+    /// Shows `message` under the panels until `clear_error`. The board keeps its data.
     pub fn show_error(&mut self, message: String) {
         self.error = Some(message);
     }
@@ -119,14 +177,18 @@ impl Board {
         find_detail(&self.data, &self.tasks)
     }
 
+    /// Draws both panels, the keyboard hints, and any open prompt or error.
     pub fn draw(&mut self, frame: &mut Frame) {
-        let error_height = u16::from(self.error.is_some());
-        let [panels, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(error_height)])
-                .areas(frame.area());
+        let status_height = u16::from(self.error.is_some());
+        let [top, panels, status] = Layout::vertical([
+            Constraint::Length(header::HEIGHT),
+            Constraint::Min(0),
+            Constraint::Length(status_height),
+        ])
+        .areas(frame.area());
+        header::render(frame, top);
         if let Some(error) = &self.error {
-            let line = Line::from(format!("reload failed: {error}")).fg(Color::Red);
-            frame.render_widget(line, status);
+            frame.render_widget(Line::from(error.clone()).fg(Color::Red), status);
         }
         let [left, right] = Layout::horizontal([
             Constraint::Percentage(TASKS_PERCENT),
@@ -137,11 +199,27 @@ impl Board {
         let detail = find_detail(&self.data, &self.tasks);
         self.details
             .render(frame, right, detail, self.focus == Focus::Details);
+        if let Some((prompt, _)) = &self.input {
+            prompt.render(frame, frame.area());
+        }
     }
 
-    /// Applies one key press: `1`/`2` switch focus, motions move the cursor, `za` or Enter
-    /// toggles a task section, and Enter on a details row jumps to that task.
-    pub fn handle_key(&mut self, key: KeyEvent) {
+    /// Applies one key press and returns the change it asks for, if any. An open prompt takes
+    /// every key. Otherwise `1`/`2` switch focus, motions move the cursor, `za` or Enter
+    /// toggles a task section, `n` opens a prompt for a new task in the section under the
+    /// cursor, `d` asks to delete the task under the cursor, and Enter on a details row jumps to that task.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
+        if let Some((prompt, _)) = &mut self.input {
+            let edit = prompt.handle_key(key.code);
+            if edit == Edit::Editing {
+                return None;
+            }
+            let (_, purpose) = self.input.take().expect("prompt is open");
+            return match edit {
+                Edit::Submit(text) => Some(purpose.command(text)),
+                _ => None,
+            };
+        }
         let chord = self.pending.take();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
@@ -159,6 +237,8 @@ impl Board {
                         self.tasks.toggle_section()
                     }
                     (_, KeyCode::Char('z')) => self.pending = Some('z'),
+                    (_, KeyCode::Char('n')) => self.open_new_task(),
+                    (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
                 },
                 (Focus::Details, None) => {
@@ -169,6 +249,30 @@ impl Board {
             },
         }
         self.sync_details();
+        None
+    }
+
+    /// Opens the prompt for a new task in the section under the cursor, or Ready on an empty
+    /// board. Only an agent's claim starts a task, so In Progress refuses.
+    fn open_new_task(&mut self) {
+        let status = self.tasks.selected_status().unwrap_or(BoardStatus::Ready);
+        if status == BoardStatus::Active {
+            self.error = Some("tasks enter In Progress only when an agent claims them".into());
+            return;
+        }
+        let label = format!("New task in {}", status_label(status));
+        let prompt = Prompt::new(label, status_color(status));
+        self.input = Some((prompt, Purpose::NewTask(status)));
+    }
+
+    /// Asks to delete the task under the cursor. A section header has no task to delete.
+    fn open_delete_task(&mut self) {
+        let Some(row) = self.tasks.selected() else {
+            return;
+        };
+        let label = format!("Delete {} {}?", row.label, row.title);
+        let prompt = Prompt::confirm(label, Color::Red);
+        self.input = Some((prompt, Purpose::DeleteTask(row.key.clone())));
     }
 
     /// Selects the task named by the details row under the cursor, if any.
@@ -179,6 +283,7 @@ impl Board {
         }
     }
 
+    /// Updates the details cursor to match the current task selection.
     fn sync_details(&mut self) {
         let detail = find_detail(&self.data, &self.tasks);
         self.details.show(detail);
@@ -191,45 +296,67 @@ fn find_detail<'a>(data: &'a [TaskDetail], tasks: &TaskList) -> Option<&'a TaskD
     data.iter().find(|d| d.row.key == *key)
 }
 
-/// Runs `board` until the user quits, calling `reload` after each idle `RELOAD_INTERVAL`.
-/// `reload` returns `None` when nothing changed. A failed reload shows its error and keeps
-/// the last data, so a briefly locked or unreachable database never closes the board; only
-/// terminal errors end it. Ratatui restores the terminal on return and on panic.
-pub fn run<E: From<io::Error> + Display>(
-    board: Board,
-    reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,
-) -> Result<(), E> {
+/// Runs `board` until the user quits, applying its commands to `source` and reloading after
+/// each idle `RELOAD_INTERVAL` and after each command. A failed reload or command shows its
+/// error and keeps the last data, so a briefly locked or unreachable database never closes
+/// the board; only terminal errors end it. Ratatui restores the terminal on return and on
+/// panic.
+pub fn run<S: Source>(board: Board, source: S) -> Result<(), S::Error> {
     let terminal = ratatui::init();
-    let result = event_loop(terminal, board, reload);
+    let result = event_loop(terminal, board, source);
     ratatui::restore();
     result
 }
 
-fn event_loop<E: From<io::Error> + Display>(
+/// Dispatches terminal input and reloads board data when the refresh deadline expires.
+fn event_loop<S: Source>(
     mut terminal: DefaultTerminal,
     mut board: Board,
-    mut reload: impl FnMut() -> Result<Option<Vec<TaskDetail>>, E>,
-) -> Result<(), E> {
-    // A deadline, not the poll timeout, paces reloads: every event restarts a poll's wait,
-    // so steady input would otherwise keep the board from ever reloading.
+    mut source: S,
+) -> Result<(), S::Error> {
+    // A fixed reload deadline keeps continuous keyboard input from delaying database updates.
     let mut next_reload = Instant::now() + RELOAD_INTERVAL;
+    // A reload error stays until a reload succeeds; any other error until the next key.
+    let mut reload_failed = false;
+    // The task a command created, selected once a reload shows it.
+    let mut created: Option<String> = None;
     while !board.should_quit() {
         terminal.draw(|frame| board.draw(frame))?;
         if event::poll(next_reload.saturating_duration_since(Instant::now()))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            board.handle_key(key);
+            if !reload_failed {
+                board.clear_error();
+            }
+            if let Some(command) = board.handle_key(key) {
+                match source.apply(command) {
+                    Ok(key) => {
+                        created = key;
+                        next_reload = Instant::now();
+                    }
+                    Err(e) => board.show_error(e.to_string()),
+                }
+            }
         }
         if Instant::now() >= next_reload {
-            match reload() {
+            match source.reload() {
                 Ok(data) => {
-                    board.clear_error();
+                    if reload_failed {
+                        board.clear_error();
+                        reload_failed = false;
+                    }
                     if let Some(data) = data {
                         board.update(data);
+                        if let Some(key) = created.take() {
+                            board.select(&key);
+                        }
                     }
                 }
-                Err(e) => board.show_error(e.to_string()),
+                Err(e) => {
+                    board.show_error(format!("reload failed: {e}"));
+                    reload_failed = true;
+                }
             }
             next_reload = Instant::now() + RELOAD_INTERVAL;
         }

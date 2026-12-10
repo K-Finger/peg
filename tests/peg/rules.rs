@@ -1,5 +1,5 @@
-// Tests for the rule tables in `task::rules`: each test breaks one rule through the
-// repository write that checks it and confirms the write is refused with `Conflict`.
+//! These tests exercise `task::rules` through repository writes and check which conflicts each
+//! rule reports.
 
 use peg::error::Error;
 use peg::task::model::{TaskStatus, UpdateTask};

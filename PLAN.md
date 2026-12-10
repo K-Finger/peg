@@ -1,21 +1,19 @@
-# Agent-Native Task Management — Specification
+# Peg project specification
 
-## Objective
+This specification describes the planned capabilities of Peg for project contributors. The [README](README.md) documents commands available today.
 
-A lightweight, self-hosted, terminal-first task management and orchestration system for humans and distributed AI agents.
+## Project goals
 
-## Core Differentiators
-
-- **Token efficiency:** Predictable, minimal token overhead when agents interact with the system.
-- **Zero external dependencies:** Single executable, embedded database, no external services or mandatory MCP integration.
-- **Distributed orchestration:** Coordinate agents running across multiple independent machines.
-- **Human-first planning:** Interactive TUI with Vim motions for managing projects, tasks and agents.
-- **Agent agnostic:** Compatible with any agent capable of executing CLI commands.
-- **Deterministic coordination:** No LLM required for scheduling, dependency resolution or task management.
+- Token efficiency. Predictable, minimal token overhead when agents interact with the system.
+- Zero external dependencies. Single executable, embedded database, no external services or mandatory MCP integration.
+- Distributed orchestration. Coordinate agents running across multiple independent machines.
+- Human-first planning. Interactive TUI with Vim motions for managing projects, tasks and agents.
+- Agent agnostic. Compatible with any agent capable of executing CLI commands.
+- Deterministic coordination. No LLM required for scheduling, dependency resolution or task management.
 
 ## Functional Requirements
 
-### 1. Task Management
+### Task Management
 
 - Projects, tasks, subtasks and milestones.
 - Priorities, labels, descriptions and acceptance criteria.
@@ -24,7 +22,7 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Comments, activity history and progress tracking.
 - Git repository, branch and worktree associations.
 
-### 2. Token-Efficient Agent Interface
+### Token-Efficient Agent Interface
 
 - Minimal, predictable CLI output.
 - Compact output by default; detailed output on request.
@@ -35,7 +33,7 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Pagination and output limits.
 - No redundant instructions or metadata.
 
-### 3. Distributed Agent Orchestration
+### Distributed Agent Orchestration
 
 - Register agents across multiple machines.
 - Track agent availability, capabilities and active tasks.
@@ -48,7 +46,7 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Configurable token budgets and execution limits.
 - Human approval checkpoints.
 
-### 4. Terminal User Interface
+### Terminal User Interface
 
 - Interactive Kanban taskboard.
 - Vim-style navigation and customizable keybindings.
@@ -61,7 +59,7 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Real-time updates from remote machines.
 - Full functionality without a browser.
 
-### 5. Networking
+### Networking
 
 - Central authoritative task server.
 - Local and remote CLI clients.
@@ -70,7 +68,7 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Automatic reconnection.
 - Support for LANs and private networks such as Tailscale.
 
-### 6. Persistence and Reliability
+### Persistence and Reliability
 
 - Embedded SQLite database.
 - Transactional task state transitions.
@@ -93,16 +91,18 @@ A lightweight, self-hosted, terminal-first task management and orchestration sys
 - Extensible agent integrations.
 - Fast startup and responsive terminal interaction.
 
-## Proposed Technology Stack
+## Proposed technology stack
 
-| Component | Technology |
-|---|---|
-| Language | Rust |
-| CLI | Clap |
-| TUI | Ratatui |
-| Storage | Embedded SQLite |
-| Networking | Axum |
-| Async runtime | Tokio |
+The table lists proposed components, including future networking and event-streaming work.
+
+| Component       | Technology         |
+|-----------------|--------------------|
+| Language        | Rust               |
+| CLI             | Clap               |
+| TUI             | Ratatui            |
+| Storage         | Embedded SQLite    |
+| Networking      | Axum               |
+| Async runtime   | Tokio              |
 | Event streaming | Server-Sent Events |
 
 ## Non-Goals

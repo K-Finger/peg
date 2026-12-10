@@ -1,9 +1,5 @@
-// `db.rs` opens SQLite connections, applies `schema.sql`, and provides query helpers.
-// The server, CLI, and TUI connect through `open` or `open_in_memory`. The `project`, `task`,
-// and `agent` repositories map rows with `FromRow` and run statements through these helpers.
-//
-// A server should send every write through one connection. SQLite's busy wait is unfair, so
-// tight write loops can starve another connection past its busy timeout (`SQLITE_BUSY`).
+//! The database module opens SQLite connections and applies `schema.sql`. Repositories use its
+//! query and transaction helpers to read and write domain records.
 
 use rusqlite::types::FromSql;
 use rusqlite::{
@@ -40,22 +36,23 @@ pub fn backup(conn: &Connection, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Applies pragmas and creates missing tables and indexes. `IF NOT EXISTS` leaves an existing
-/// table unchanged, so a database from an older schema must be recreated.
+/// Configures the connection and creates missing tables and indexes from `schema.sql`.
+/// Existing table definitions require an explicit migration when columns or constraints change.
 fn initialize(conn: Connection) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }
 
-/// `FromRow` builds a domain value from a result row by column name, so queries can select
+/// [`FromRow`] builds a domain value from a result row by column name, so queries can select
 /// `*` or `RETURNING *` without depending on column positions.
 pub(crate) trait FromRow: Sized {
+    /// Decodes a database row into the implementing type or returns the column conversion error.
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
 }
 
-/// Implements `FromRow` for a struct whose fields match its column names. Listing fields in
-/// table order lets `next_column` find each one at its expected position.
+/// Implements [`FromRow`] for a struct whose fields match its column names. Listing fields in
+/// table order lets [`next_column`] find each one at its expected position.
 macro_rules! impl_from_row {
     ($ty:ty { $($field:ident),+ $(,)? }) => {
         impl $crate::db::FromRow for $ty {
@@ -70,10 +67,8 @@ macro_rules! impl_from_row {
 }
 pub(crate) use impl_from_row;
 
-/// Reads the column `name` from `row` and advances `position`.
-///
-/// Checking the column at `position` first avoids searching every column per field, which
-/// dominated row-mapping cost. A column at any other position is still found by name.
+/// Reads the next field for [`impl_from_row!`] by name if its expected position no longer matches,
+/// then advances the cursor.
 pub(crate) fn next_column<T: FromSql>(
     row: &Row<'_>,
     position: &mut usize,
@@ -137,7 +132,7 @@ pub(crate) fn execute(conn: &Connection, sql: &str, params: impl Params) -> Resu
     Ok(conn.prepare_cached(sql)?.execute(params)?)
 }
 
-/// Runs a cached statement and collects every row.
+/// Runs a cached statement and collects every row as a [`FromRow`] value.
 pub(crate) fn query_all<T: FromRow>(
     conn: &Connection,
     sql: &str,
@@ -160,6 +155,7 @@ pub(crate) fn query_one<T: FromRow>(
 }
 
 /// Runs a cached statement and returns the first row, or `None` when no row matches.
+/// Uses [`first_row`] to finish stepping through the statement.
 pub(crate) fn query_opt<T: FromRow>(
     conn: &Connection,
     sql: &str,

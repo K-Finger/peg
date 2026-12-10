@@ -1,10 +1,10 @@
-// Tests for the TUI panels (`peg::tui::task_list`, `peg::tui::task_details`) and the keys,
-// focus, and live updates of `peg::tui::Board`. Panels render into ratatui's `TestBackend`.
+//! These tests exercise board navigation, task creation, and rendering. Ratatui's `TestBackend`
+//! captures the panels at fixed terminal sizes.
 
 use peg::task::model::{BoardStatus, Priority};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
 use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
-use peg::tui::{Board, Focus};
+use peg::tui::{Board, Command, Focus};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -51,7 +51,7 @@ fn draw(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Buffer {
     terminal.backend().buffer().clone()
 }
 
-/// Each line of `buffer` with trailing spaces trimmed.
+/// Returns rendered lines with trailing padding removed.
 fn lines(buffer: &Buffer) -> Vec<String> {
     let area = buffer.area;
     (0..area.height)
@@ -62,10 +62,12 @@ fn lines(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
+/// Renders the focused task list at the specified terminal size.
 fn render_list(list: &mut TaskList, width: u16, height: u16) -> Vec<String> {
     lines(&draw(width, height, |f| list.render(f, f.area(), true)))
 }
 
+/// Renders one task in the focused details panel at the specified terminal size.
 fn render_details(detail: &TaskDetail, width: u16, height: u16) -> Vec<String> {
     let mut panel = TaskDetails::new();
     panel.show(Some(detail));
@@ -89,14 +91,15 @@ fn char_column(line: &str, text: &str) -> usize {
     line[..line.find(text).unwrap()].chars().count()
 }
 
+/// Sends each character as a separate key press to the board.
 fn press(board: &mut Board, keys: &str) {
     for c in keys.chars() {
         board.handle_key(KeyEvent::from(KeyCode::Char(c)));
     }
 }
 
-fn press_enter(board: &mut Board) {
-    board.handle_key(KeyEvent::from(KeyCode::Enter));
+fn press_enter(board: &mut Board) -> Option<Command> {
+    board.handle_key(KeyEvent::from(KeyCode::Enter))
 }
 
 fn selected_key(board: &Board) -> Option<&str> {
@@ -430,7 +433,7 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     );
     assert_eq!(b.focus(), Focus::Details);
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[1].contains("#2  Canceled"), "{}", screen[1]);
+    assert!(screen[4].contains("#2  Canceled"), "{}", screen[4]);
 }
 
 #[test]
@@ -446,12 +449,13 @@ fn update_keeps_the_selected_task_and_details_cursor() {
         detail(row(1, BoardStatus::Ready)),
     ]);
     assert_eq!(selected_key(&b), Some("#2"));
-    // The details panel starts at column 58; its text starts after border and padding.
+    // The details panel starts at column 58 under the 3-row header; its text starts after
+    // border and padding.
     let buffer = draw(100, 12, |f| b.draw(f));
-    let highlighted: Vec<u16> = (1..11)
+    let highlighted: Vec<u16> = (4..11)
         .filter(|&y| buffer[(60, y)].bg == Color::Indexed(24))
         .collect();
-    assert_eq!(highlighted, [2], "title line keeps the cursor");
+    assert_eq!(highlighted, [5], "title line keeps the cursor");
 }
 
 #[test]
@@ -486,10 +490,180 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 }
 
 #[test]
+fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+    let screen = render_board(&mut b, 100, 12);
+    assert_eq!(
+        inner(&screen[1]),
+        "n: new   e: edit   a: assign   d: delete"
+    );
+    assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
+}
+
+/// A board with one task in each of In Progress (#1), Ready (#2), and Blocked (#3). Its
+/// lines are: header, #1, header, #2, header, #3, with the cursor on #1.
+fn three_section_board() -> Board {
+    board(vec![
+        row(1, BoardStatus::Active),
+        row(2, BoardStatus::Ready),
+        row(3, BoardStatus::Blocked),
+    ])
+}
+
+fn create(title: &str, status: BoardStatus) -> Option<Command> {
+    Some(Command::CreateTask {
+        title: title.into(),
+        status,
+    })
+}
+
+#[test]
+fn n_creates_a_task_in_the_section_of_the_selected_task() {
+    let mut b = three_section_board();
+    press(&mut b, "jjn");
+    // Keys that would quit or move type into the prompt instead.
+    press(&mut b, "quick job");
+    assert_eq!(press_enter(&mut b), create("quick job", BoardStatus::Ready));
+    assert!(!b.should_quit());
+    assert_eq!(selected_key(&b), Some("#2"), "cursor stays put");
+}
+
+#[test]
+fn n_on_a_section_header_creates_a_task_in_that_section() {
+    let mut b = three_section_board();
+    press(&mut b, "jjjjn");
+    press(&mut b, "x");
+    assert_eq!(press_enter(&mut b), create("x", BoardStatus::Blocked));
+}
+
+#[test]
+fn n_on_an_empty_board_creates_a_ready_task() {
+    let mut b = board(Vec::new());
+    press(&mut b, "nfirst");
+    assert_eq!(press_enter(&mut b), create("first", BoardStatus::Ready));
+}
+
+#[test]
+fn n_in_progress_explains_that_only_a_claim_starts_a_task() {
+    let mut b = three_section_board();
+    press(&mut b, "n");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        screen[11].contains("only when an agent claims"),
+        "{screen:#?}"
+    );
+    press(&mut b, "x");
+    assert_eq!(press_enter(&mut b), None, "no prompt opened");
+}
+
+#[test]
+fn n_does_nothing_while_the_details_panel_has_focus() {
+    let mut b = three_section_board();
+    press(&mut b, "jj2nx");
+    assert_eq!(press_enter(&mut b), None);
+}
+
+#[test]
+fn new_task_prompt_draws_centered_over_the_panels_and_edits_its_text() {
+    let mut b = three_section_board();
+    press(&mut b, "jjnabd");
+    b.handle_key(KeyEvent::from(KeyCode::Backspace));
+    press(&mut b, "c");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(screen[4].contains("New task in Ready"), "{screen:#?}");
+    assert!(screen[5].contains("abc"), "{screen:#?}");
+    assert!(screen[6].contains('╰'), "{screen:#?}");
+    assert!(
+        !screen[11].contains("New task"),
+        "prompt must not use the status line"
+    );
+}
+
+#[test]
+fn blank_enter_keeps_the_prompt_and_esc_closes_it_without_quitting() {
+    let mut b = three_section_board();
+    press(&mut b, "jjn ");
+    assert_eq!(press_enter(&mut b), None);
+    assert!(
+        render_board(&mut b, 100, 12)
+            .iter()
+            .any(|line| line.contains("New task in Ready"))
+    );
+
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Esc)), None);
+    assert!(!b.should_quit());
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        !screen.iter().any(|l| l.contains("New task")),
+        "{screen:#?}"
+    );
+}
+
+fn delete(key: &str) -> Option<Command> {
+    Some(Command::DeleteTask { key: key.into() })
+}
+
+#[test]
+fn d_then_y_deletes_the_selected_task() {
+    let mut b = three_section_board();
+    press(&mut b, "jjd");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(screen[4].contains("Delete #2 Task 2?"), "{screen:#?}");
+    assert!(screen[5].contains("y: yes   n: no"), "{screen:#?}");
+    assert_eq!(
+        b.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+        delete("#2")
+    );
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        !screen.iter().any(|l| l.contains("Delete #2")),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn delete_prompt_ignores_other_keys_and_n_or_esc_cancel() {
+    let mut b = three_section_board();
+    press(&mut b, "jjdqjx");
+    assert!(!b.should_quit(), "q answers the prompt, not the board");
+    assert_eq!(selected_key(&b), Some("#2"), "j does not move the cursor");
+    assert_eq!(press_enter(&mut b), None);
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('n'))), None);
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
+
+    press(&mut b, "d");
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Esc)), None);
+    assert!(!b.should_quit());
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
+}
+
+#[test]
+fn d_on_a_section_header_or_in_details_asks_nothing() {
+    let mut b = three_section_board();
+    press(&mut b, "jd");
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
+    press(&mut b, "j2d");
+    assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
+}
+
+#[test]
+fn select_moves_the_cursor_to_a_created_task() {
+    let mut b = three_section_board();
+    b.update(vec![
+        detail(row(1, BoardStatus::Active)),
+        detail(row(2, BoardStatus::Ready)),
+        detail(row(3, BoardStatus::Blocked)),
+        detail(row(4, BoardStatus::Ready)),
+    ]);
+    assert!(b.select("#4"));
+    assert_eq!(b.selected_detail().map(|d| d.row.key.as_str()), Some("#4"));
+}
+
+#[test]
 fn a_failed_reload_shows_its_error_under_the_panels_until_cleared() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
 
-    b.show_error("database is locked".into());
+    b.show_error("reload failed: database is locked".into());
     let screen = render_board(&mut b, 100, 10);
     assert_eq!(screen[9], "reload failed: database is locked");
     assert!(screen.iter().any(|l| l.contains("Task 1")), "{screen:#?}");

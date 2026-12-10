@@ -1,5 +1,5 @@
-// `validate.rs` holds input checks shared by the repositories. Each returns
-// `Error::InvalidInput` naming the field, so bad input is rejected before any statement runs.
+//! The validation helpers check input shared by repositories and the CLI. Each failure identifies
+//! the invalid field through [`Error::InvalidInput`].
 
 use crate::error::{Error, Result};
 

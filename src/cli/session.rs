@@ -1,6 +1,5 @@
-// `session.rs` holds what every command handler shares. `Session` opens the database and
-// resolves `--project`, task keys, and `--agent`; `Names` turns database IDs into the
-// prefixes and agent names output shows.
+//! [`Session`] opens the command's database and resolves project prefixes, task keys, and agent
+//! names. [`Names`] translates stored IDs for CLI output.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,9 +11,9 @@ use super::key::TaskKey;
 use super::{CliError, GlobalArgs};
 use crate::agent::model::Agent;
 use crate::db;
+use crate::db_context::DbContext;
 use crate::error::{self, Error, Subject};
 use crate::project::model::Project;
-use crate::store::Store;
 use crate::task::model::{Actor, Task};
 use crate::task::repository::TaskRepository;
 
@@ -22,7 +21,7 @@ use crate::task::repository::TaskRepository;
 /// lets a board span every project.
 const DEFAULT_DB: &str = ".peg/peg.db";
 
-/// `Session` is one command's global options, open database, and the actor task history
+/// [`Session`] is one command's global options, open database, and the actor task history
 /// credits its writes to.
 pub struct Session<'a> {
     pub global: &'a GlobalArgs,
@@ -31,12 +30,10 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    /// Opens `--db`, or `DEFAULT_DB` under `HOME` or `USERPROFILE`, and recovers expired
-    /// leases because no server runs to do it. Recovery writes only when a lease expired.
-    /// Fails with `CliError::NoHome` when neither is set.
+    /// Opens the configured database, recovers expired leases, and resolves the actor for history.
     ///
-    /// The session acts as the registered `--agent`, else as the `--agent` name or the
-    /// logged-in user by name. Opening never registers an agent; `agent` does that.
+    /// Without an explicit path, the session uses `.peg/peg.db` under `HOME` or `USERPROFILE`.
+    /// An unregistered worker name identifies a user until a command registers the agent.
     pub fn open(global: &'a GlobalArgs) -> Result<Self, CliError> {
         let path = match &global.db {
             Some(path) => path.clone(),
@@ -52,7 +49,7 @@ impl<'a> Session<'a> {
             }
         };
         let conn = db::open(&path.to_string_lossy())?;
-        let system = Store::new(&conn, &Actor::System);
+        let system = DbContext::new(&conn, &Actor::System);
         system.tasks().recover_expired_leases()?;
         let actor = match global.agent.as_deref() {
             Some(name) => match system.agents().find_by_name(name) {
@@ -69,9 +66,9 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Returns a store whose writes task history credits to this session's actor.
-    pub fn store(&self) -> Store<'_> {
-        Store::new(&self.conn, &self.actor)
+    /// Returns a database context whose writes task history credits to this session's actor.
+    pub fn db_context(&self) -> DbContext<'_> {
+        DbContext::new(&self.conn, &self.actor)
     }
 
     /// Returns the project `--project` names.
@@ -81,14 +78,17 @@ impl<'a> Session<'a> {
             .project
             .as_ref()
             .ok_or(CliError::MissingOption("--project"))?;
-        Ok(self.store().projects().find_by_prefix(prefix.as_str())?)
+        Ok(self
+            .db_context()
+            .projects()
+            .find_by_prefix(prefix.as_str())?)
     }
 
     /// Returns the task `key` names, resolving a bare number against `--project`.
     pub fn task(&self, key: &TaskKey) -> Result<Task, CliError> {
         let (prefix, sequence) = key.resolve(self.global.project.as_ref())?;
         Ok(self
-            .store()
+            .db_context()
             .tasks()
             .find_by_display_id(prefix.as_str(), sequence)?)
     }
@@ -101,7 +101,7 @@ impl<'a> Session<'a> {
             .as_deref()
             .ok_or(CliError::MissingOption("--agent"))?;
         Ok(self
-            .store()
+            .db_context()
             .agent_service()
             .find_or_register(name, &machine_name())?)
     }
@@ -113,7 +113,7 @@ impl<'a> Session<'a> {
         let Some(name) = self.global.agent.as_deref() else {
             return Ok(None);
         };
-        match self.store().agents().find_by_name(name) {
+        match self.db_context().agents().find_by_name(name) {
             Ok(agent) => Ok(Some(agent)),
             Err(Error::NotFound(_)) => Ok(None),
             Err(e) => Err(e.into()),
@@ -138,13 +138,15 @@ impl<'a> Session<'a> {
     }
 }
 
-fn machine_name() -> String {
+/// Returns the host name used when registering a local worker.
+pub(super) fn machine_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .iter()
         .find_map(|var| std::env::var(var).ok())
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
+/// Returns the login name used to credit local human edits.
 fn user_name() -> String {
     ["USER", "USERNAME"]
         .iter()
@@ -152,21 +154,22 @@ fn user_name() -> String {
         .unwrap_or_else(|| "user".to_owned())
 }
 
-/// `Names` maps project and agent IDs to the prefixes and names output shows.
+/// [`Names`] maps project and agent IDs to the prefixes and names output shows.
 pub struct Names {
     prefixes: HashMap<String, String>,
     agents: HashMap<String, String>,
 }
 
 impl Names {
-    pub fn load(store: Store) -> error::Result<Self> {
-        let prefixes = store
+    /// Loads project prefixes and agent names for display in command output.
+    pub fn load(db: DbContext) -> error::Result<Self> {
+        let prefixes = db
             .projects()
             .list()?
             .into_iter()
             .map(|p| (p.id, p.prefix))
             .collect();
-        let agents = store
+        let agents = db
             .agents()
             .list()?
             .into_iter()

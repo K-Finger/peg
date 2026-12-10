@@ -1,20 +1,5 @@
-// `history.rs` adds activity history to `TaskRepository`. Every task write calls `record` inside
-// its own write transaction, so an event commits or rolls back with the change it describes.
-// `history` reads one task's events back.
-//
-// Each event type's `detail` fields:
-//   task_created        title, priority, is_milestone
-//   task_updated        {field: {from, to}} per changed title, description,
-//                       acceptance_criteria, is_milestone, git_branch, git_worktree
-//   status_changed      from, to (stored status strings)
-//   priority_changed    from, to (stored priority integers)
-//   task_completed      from (by `update`), or lease_id (by `complete`)
-//   task_claimed        lease_id, expires_at
-//   task_released       lease_id
-//   lease_expired       agent_id, lease_id, expires_at
-//   dependency_added    depends_on (task ID)
-//   dependency_removed  depends_on (task ID)
-//   task_deleted        task_id, sequence_number, title
+//! [`TaskRepository`] records each task event in the same transaction as the change it describes.
+//! The CLI reads those events through [`TaskRepository::history`].
 
 use rusqlite::params;
 use serde_json::{Map, Value, json};
@@ -36,7 +21,7 @@ impl_from_row!(TaskEvent {
     created_at,
 });
 
-/// The `actor` stored for `Actor::System`.
+/// The `actor` stored for [`Actor::System`].
 pub(super) const SYSTEM_ACTOR: &str = "system";
 
 impl TaskRepository<'_> {

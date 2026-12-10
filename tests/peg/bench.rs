@@ -1,6 +1,5 @@
-// Throughput benchmarks for the repositories on a file database, the configuration a peg
-// server runs. Ignored by default; run with
-// `cargo test --release -- --ignored --nocapture bench::`.
+//! The repository benchmark measures throughput on a file database. Run it with `cargo test
+//! --release -- --ignored --nocapture bench::`.
 
 use std::time::{Duration, Instant};
 

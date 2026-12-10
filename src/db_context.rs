@@ -1,11 +1,5 @@
-// `store.rs` defines `Store`, the one entry point callers use to reach peg's data. It pairs a
-// connection with the clock every write stamps, and hands out repositories and services
-// built on that pair.
-//
-// The boundary rule: an operation on one repository that is atomic on its own is a
-// repository method, and anything that composes several writes or repositories, or depends
-// on who is acting, is a service method. Repositories enforce every invariant all callers
-// must obey (the `task::rules` tables among them), so calling one directly is always safe.
+//! [`DbContext`] gives CLI handlers access to repositories and services that share a connection,
+//! clock, and actor. Services combine repository operations through [`DbContext::write`].
 
 use rusqlite::Connection;
 
@@ -19,21 +13,22 @@ use crate::task::model::Actor;
 use crate::task::repository::TaskRepository;
 use crate::time::{self, Clock};
 
-/// `Store` is a connection, clock, and acting party that repositories and services share.
-/// Task history credits the store's writes to `actor`.
+/// [`DbContext`] shares a [`Connection`], [`Clock`], and [`Actor`] across repositories and services.
+/// Task history credits the context's writes to its actor.
 #[derive(Clone, Copy)]
-pub struct Store<'a> {
+pub struct DbContext<'a> {
     pub conn: &'a Connection,
     pub clock: &'a dyn Clock,
     pub actor: &'a Actor,
 }
 
-impl<'a> Store<'a> {
-    /// Returns a store on `conn` that reads the system clock and acts as `actor`.
+impl<'a> DbContext<'a> {
+    /// Returns a context on `conn` that reads the system clock and acts as `actor`.
     pub fn new(conn: &'a Connection, actor: &'a Actor) -> Self {
         Self::with_clock(conn, &time::SYSTEM, actor)
     }
 
+    /// Builds a context that uses the supplied clock for repository timestamps and lease checks.
     pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock, actor: &'a Actor) -> Self {
         Self { conn, clock, actor }
     }

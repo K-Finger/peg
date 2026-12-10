@@ -1,10 +1,9 @@
-// `view.rs` defines the view model the panels draw: `TaskRow`, `TaskLink`, and `TaskDetail`.
-// `cli::board` builds it from the database, so the panels never see domain types beyond
-// `BoardStatus` and `Priority`.
+//! [`TaskRow`], [`TaskLink`], and [`TaskDetail`] carry the display data for the board panels. The
+//! board command resolves database IDs before constructing these views.
 
 use crate::task::model::{BoardStatus, Priority};
 
-/// `TaskRow` is the slice of a task a list line displays.
+/// [`TaskRow`] is the slice of a task a list line displays.
 #[derive(Debug, Clone)]
 pub struct TaskRow {
     /// Identity of the task, such as its database ID. Selection and jumps match on it, so
@@ -20,14 +19,14 @@ pub struct TaskRow {
     pub waiting_on: Vec<TaskLink>,
 }
 
-/// `TaskLink` names another task by label, colored by its status.
+/// [`TaskLink`] names another task by label, colored by its status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskLink {
     pub label: String,
     pub status: BoardStatus,
 }
 
-/// `TaskDetail` is everything the details panel shows about one task.
+/// [`TaskDetail`] is everything the details panel shows about one task.
 #[derive(Debug, Clone)]
 pub struct TaskDetail {
     pub row: TaskRow,

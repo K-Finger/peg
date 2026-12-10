@@ -1,5 +1,5 @@
-// Tests for `TaskRepository` CRUD, ready-task selection, status transitions through
-// `update`, and the dependency DAG. Lease behavior lives in `lease.rs`.
+//! These tests exercise task creation, updates, dependencies, and ready-task selection through
+//! `TaskRepository`. The lease tests cover worker ownership.
 
 use std::collections::HashMap;
 

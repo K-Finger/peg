@@ -1,61 +1,33 @@
-# peg — MVP Specification
+# Peg MVP specification
 
-Lightweight, terminal-first task management and orchestration for humans and AI agents.
+This specification defines the first release for contributors building and testing Peg. Humans plan projects in the terminal and agents claim ready tasks.
 
 ## Objective
 
 Build a functional, self-hosted task tracker that demonstrates three core differentiators:
 
-- **Token efficiency:** Compact, predictable agent-facing output.
-- **Distributed coordination:** Agents on separate machines can claim and complete tasks without duplicating work.
-- **Terminal-first planning:** A responsive Kanban TUI with Vim motions.
+- Token efficiency. Compact, predictable agent-facing output.
+- Distributed coordination. Agents on separate machines can claim and complete tasks without duplicating work.
+- Terminal-first planning. A responsive Kanban TUI with Vim motions.
 
 Distribute peg as a single executable with an embedded database and no mandatory external runtime services or MCP integration.
 
 ## Scope
 
-| Component | Requirements |
-|---|---|
-| Storage | Embedded SQLite, projects, tasks, dependencies |
-| CLI | Create, list, show, update, claim and complete tasks |
-| TUI | Kanban board, Vim motions, task editing and assignment |
-| Networking | Central server, remote CLI clients |
-| Coordination | Atomic task claiming, dependency resolution |
-| Token efficiency | Compact default output, optional JSON |
+The MVP covers these components.
+
+| Component        | Requirements                                           |
+|------------------|--------------------------------------------------------|
+| Storage          | Embedded SQLite, projects, tasks, dependencies         |
+| CLI              | Create, list, show, update, claim and complete tasks   |
+| TUI              | Kanban board, Vim motions, task editing and assignment |
+| Networking       | Central server, remote CLI clients                     |
+| Coordination     | Atomic task claiming, dependency resolution            |
+| Token efficiency | Compact default output, optional JSON                  |
 
 ## CLI Interface
 
-```bash
-peg serve
-peg connect 192.168.1.100:8080
-
-peg project create voyager
-peg task create "Implement ACP listener"
-peg task list
-peg task show PEG-1
-peg task depend PEG-2 PEG-1
-
-peg task ready
-peg task claim PEG-1
-peg task done PEG-1
-
-peg board
-```
-
-`peg task depend PEG-2 PEG-1` means PEG-2 depends on PEG-1. Ready tasks are unclaimed tasks whose dependencies are complete. Reject circular dependencies.
-
-Agent-facing output should omit unnecessary formatting and metadata. For example:
-
-```text
-$ peg task ready
-PEG-14 P1 Optimize allocator
-PEG-15 P2 Add benchmarks
-
-$ peg task claim PEG-14
-OK
-```
-
-Provide optional JSON output for programmatic clients. Keep scheduling and task coordination deterministic, without additional LLM calls.
+The [worker and reviewer guide](README.md) shows how to create a project, claim a task, submit evidence and approve or return a change. Remote workers run the same commands through `peg connect`.
 
 ## TUI
 
@@ -74,30 +46,31 @@ Provide optional JSON output for programmatic clients. Keep scheduling and task 
 ╰───────────────────────────────────────╯╰────────────────────────────────────╯
 ```
 
-- [ ] Sections for Review, In Progress, Ready, Blocked and Completed, where Ready means claimable
-- [ ] Vim-style navigation
+- [x] Sections for Review, In Progress, Ready, Blocked and Completed, where Ready means claimable
+- [x] Vim-style navigation
 - [ ] Task creation, editing and assignment
 - [ ] Search and filtering
 - [ ] Display assigned agents and remote task updates
 
-## Technology Stack
+## Technology stack
 
-| Component | Technology |
-|---|---|
-| Language | Rust |
-| CLI | Clap |
-| TUI | Ratatui |
-| Storage | rusqlite with bundled SQLite |
-| Network API | Axum |
-| Async runtime | Tokio |
+The current implementation uses these components.
+
+| Component        | Technology                                                     |
+|------------------|----------------------------------------------------------------|
+| Language         | Rust                                                           |
+| CLI              | Clap                                                           |
+| TUI              | Ratatui                                                        |
+| Storage          | rusqlite with bundled SQLite                                   |
+| Worker transport | JSON over loopback TCP with SSH forwarding for remote machines |
 
 ## Implementation Order
 
-- [ ] Database schema and task CRUD
-- [ ] CLI with compact output and optional JSON
-- [ ] Dependency resolution and transactional task claiming
-- [ ] Network server and remote clients
-- [ ] TUI with Vim navigation
+- [x] Database schema and task CRUD
+- [x] CLI with compact output and optional JSON
+- [x] Dependency resolution and transactional task claiming
+- [x] Worker listener and remote worker CLI
+- [x] TUI with Vim navigation
 - [ ] Agent registration, heartbeats and expiring task leases
 
 Use atomic database transactions to claim tasks. Leases allow abandoned tasks to be recovered; reject completion attempts from stale lease holders.
@@ -112,7 +85,7 @@ Use atomic database transactions to claim tasks. Leases allow abandoned tasks to
 - Advanced permissions
 - Web application
 
-Keep the initial API on a trusted private network; add authentication before wider use.
+The worker listener accepts loopback connections. Remote workers use an SSH tunnel.
 
 ## Acceptance Criteria
 

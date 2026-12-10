@@ -1,10 +1,12 @@
-// `cli/mod.rs` defines every `peg` command with clap and dispatches each to its handler.
-// Each command group's file owns its argument structs and `run`, and handlers share a
-// `Session` from `session.rs`.
+//! `cli/mod.rs` defines every `peg` command with clap and dispatches each to its handler.
+//! Each command group's file owns its argument structs and `run`, and handlers share a
+//! `Session` from `session.rs`.
 
+mod agent;
 mod board;
 pub mod key;
 mod network;
+mod onboarding;
 mod project;
 mod session;
 mod task;
@@ -13,14 +15,14 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-/// Global options shared by every command, flattened into `Cli`.
+/// `GlobalArgs` holds the options available to every command.
 #[derive(Debug, clap::Args)]
 pub struct GlobalArgs {
     /// Emit JSON instead of compact text.
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Path to the database file [default: ~/.peg/peg.db].
+    /// Database path. Defaults to `~/.peg/peg.db`.
     #[arg(long, global = true, env = "PEG_DB", value_name = "PATH")]
     pub db: Option<PathBuf>,
 
@@ -33,6 +35,7 @@ pub struct GlobalArgs {
     pub agent: Option<String>,
 }
 
+/// `Cli` pairs the selected command with the global options parsed by clap.
 #[derive(Debug, Parser)]
 #[command(
     name = "peg",
@@ -47,8 +50,16 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// `Command` selects the handler for a top-level Peg command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Connect this repository to a Peg project.
+    Init { prefix: Option<key::Prefix> },
+    /// Resume this worker's assignment or claim a ready task.
+    Work(onboarding::WorkArgs),
+    /// Claim work and report outcomes.
+    #[command(subcommand)]
+    Agent(agent::AgentCommand),
     /// Manage projects.
     #[command(subcommand)]
     Project(project::ProjectCommand),
@@ -63,7 +74,7 @@ pub enum Command {
     Connect(network::ConnectArgs),
 }
 
-/// `CliError` is why a command failed. `main` prints it to stderr, as JSON with `--json`,
+/// [`CliError`] is why a command failed. `main` prints it to stderr, as JSON with `--json`,
 /// and exits with `exit_code`.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
@@ -82,8 +93,8 @@ pub enum CliError {
     #[error("no home directory to put the database in; pass --db or set PEG_DB")]
     NoHome,
 
-    #[error("`peg {0}` is not implemented yet")]
-    NotImplemented(&'static str),
+    #[error("{message}")]
+    Remote { kind: String, message: String },
 }
 
 impl CliError {
@@ -100,7 +111,7 @@ impl CliError {
     }
 
     /// Returns a stable name for the kind of failure, for scripts reading `--json` errors.
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &str {
         use crate::error::Error;
         match self {
             Self::Peg(Error::NotFound(_)) => "not_found",
@@ -110,15 +121,26 @@ impl CliError {
             Self::Peg(Error::Database(_) | Error::TransactionAborted(_)) => "database",
             Self::Io(_) | Self::NoHome => "environment",
             Self::Json(_) => "internal",
-            Self::NotImplemented(_) => "not_implemented",
+            Self::Remote { kind, .. } => kind,
         }
     }
 }
 
 /// Routes a parsed command to its handler.
 pub fn run(cli: Cli) -> Result<(), CliError> {
-    let global = cli.global;
+    let mut global = cli.global;
+    if global.project.is_none()
+        && !matches!(
+            cli.command,
+            Command::Init { .. } | Command::Serve(_) | Command::Project(_)
+        )
+    {
+        global.project = onboarding::project()?;
+    }
     match cli.command {
+        Command::Init { prefix } => onboarding::init(&global, prefix),
+        Command::Work(args) => onboarding::work(global, args),
+        Command::Agent(cmd) => agent::run(&global, cmd),
         Command::Project(cmd) => project::run(&global, cmd),
         Command::Task(cmd) => task::run(&global, cmd),
         Command::Board => board::run(&global),

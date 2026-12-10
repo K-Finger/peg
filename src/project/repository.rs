@@ -1,6 +1,6 @@
-// `repository.rs` defines `ProjectRepository`, which owns all SQL for the `projects` table.
-// CLI commands call it directly, and `TaskRepository::create` calls
-// `ProjectRepository::next_sequence` to number new tasks.
+//! `repository.rs` defines [`ProjectRepository`], which owns all SQL for the `projects` table.
+//! CLI commands call it directly, and `TaskRepository::create` calls
+//! [`ProjectRepository::next_sequence`] to number new tasks.
 
 use rusqlite::{Connection, params};
 
@@ -21,17 +21,19 @@ impl_from_row!(Project {
     updated_at
 });
 
-/// `ProjectRepository` provides CRUD operations for the `projects` table.
+/// [`ProjectRepository`] provides CRUD operations for the `projects` table.
 pub struct ProjectRepository<'a> {
     conn: &'a Connection,
     clock: &'a dyn Clock,
 }
 
 impl<'a> ProjectRepository<'a> {
+    /// Creates a project repository that timestamps changes with the system clock.
     pub fn new(conn: &'a Connection) -> Self {
         Self::with_clock(conn, &time::SYSTEM)
     }
 
+    /// Creates a project repository that timestamps changes with `clock`.
     pub fn with_clock(conn: &'a Connection, clock: &'a dyn Clock) -> Self {
         Self { conn, clock }
     }
