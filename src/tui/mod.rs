@@ -13,11 +13,13 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::{execute, terminal};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::editor::{self, TaskText};
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
 use prompt::{Edit, Prompt};
 use task_details::{TaskDetail, TaskDetails};
@@ -38,6 +40,10 @@ pub enum Command {
     DeleteTask { key: String },
     /// Change one field of the task with key `key`.
     EditTask { key: String, edit: TaskEdit },
+    /// Open the text of the task with key `key` in the user's editor. [`run`] handles it,
+    /// since the editor takes over the terminal, and sends the result as a
+    /// [`TaskEdit::Text`].
+    OpenEditor { key: String },
 }
 
 /// [`TaskEdit`] is the new value of one task field.
@@ -47,6 +53,12 @@ pub enum TaskEdit {
     Priority(Priority),
     /// A status a person may set: anything but `Active`, which only a claim sets.
     Status(TaskStatus),
+    /// Text edited from `started`, which the task must still have, so an edit never
+    /// overwrites a change made meanwhile.
+    Text {
+        started: TaskText,
+        edited: TaskText,
+    },
 }
 
 /// [`Source`] loads the board's data and applies its commands. `cli::board` implements it over
@@ -286,6 +298,12 @@ impl Board {
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
             KeyCode::Char('r') => self.open_rename(),
+            KeyCode::Char('e') => {
+                let row = self.tasks.selected()?;
+                return Some(Command::OpenEditor {
+                    key: row.key.clone(),
+                });
+            }
             KeyCode::Char('p') => self.open_question(
                 "Priority of",
                 PRIORITY_HINT,
@@ -443,14 +461,19 @@ fn event_loop<S: Source>(
             if !reload_failed {
                 board.clear_error();
             }
-            if let Some(command) = board.handle_key(key) {
-                match source.apply(command) {
+            match board.handle_key(key) {
+                Some(Command::OpenEditor { key }) => {
+                    edit_text(&mut terminal, &mut board, &mut source, &key)?;
+                    next_reload = Instant::now();
+                }
+                Some(command) => match source.apply(command) {
                     Ok(key) => {
                         follow = key;
                         next_reload = Instant::now();
                     }
                     Err(e) => board.show_error(e.to_string()),
-                }
+                },
+                None => {}
             }
         }
         if Instant::now() >= next_reload {
@@ -476,4 +499,61 @@ fn event_loop<S: Source>(
         }
     }
     Ok(())
+}
+
+/// Hands the terminal to the user's editor on the text of the task with key `key`, then
+/// takes it back and saves what changed through `source`. The edited file is deleted once
+/// saved. A failed edit or save shows its error on the board, naming the kept file, so only
+/// terminal errors end the board.
+fn edit_text<S: Source>(
+    terminal: &mut DefaultTerminal,
+    board: &mut Board,
+    source: &mut S,
+    key: &str,
+) -> Result<(), S::Error> {
+    let Some(detail) = board.data.iter().find(|d| d.row.key == key) else {
+        return Ok(());
+    };
+    let started = TaskText {
+        title: detail.row.title.clone(),
+        description: detail.description.clone(),
+        acceptance_criteria: detail.acceptance_criteria.clone(),
+    };
+    let label = detail.row.label.clone();
+
+    ratatui::restore();
+    let edited = editor::edit(&label, &started);
+    resume(terminal)?;
+
+    match edited {
+        Err(e) => board.show_error(format!("edit failed: {e}")),
+        Ok(None) => {}
+        Ok(Some(edited)) => {
+            let command = Command::EditTask {
+                key: key.to_owned(),
+                edit: TaskEdit::Text {
+                    started,
+                    edited: edited.text,
+                },
+            };
+            match source.apply(command) {
+                Ok(_) => {
+                    // The text is stored, so a leftover file would only be clutter.
+                    let _ = std::fs::remove_file(&edited.file);
+                }
+                Err(e) => {
+                    board.show_error(format!("{e}; your text is in {}", edited.file.display()))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes the terminal back after an editor ran in it: raw mode, the alternate screen, and a
+/// full redraw, since the editor drew over the board.
+fn resume(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), terminal::EnterAlternateScreen)?;
+    terminal.clear()
 }

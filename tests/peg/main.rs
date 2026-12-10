@@ -7,6 +7,7 @@ mod cli;
 mod common;
 mod concurrency;
 mod db;
+mod editor;
 mod history;
 mod lease;
 mod project;

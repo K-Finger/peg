@@ -76,8 +76,13 @@ fn bare_command() -> Command {
     ] {
         command.env_remove(var);
     }
+    // A command that opens an editor must fail here instead of opening the developer's.
+    command.env("VISUAL", NO_EDITOR);
     command
 }
+
+/// The editor every test run gets, which no machine has.
+const NO_EDITOR: &str = "peg-test-no-such-editor";
 
 /// Collects task keys in the order returned by a JSON list.
 fn keys(list: &Value) -> Vec<&str> {
@@ -359,16 +364,31 @@ fn edit_changes_only_given_fields_and_clears_with_an_empty_string() {
 }
 
 #[test]
-fn edit_without_a_field_and_status_active_are_usage_errors() {
+fn conflicting_milestone_flags_and_status_active_are_usage_errors() {
     let peg = Peg::with_project();
     peg.ok(&["--project", "PEG", "task", "create", "parser"]);
     for args in [
-        &["task", "edit", "PEG-1"][..],
-        &["task", "edit", "PEG-1", "--milestone", "--no-milestone"],
+        &["task", "edit", "PEG-1", "--milestone", "--no-milestone"][..],
         &["task", "status", "PEG-1", "active"],
     ] {
         assert_eq!(peg.run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn edit_without_a_field_opens_the_editor_and_changes_nothing_when_it_fails() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+
+    let output = peg.run(&["task", "edit", "PEG-1"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("cannot run editor `{NO_EDITOR}`")),
+        "{stderr}"
+    );
+    assert_eq!(peg.json(&["task", "show", "PEG-1"])["title"], "parser");
 }
 
 #[test]

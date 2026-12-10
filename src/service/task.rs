@@ -3,7 +3,8 @@
 //! dependencies.
 
 use crate::db_context::DbContext;
-use crate::error::{Error, Result};
+use crate::editor::TaskText;
+use crate::error::{Detail, Error, Result};
 use crate::task::model::{BoardStatus, CreateTask, Task, TaskStatus, UpdateTask};
 
 /// [`TaskContext`] is a task with its dependency edges and the status users see.
@@ -44,6 +45,42 @@ impl<'a> TaskService<'a> {
                 tasks.add_dependency(&task.id, prerequisite)?;
             }
             Ok(task)
+        })
+    }
+
+    /// Replaces the text of `task_id` with `edited`, changing only the fields that differ.
+    /// The task is read and written in one transaction. Fails with `Conflict` when its text
+    /// no longer matches `started`, the text the edit began from, so an edit never silently
+    /// overwrites someone else's.
+    pub fn replace_text(
+        &self,
+        task_id: &str,
+        started: &TaskText,
+        edited: &TaskText,
+    ) -> Result<Task> {
+        let tasks = self.db.tasks();
+        self.db.write(|| {
+            let task = tasks.find_by_id(task_id)?;
+            let current = TaskText::of(&task);
+            if current != *started {
+                return Err(Error::Conflict(Detail::task(
+                    task_id,
+                    "changed while you were editing",
+                )));
+            }
+            let changed = |before: &Option<String>, after: &Option<String>| {
+                (before != after).then(|| after.clone())
+            };
+            let update = UpdateTask {
+                title: (current.title != edited.title).then(|| edited.title.clone()),
+                description: changed(&current.description, &edited.description),
+                acceptance_criteria: changed(
+                    &current.acceptance_criteria,
+                    &edited.acceptance_criteria,
+                ),
+                ..Default::default()
+            };
+            tasks.update(task_id, update)
         })
     }
 

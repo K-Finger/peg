@@ -66,6 +66,14 @@ impl Source for Database<'_> {
             }
             Command::EditTask { key, edit } => {
                 let update = match edit {
+                    TaskEdit::Text { started, edited } => {
+                        self.db
+                            .task_service()
+                            .replace_text(&key, &started, &edited)
+                            .map_err(|e| self.explain(e))?;
+                        self.version = None;
+                        return Ok(None);
+                    }
                     TaskEdit::Title(title) => UpdateTask {
                         title: Some(title),
                         ..Default::default()
@@ -101,6 +109,8 @@ impl Source for Database<'_> {
                 };
                 self.db.task_service().create_in(input, status.into())
             }
+            // The board loop runs the editor and sends its result as a text edit.
+            Command::OpenEditor { .. } => return Ok(None),
         };
         let task = created.map_err(|e| self.explain(e))?;
         // This connection's own commits leave `data_version` unchanged, so force a load.

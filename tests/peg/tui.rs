@@ -497,7 +497,7 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let screen = render_board(&mut b, 100, 12);
     assert_eq!(
         inner(&screen[1]),
-        "n: new   r: rename   p: priority   s: status   d: delete"
+        "n: new   e: edit   r: rename   p: priority   s: status   d: delete"
     );
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
 }
@@ -657,6 +657,33 @@ fn edit(key: &str, edit: TaskEdit) -> Option<Command> {
 
 fn press_code(board: &mut Board, code: KeyCode) -> Option<Command> {
     board.handle_key(KeyEvent::from(code))
+}
+
+fn open_editor(key: &str) -> Option<Command> {
+    Some(Command::OpenEditor { key: key.into() })
+}
+
+#[test]
+fn e_opens_the_selected_task_in_the_editor_from_either_panel() {
+    let mut b = three_section_board();
+    press(&mut b, "jj");
+    assert_eq!(press_code(&mut b, KeyCode::Char('e')), open_editor("#2"));
+    press(&mut b, "2");
+    assert_eq!(press_code(&mut b, KeyCode::Char('e')), open_editor("#2"));
+}
+
+#[test]
+fn e_on_a_section_header_or_in_a_prompt_does_not_open_the_editor() {
+    let mut b = three_section_board();
+    press(&mut b, "k");
+    assert_eq!(press_code(&mut b, KeyCode::Char('e')), None);
+
+    press(&mut b, "jr");
+    assert_eq!(press_code(&mut b, KeyCode::Char('e')), None, "e types");
+    assert_eq!(
+        press_enter(&mut b),
+        edit("#1", TaskEdit::Title("Task 1e".into()))
+    );
 }
 
 #[test]

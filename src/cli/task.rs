@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::key::TaskKey;
 use super::session::{Names, Session};
 use super::{CliError, GlobalArgs};
+use crate::editor::{self, TaskText};
 use crate::error::{self, Error};
 use crate::service::task::{TaskContext, TaskService};
 use crate::task::model::{
@@ -45,7 +46,8 @@ pub enum TaskCommand {
     Claim(ClaimArgs),
     /// Mark a task done.
     Done(TaskRef),
-    /// Change a task's title, description, criteria, priority, or milestone flag.
+    /// Change a task's title, description, criteria, priority, or milestone flag. With no flags,
+    /// open its title, description, and criteria in your editor.
     Edit(EditArgs),
     /// Set a task's status: backlog, ready, blocked, review, done, or canceled.
     Status(StatusArgs),
@@ -94,9 +96,10 @@ pub struct DependArgs {
     pub depends_on: TaskKey,
 }
 
-/// `EditArgs` selects the task fields to update.
+/// `EditArgs` selects the task fields to update. With none, `edit` opens the task in the
+/// user's editor.
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("change").required(true).multiple(true)))]
+#[command(group(ArgGroup::new("change").multiple(true)))]
 pub struct EditArgs {
     pub key: TaskKey,
     /// New title.
@@ -317,9 +320,19 @@ impl<'s> Handler<'s> {
         self.print_detail(&task, |view| format!("{} done", view.summary.key))
     }
 
-    /// Applies the supplied field changes and prints the updated task.
+    /// Applies the supplied field changes and prints the updated task. With none, opens the
+    /// task's text in the user's editor instead.
     fn edit(&self, args: EditArgs) -> Result<(), CliError> {
         let task = self.session.task(&args.key)?;
+        let flags = args.title.is_some()
+            || args.description.is_some()
+            || args.criteria.is_some()
+            || args.priority.is_some()
+            || args.milestone
+            || args.no_milestone;
+        if !flags {
+            return self.edit_in_editor(&task);
+        }
         let update = UpdateTask {
             title: args.title,
             description: clearable(args.description),
@@ -330,6 +343,28 @@ impl<'s> Handler<'s> {
         };
         let task = self.tasks.update(&task.id, update)?;
         self.print_detail(&task, |view| view.summary.line())
+    }
+
+    /// Opens the title, description, and criteria of `task` in the user's editor and saves
+    /// what changed. A failed save keeps the edited file and names it.
+    fn edit_in_editor(&self, task: &Task) -> Result<(), CliError> {
+        let key = self.names.key(task);
+        let started = TaskText::of(task);
+        let Some(edited) = editor::edit(&key, &started)? else {
+            println!("{key} unchanged");
+            return Ok(());
+        };
+        match self.service.replace_text(&task.id, &started, &edited.text) {
+            Ok(task) => {
+                // The text is stored, so a leftover file would only be clutter.
+                let _ = std::fs::remove_file(&edited.file);
+                self.print_detail(&task, |view| view.summary.line())
+            }
+            Err(e) => Err(CliError::Unsaved {
+                source: Box::new(self.explain(e.into())),
+                file: edited.file,
+            }),
+        }
     }
 
     /// Sets a status as a human, who may move any task and so end an agent's lease. Only

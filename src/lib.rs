@@ -6,6 +6,7 @@ pub mod agent;
 pub mod cli;
 pub mod db;
 pub mod db_context;
+pub mod editor;
 pub mod error;
 pub mod project;
 pub mod service;

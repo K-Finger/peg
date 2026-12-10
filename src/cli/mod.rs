@@ -95,6 +95,13 @@ pub enum CliError {
 
     #[error("{message}")]
     Remote { kind: String, message: String },
+
+    /// An edit made in the user's editor that could not be saved, kept in `file`.
+    #[error("{source}; your text is in {}", file.display())]
+    Unsaved {
+        source: Box<CliError>,
+        file: std::path::PathBuf,
+    },
 }
 
 impl CliError {
@@ -122,6 +129,7 @@ impl CliError {
             Self::Io(_) | Self::NoHome => "environment",
             Self::Json(_) => "internal",
             Self::Remote { kind, .. } => kind,
+            Self::Unsaved { source, .. } => source.kind(),
         }
     }
 }
