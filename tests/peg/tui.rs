@@ -506,6 +506,18 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
 }
 
 #[test]
+fn details_shows_its_move_keys_in_the_bottom_border_only_while_focused() {
+    let mut b = three_section_board();
+    let bottom = |b: &mut Board| render_board(b, 100, 12)[11].clone();
+    assert!(!bottom(&mut b).contains("h/j/k/l: move"), "tasks focused");
+    press(&mut b, "2");
+    // The details panel's bottom border starts at column 58.
+    let line = bottom(&mut b);
+    let border: String = line.chars().skip(58).collect();
+    assert!(border.contains("h/j/k/l: move  Enter: edit"), "{line}");
+}
+
+#[test]
 fn details_says_none_under_an_empty_dependency_list() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.blocking = vec![row(2, BoardStatus::Blocked)];

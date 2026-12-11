@@ -23,6 +23,8 @@ use super::view::TaskRow;
 
 /// Color of section headings.
 pub(super) const HEADING: Color = Color::LightBlue;
+/// Keys the panel shows in its bottom border while focused.
+const VIEW_HINT: &str = " h/j/k/l: move  Enter: edit ";
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
 
@@ -265,7 +267,8 @@ impl TaskDetails {
         Some((position.x >= self.body.x + self.body.width / 2, tasks))
     }
 
-    /// Draws the panel into `area`, highlighting the cursor line only while focused.
+    /// Draws the panel into `area`, highlighting the cursor line and showing the keys that
+    /// move it only while focused.
     pub fn render(
         &mut self,
         frame: &mut Frame,
@@ -273,7 +276,10 @@ impl TaskDetails {
         detail: Option<&TaskDetail>,
         focused: bool,
     ) {
-        let block = panel("[2]-Task Details", focused);
+        let mut block = panel("[2]-Task Details", focused);
+        if focused {
+            block = block.title_bottom(Line::from(VIEW_HINT).fg(Color::DarkGray));
+        }
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
