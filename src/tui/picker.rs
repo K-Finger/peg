@@ -27,29 +27,27 @@ const SEARCH_HINT: &str = " Enter: keep  Esc: clear ";
 const MARK_WIDTH: usize = 2;
 /// What ends a task that linking would close a loop with.
 const LOOP: &str = " ↺";
-/// Purple of the linked bar and the highlighted task's trail while picking what a task
-/// depends on, and the backgrounds the highlighted task fades through from its left.
-const DEPENDS_ON: Color = Color::Indexed(92);
+/// Violet of the box, the linked bar, and the highlighted task's trail while picking what a
+/// task depends on, and the backgrounds the highlighted task fades through from its left.
+const DEPENDS_ON: Color = Color::Indexed(141);
 const DEPENDS_ON_FADE: [Color; 5] = [
-    Color::Indexed(92),
-    Color::Indexed(91),
-    Color::Indexed(55),
+    Color::Indexed(98),
+    Color::Indexed(97),
+    Color::Indexed(60),
     Color::Indexed(54),
     Color::Indexed(235),
 ];
-/// Red of the same while picking what a task blocks.
-const BLOCKS: Color = Color::Indexed(160);
-/// How long a toggled task's bar flashes, and the bright backgrounds it flashes in.
-const FLASH: Duration = Duration::from_millis(150);
-const DEPENDS_ON_FLASH: Color = Color::Indexed(135);
-const BLOCKS_FLASH: Color = Color::Indexed(196);
+/// Coral of the same while picking what a task blocks.
+const BLOCKS: Color = Color::Indexed(203);
 const BLOCKS_FADE: [Color; 5] = [
-    Color::Indexed(160),
-    Color::Indexed(124),
-    Color::Indexed(88),
+    Color::Indexed(167),
+    Color::Indexed(131),
+    Color::Indexed(95),
     Color::Indexed(52),
     Color::Indexed(235),
 ];
+/// How long a toggled task's bar flashes, in the list's own violet or coral.
+const FLASH: Duration = Duration::from_millis(150);
 
 /// [`Step`] is what a key or click in the picker asks of the board.
 pub(super) enum Step {
@@ -247,10 +245,10 @@ impl Picker {
     ) {
         let choices = self.choices(rows, data);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
-        let (relation, color, fade, bright) = if self.blocking {
-            ("blocks", BLOCKS, &BLOCKS_FADE, BLOCKS_FLASH)
+        let (relation, color, fade) = if self.blocking {
+            ("blocks", BLOCKS, &BLOCKS_FADE)
         } else {
-            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE, DEPENDS_ON_FLASH)
+            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE)
         };
         // A flash that has run its course ends here, so `redraw_at` stops asking for frames.
         if self.flash.is_some_and(|started| started.elapsed() >= FLASH) {
@@ -306,7 +304,7 @@ impl Picker {
                 .map(|(i, choice)| {
                     let shade = match (i == self.cursor, self.flash) {
                         (false, _) => Shade::Plain,
-                        (true, Some(_)) => Shade::Flash(bright),
+                        (true, Some(_)) => Shade::Flash(color),
                         (true, None) => Shade::Fade(fade),
                     };
                     choice_line(choice, room, color, shade)
