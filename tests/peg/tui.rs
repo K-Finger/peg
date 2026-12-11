@@ -700,13 +700,31 @@ fn e_in_details_edits_the_field_under_the_cursor() {
 }
 
 #[test]
+fn the_cursor_reaches_an_empty_blocking_list_and_e_or_enter_edits_it() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Ready)];
+    let tasks = vec![one, detail(row(2, BoardStatus::Ready))];
+    for key in [KeyCode::Char('e'), KeyCode::Enter] {
+        let mut b = Board::new(tasks.clone());
+        render_board(&mut b, 100, 18);
+        // Down past the title to #2, then right onto the Blocking list's None.
+        press(&mut b, "2jjl");
+        press_code(&mut b, key);
+        assert_eq!(b.focus(), Focus::Tasks, "{key:?} starts picking");
+        // #2 is the next line; picking it now makes it blocked by #1.
+        press(&mut b, "j");
+        assert_eq!(press_enter(&mut b), link("#2", "#1"), "{key:?}");
+    }
+}
+
+#[test]
 fn e_on_a_blocked_task_edits_what_the_task_is_blocking() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.blocking = vec![row(2, BoardStatus::Blocked)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Blocked))]);
     render_board(&mut b, 100, 18);
-    // Down past the title lands on #2, the only task in the Dependencies row.
-    press(&mut b, "2jje");
+    // Down past the title lands on the empty Depends on list, and right of it is #2.
+    press(&mut b, "2jjle");
     assert_eq!(b.focus(), Focus::Tasks, "picking in the tasks panel");
     // #2 is two lines down, past the Blocked header, and already blocked by #1.
     press(&mut b, "jj");

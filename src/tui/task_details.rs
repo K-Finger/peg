@@ -16,7 +16,7 @@ use super::widgets::{
 };
 use crate::task::model::Priority;
 
-use super::dependencies::{DependencyLine, dependency_lines, join};
+use super::dependencies::{DependencyLine, Slot, dependency_lines, join};
 use super::text_area::TextArea;
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
@@ -41,11 +41,12 @@ enum DetailLine<'a> {
     Decoration(Line<'static>),
     /// A line the cursor rests on, and the field it shows, if any.
     Text(Line<'static>, Option<Field>),
-    /// A row of the Dependencies section: each list's cell, the task it names, and the
-    /// list's width, what the task depends on first. The cursor rests on each task.
+    /// A row of the Dependencies section: each list's cell, what it holds, and the list's
+    /// width, what the task depends on first. The cursor rests on each task, and on the `None`
+    /// of an empty list.
     Task {
         cells: [Line<'static>; 2],
-        tasks: [Option<&'a TaskRow>; 2],
+        slots: [Slot<'a>; 2],
         widths: [usize; 2],
     },
     /// Any other line of the Dependencies section, such as its headings.
@@ -73,7 +74,7 @@ fn stops(lines: &[DetailLine]) -> Vec<Stop> {
         .iter()
         .enumerate()
         .flat_map(|(i, line)| match line {
-            DetailLine::Task { tasks, .. } => [tasks[0].map(|_| (i, 0)), tasks[1].map(|_| (i, 1))],
+            DetailLine::Task { slots, .. } => [0, 1].map(|c| slots[c].is_stop().then_some((i, c))),
             DetailLine::Text(..) => [Some((i, 0)), None],
             DetailLine::Decoration(_) | DetailLine::Dependency(_) => [None, None],
         })
@@ -141,7 +142,7 @@ impl TaskDetails {
         };
         let lines = self.lines(after);
         let found = stops(&lines).into_iter().find(|&(line, column)| match &lines[line] {
-            DetailLine::Task { tasks, .. } => tasks[column].is_some_and(|row| row.key == key),
+            DetailLine::Task { slots, .. } => slots[column].task().is_some_and(|row| row.key == key),
             _ => false,
         });
         if found.is_some() {
@@ -222,7 +223,7 @@ impl TaskDetails {
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match lines.get(self.state.selected()?)? {
-            DetailLine::Task { tasks, .. } => tasks[self.column].map(|row| row.key.clone()),
+            DetailLine::Task { slots, .. } => slots[self.column].task().map(|row| row.key.clone()),
             _ => None,
         }
     }
@@ -257,7 +258,7 @@ impl TaskDetails {
         }
         let index = self.state.offset() + usize::from(position.y - self.body.y);
         let tasks = match self.lines(detail).get(index)? {
-            DetailLine::Task { tasks, .. } => *tasks,
+            DetailLine::Task { slots, .. } => slots.map(Slot::task),
             DetailLine::Dependency(_) => [None, None],
             _ => return None,
         };
@@ -590,11 +591,11 @@ fn dependencies_section(
             DependencyLine::Plain(line) => DetailLine::Dependency(line),
             DependencyLine::Row {
                 cells,
-                tasks,
+                slots,
                 widths,
             } => DetailLine::Task {
                 cells,
-                tasks,
+                slots,
                 widths,
             },
         })

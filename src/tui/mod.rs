@@ -599,13 +599,16 @@ impl Board {
         }
     }
 
-    /// Opens the field under the details cursor: Enter on a related task jumps to it, and on
-    /// the title, description, or criteria edits it.
+    /// Opens the field under the details cursor: Enter on a related task jumps to it, and
+    /// anywhere else edits the field, as on an empty dependency list.
     fn open_here(&mut self) {
-        match self.field_here() {
-            Some(Field::DependsOn | Field::Blocking) => self.jump_to_target(),
-            Some(_) => self.edit_here(),
-            None => {}
+        let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
+        match (self.field_here(), target) {
+            (_, Some(key)) => {
+                self.tasks.select(&key);
+            }
+            (Some(_), None) => self.edit_here(),
+            (None, None) => {}
         }
     }
 
@@ -819,14 +822,6 @@ impl Board {
         }
         self.sync_details();
         command
-    }
-
-    /// Selects the task named by the details row under the cursor, if any.
-    fn jump_to_target(&mut self) {
-        let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
-        if let Some(key) = target {
-            self.tasks.select(&key);
-        }
     }
 
     /// Updates the details cursor to match the task the details panel shows.

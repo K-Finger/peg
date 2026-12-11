@@ -26,15 +26,40 @@ const HEADINGS: [&str; 2] = ["Depends on", "Blocking"];
 /// Columns between the two lists.
 const GAP: usize = 2;
 
+/// [`Slot`] is what one list holds in a row of the section.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Slot<'a> {
+    Task(&'a TaskRow),
+    /// The `None` of an empty list, where the cursor can rest to edit it.
+    Empty,
+    /// Nothing, below the end of a shorter list.
+    Blank,
+}
+
+impl<'a> Slot<'a> {
+    /// Returns the task in the slot, if any.
+    pub fn task(self) -> Option<&'a TaskRow> {
+        match self {
+            Self::Task(task) => Some(task),
+            Self::Empty | Self::Blank => None,
+        }
+    }
+
+    /// Returns whether the details cursor can rest on the slot.
+    pub fn is_stop(self) -> bool {
+        !matches!(self, Self::Blank)
+    }
+}
+
 /// [`DependencyLine`] is one line of the section.
 pub(super) enum DependencyLine<'a> {
     /// A line naming no task, such as a heading.
     Plain(Line<'static>),
-    /// A row of the two lists: each list's cell, the task it names, and the list's width,
-    /// which [`join`] lays the cells out with, what the task depends on first.
+    /// A row of the two lists: each list's cell, what it holds, and the list's width, which
+    /// [`join`] lays the cells out with, what the task depends on first.
     Row {
         cells: [Line<'static>; 2],
-        tasks: [Option<&'a TaskRow>; 2],
+        slots: [Slot<'a>; 2],
         widths: [usize; 2],
     },
 }
@@ -73,19 +98,20 @@ pub(super) fn dependency_lines<'a>(
     // An empty list still takes a row to say so.
     let count = dependencies.len().max(blocking.len()).max(1);
     for r in 0..count {
-        let tasks = lists.map(|list| list.get(r));
-        let cells = [0, 1].map(|i| match tasks[i] {
-            Some(task) => task_row(task, widths[i] as u16, 0),
-            None if r == 0 => Line::from("None").fg(MUTED),
-            None => Line::default(),
+        let slots = lists.map(|list| match list.get(r) {
+            Some(task) => Slot::Task(task),
+            None if r == 0 => Slot::Empty,
+            None => Slot::Blank,
         });
-        lines.push(match tasks {
-            [None, None] => DependencyLine::Plain(join(cells, widths, None)),
-            tasks => DependencyLine::Row {
-                cells,
-                tasks,
-                widths,
-            },
+        let cells = [0, 1].map(|i| match slots[i] {
+            Slot::Task(task) => task_row(task, widths[i] as u16, 0),
+            Slot::Empty => Line::from("None").fg(MUTED),
+            Slot::Blank => Line::default(),
+        });
+        lines.push(DependencyLine::Row {
+            cells,
+            slots,
+            widths,
         });
     }
     lines
