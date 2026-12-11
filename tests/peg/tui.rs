@@ -709,6 +709,7 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let screen = render_board(&mut b, 100, 12);
     let hints = "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete";
     assert!(inner(&screen[1]).starts_with(hints), "{screen:#?}");
+    assert!(inner(&screen[1]).ends_with("b: dependencies"), "{screen:#?}");
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
     let narrow = render_board(&mut b, 80, 12);
     assert!(inner(&narrow[1]).contains("d: delete"), "{narrow:#?}");
