@@ -26,10 +26,21 @@ pub(super) const HEADING: Color = Color::LightBlue;
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
 
+/// [`Field`] is the part of a task the details cursor is on, which `e` edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Title,
+    Description,
+    Criteria,
+    DependsOn,
+    Blocking,
+}
+
 /// [`DetailLine`] holds one display line.
 enum DetailLine<'a> {
     Decoration(Line<'static>),
-    Text(Line<'static>),
+    /// A line the cursor rests on, and the field it shows, if any.
+    Text(Line<'static>, Option<Field>),
     /// A row of the Dependencies section: each list's cell and the task it names, what the
     /// task depends on first, and the first list's width. The cursor rests on each task.
     Task {
@@ -45,36 +56,37 @@ impl DetailLine<'_> {
     /// Draws the line, `highlight` naming the cell of a Dependencies row to mark.
     fn into_line(self, highlight: Option<(usize, Style)>) -> Line<'static> {
         match self {
-            Self::Text(line) | Self::Decoration(line) | Self::Dependency(line) => line,
+            Self::Text(line, _) | Self::Decoration(line) | Self::Dependency(line) => line,
             Self::Task { cells, left, .. } => join(cells, left, highlight),
         }
     }
 }
 
-/// [`Stop`] is a place the details cursor rests: a line, and the list of a Dependencies row,
-/// `0` for what the task depends on and on any other line.
+/// [`Stop`] is a cell of the grid the details cursor moves on: a line, and the list of a
+/// Dependencies row, `0` for what the task depends on and on any other line.
 type Stop = (usize, usize);
 
-/// Returns where the cursor rests in `lines`, in the order it moves: each text line, and in
-/// the Dependencies section what the task depends on, top to bottom, then what it blocks.
+/// Returns the cells of the grid in `lines`, top to bottom and left to right: each text line,
+/// and each task in a Dependencies row.
 fn stops(lines: &[DetailLine]) -> Vec<Stop> {
-    let mut stops = Vec::new();
-    let mut blocking = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        match line {
-            DetailLine::Task { tasks, .. } => {
-                stops.extend(tasks[0].map(|_| (i, 0)));
-                blocking.extend(tasks[1].map(|_| (i, 1)));
-            }
-            DetailLine::Text(_) => {
-                stops.append(&mut blocking);
-                stops.push((i, 0));
-            }
-            DetailLine::Decoration(_) | DetailLine::Dependency(_) => stops.append(&mut blocking),
-        }
-    }
-    stops.append(&mut blocking);
-    stops
+    lines
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| match line {
+            DetailLine::Task { tasks, .. } => [tasks[0].map(|_| (i, 0)), tasks[1].map(|_| (i, 1))],
+            DetailLine::Text(..) => [Some((i, 0)), None],
+            DetailLine::Decoration(_) | DetailLine::Dependency(_) => [None, None],
+        })
+        .flatten()
+        .collect()
+}
+
+/// Returns the cell of `line` in `stops` nearest `column`: that column if the line has it,
+/// else its other one.
+fn on_line(stops: &[Stop], line: usize, column: usize) -> Option<Stop> {
+    let cells: Vec<Stop> = stops.iter().copied().filter(|s| s.0 == line).collect();
+    let same = cells.iter().copied().find(|s| s.1 == column);
+    same.or(cells.first().copied())
 }
 
 /// [`TaskDetails`] is the details panel's cursor and scroll position for one task.
@@ -137,9 +149,9 @@ impl TaskDetails {
         }
     }
 
-    /// Moves the cursor over `detail`'s stops, staying put at either end. With no cursor,
-    /// after scrolling past every stop, it lands on the first stop from the top of the view,
-    /// else the last one above it.
+    /// Moves the cursor up or down `detail`'s grid, keeping its column where the line has
+    /// one, and staying put at either end. With no cursor, after scrolling past every cell, it
+    /// lands on the first cell from the top of the view, else the last one above it.
     pub fn move_cursor(&mut self, motion: Motion, detail: &TaskDetail) {
         let stops = stops(&self.lines(detail));
         let Some(current) = self.state.selected() else {
@@ -148,18 +160,37 @@ impl TaskDetails {
             self.place(target.or_else(|| stops.last()).copied());
             return;
         };
-        // A reload can move the stops; then the cursor moves from the nearest line.
-        let here = stops.iter().position(|&s| s == (current, self.column));
-        let index = match (motion, here) {
-            (Motion::First, _) => Some(0),
-            (Motion::Last, _) => stops.len().checked_sub(1),
-            (Motion::Next, Some(i)) => Some(i + 1),
-            (Motion::Next, None) => stops.iter().position(|s| s.0 > current),
-            (Motion::Previous, Some(i)) => i.checked_sub(1),
-            (Motion::Previous, None) => stops.iter().rposition(|s| s.0 < current),
+        let line = match motion {
+            Motion::Next => stops.iter().map(|s| s.0).find(|&line| line > current),
+            Motion::Previous => stops.iter().map(|s| s.0).rfind(|&line| line < current),
+            Motion::First => stops.first().map(|s| s.0),
+            Motion::Last => stops.last().map(|s| s.0),
         };
-        if let Some(&stop) = index.and_then(|i| stops.get(i)) {
-            self.place(Some(stop));
+        if let Some(line) = line {
+            self.place(on_line(&stops, line, self.column));
+        }
+    }
+
+    /// Moves the cursor to the other list of a Dependencies row, `right` toward what the task
+    /// blocks, staying put where that cell is empty or the line has one cell.
+    pub fn move_column(&mut self, right: bool, detail: &TaskDetail) {
+        let Some(current) = self.state.selected() else {
+            return;
+        };
+        let column = usize::from(right);
+        let stops = stops(&self.lines(detail));
+        if stops.contains(&(current, column)) {
+            self.place(Some((current, column)));
+        }
+    }
+
+    /// Returns the field the cursor is on, which `e` edits.
+    pub fn field(&self, detail: &TaskDetail) -> Option<Field> {
+        match self.lines(detail).get(self.state.selected()?)? {
+            DetailLine::Text(_, field) => *field,
+            DetailLine::Task { .. } if self.column == 1 => Some(Field::Blocking),
+            DetailLine::Task { .. } => Some(Field::DependsOn),
+            _ => None,
         }
     }
 
@@ -423,12 +454,12 @@ fn assemble<'a>(
         top_line(&detail.row, detail.priority, width),
         DetailLine::Decoration(Line::default()),
     ];
-    lines.extend(title);
+    lines.extend(tagged(title, Field::Title));
     let mut starts = [0; 2];
     let sections = [
-        (Some(0), description),
+        (Some(0), tagged(description, Field::Description)),
         (None, dependencies_section(detail, width, links)),
-        (Some(1), criteria),
+        (Some(1), tagged(criteria, Field::Criteria)),
     ];
     for (box_index, section) in sections {
         if section.is_empty() {
@@ -441,6 +472,17 @@ fn assemble<'a>(
         lines.extend(section);
     }
     (lines, starts)
+}
+
+/// Marks the text lines of `lines` as showing `field`.
+fn tagged(lines: Vec<DetailLine<'_>>, field: Field) -> Vec<DetailLine<'_>> {
+    lines
+        .into_iter()
+        .map(|line| match line {
+            DetailLine::Text(line, _) => DetailLine::Text(line, Some(field)),
+            other => other,
+        })
+        .collect()
 }
 
 /// Columns of text a box holds in a panel `width` columns wide: border and padding take two
@@ -474,12 +516,15 @@ fn boxed(
     let mut lines = vec![DetailLine::Decoration(top)];
     lines.extend(rows.into_iter().map(|row| {
         let gap = room.saturating_sub(row.width());
-        DetailLine::Text(Line::from(vec![
-            border("│ ".into()),
-            Span::styled(row, text),
-            Span::raw(format!("{} ", " ".repeat(gap))),
-            border("│".into()),
-        ]))
+        DetailLine::Text(
+            Line::from(vec![
+                border("│ ".into()),
+                Span::styled(row, text),
+                Span::raw(format!("{} ", " ".repeat(gap))),
+                border("│".into()),
+            ]),
+            None,
+        )
     }));
     lines.push(DetailLine::Decoration(Line::from(border(format!(
         "╰{}╯",
@@ -528,7 +573,7 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
             None => name.fg(Color::DarkGray),
         });
     }
-    DetailLine::Text(Line::from(line))
+    DetailLine::Text(Line::from(line), None)
 }
 
 /// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,

@@ -30,7 +30,7 @@ use crate::editor::TaskText;
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
 use activity::Activity;
 use prompt::{Answer, Prompt};
-use task_details::{Editing, TaskDetail, TaskDetails};
+use task_details::{Editing, Field, TaskDetail, TaskDetails};
 use task_list::TaskList;
 use text_area::TextArea;
 use view::{ActivityEntry, BoardData};
@@ -491,10 +491,12 @@ impl Board {
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
     /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
-    /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
-    /// details Dependencies row jumps to that task. In either panel, `n` opens a prompt for a new
-    /// Backlog task, `r` renames the selected task, `p` asks for its new priority, `s` for its
-    /// new status, and `b` starts editing its dependencies, which then takes every key.
+    /// toggles a task section, and `d` asks to delete the task under the cursor. The details
+    /// panel is a grid: `h`/`l` move between its Depends on and Blocking lists, `e` edits the
+    /// field under the cursor, and Enter does too, or on a related task jumps to it. In either
+    /// panel, `n` opens a prompt for a new Backlog task, `r` renames the selected task, `p`
+    /// asks for its new priority, `s` for its new status, `e` edits its description and
+    /// criteria, and `b` starts editing its dependencies, which then takes every key.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
@@ -526,7 +528,7 @@ impl Board {
             KeyCode::Char('3') if self.shows(Focus::Activity) => self.focus = Focus::Activity,
             KeyCode::Char('n') => self.open_new_task(),
             KeyCode::Char('r') => self.open_rename(),
-            KeyCode::Char('e') => self.open_text_edit(),
+            KeyCode::Char('e') => self.edit_here(),
             KeyCode::Char('E') => {
                 let row = self.tasks.selected()?;
                 return Some(Command::OpenEditor {
@@ -535,7 +537,7 @@ impl Board {
             }
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
-            KeyCode::Char('b') => self.open_link(),
+            KeyCode::Char('b') => self.open_link(false),
             code => match (self.focus, Motion::from_key(code)) {
                 (focus, Some(motion)) => self.move_cursor(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
@@ -546,11 +548,12 @@ impl Board {
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
                 },
-                (Focus::Details, None) => {
-                    if code == KeyCode::Enter {
-                        self.jump_to_target();
-                    }
-                }
+                (Focus::Details, None) => match code {
+                    KeyCode::Enter => self.open_here(),
+                    KeyCode::Char('h') | KeyCode::Left => self.move_column(false),
+                    KeyCode::Char('l') | KeyCode::Right => self.move_column(true),
+                    _ => {}
+                },
                 (Focus::Activity, None) => {}
             },
         }
@@ -564,16 +567,53 @@ impl Board {
         self.input = Some(Prompt::new_task());
     }
 
-    /// Starts editing the selected task's description and criteria in the details panel. A
-    /// section header has no task to edit.
-    fn open_text_edit(&mut self) {
+    /// Starts editing the selected task's description and criteria in the details panel, in
+    /// box `focused`, `0` for the description. A section header has no task to edit.
+    fn open_text_edit(&mut self, focused: usize) {
         let Some(detail) = find_detail(&self.data, &self.tasks) else {
             return;
         };
-        self.editing = Some(InPlace::Text(TextEdit::new(
-            detail.row.key.clone(),
-            task_text(detail),
-        )));
+        let mut edit = TextEdit::new(detail.row.key.clone(), task_text(detail));
+        edit.focused = focused;
+        self.editing = Some(InPlace::Text(edit));
+    }
+
+    /// Returns the field under the details cursor while the details panel has focus.
+    fn field_here(&self) -> Option<Field> {
+        let detail = find_detail(&self.data, &self.tasks)?;
+        (self.focus == Focus::Details)
+            .then(|| self.details.field(detail))
+            .flatten()
+    }
+
+    /// Edits the field under the details cursor: the title in place, the description or
+    /// criteria in their boxes, or what the task depends on or blocks. Anywhere else `e`
+    /// edits the description and criteria.
+    fn edit_here(&mut self) {
+        match self.field_here() {
+            Some(Field::Title) => self.open_rename(),
+            Some(Field::Criteria) => self.open_text_edit(1),
+            Some(Field::DependsOn) => self.open_link(false),
+            Some(Field::Blocking) => self.open_link(true),
+            Some(Field::Description) | None => self.open_text_edit(0),
+        }
+    }
+
+    /// Opens the field under the details cursor: Enter on a related task jumps to it, and on
+    /// the title, description, or criteria edits it.
+    fn open_here(&mut self) {
+        match self.field_here() {
+            Some(Field::DependsOn | Field::Blocking) => self.jump_to_target(),
+            Some(_) => self.edit_here(),
+            None => {}
+        }
+    }
+
+    /// Moves the details cursor to the other list of a Dependencies row.
+    fn move_column(&mut self, right: bool) {
+        if let Some(detail) = find_detail(&self.data, &self.tasks) {
+            self.details.move_column(right, detail);
+        }
     }
 
     /// Applies a key to the text being edited. Ctrl+S saves both boxes, Esc leaves and first
@@ -691,15 +731,15 @@ impl Board {
         self.input = Some(Prompt::confirm(label, Answer::Apply(command)));
     }
 
-    /// Starts editing the selected task's dependencies, first what it depends on, by picking
-    /// tasks in the tasks panel. A section header has no task to link.
-    fn open_link(&mut self) {
+    /// Starts editing what the selected task depends on, or with `blocking` what it blocks, by
+    /// picking tasks in the tasks panel. A section header has no task to link.
+    fn open_link(&mut self, blocking: bool) {
         let Some(row) = self.tasks.selected() else {
             return;
         };
         self.link = Some(Link {
             key: row.key.clone(),
-            blocking: false,
+            blocking,
             return_to: self.focus,
         });
         self.focus = Focus::Tasks;

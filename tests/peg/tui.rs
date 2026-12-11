@@ -630,14 +630,14 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
 }
 
 #[test]
-fn the_details_cursor_visits_what_the_task_depends_on_then_what_it_blocks() {
+fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready), row(3, BoardStatus::Ready)];
     one.blocking = vec![row(4, BoardStatus::Ready)];
     let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
     let mut b = Board::new(std::iter::once(one).chain(others).collect());
     render_board(&mut b, 100, 18);
-    // After the top line and the title come #2 and #3, then #4 beside #2.
+    // After the top line and the title come #2 and #3, with #4 beside #2.
     let cell_bg = |b: &mut Board, label: &str| {
         let buffer = draw(100, 18, |f| b.draw(f));
         let screen = lines(&buffer);
@@ -652,11 +652,65 @@ fn the_details_cursor_visits_what_the_task_depends_on_then_what_it_blocks() {
     assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
-    press(&mut b, "j");
+    press(&mut b, "l");
+    assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24), "nothing beside #3");
+    press(&mut b, "kl");
     assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
     assert_ne!(cell_bg(&mut b, "#2 "), Color::Indexed(24), "only its cell is marked");
     press_enter(&mut b);
     assert_eq!(selected_key(&b), Some("#4"));
+}
+
+#[test]
+fn e_in_details_edits_the_field_under_the_cursor() {
+    let mut d = detail(row(1, BoardStatus::Ready));
+    d.description = Some("Desc".into());
+    d.acceptance_criteria = Some("Crit".into());
+    let mut b = Board::new(vec![d]);
+    render_board(&mut b, 100, 18);
+    // The cursor moves from the top line to the title, then the description and criteria.
+    press(&mut b, "2je");
+    assert!(renaming(&render_board(&mut b, 100, 18)), "e on the title renames");
+    press_code(&mut b, KeyCode::Esc);
+    press_enter(&mut b);
+    assert!(renaming(&render_board(&mut b, 100, 18)), "Enter on the title too");
+    press_code(&mut b, KeyCode::Esc);
+    assert_eq!(b.focus(), Focus::Details);
+
+    press(&mut b, "Ge!");
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let Some(Command::EditTask {
+        edit: TaskEdit::Text { edited, .. },
+        ..
+    }) = b.handle_key(save)
+    else {
+        panic!("Ctrl+S saves the criteria");
+    };
+    assert_eq!(edited.description.as_deref(), Some("Desc"));
+    assert!(
+        edited.acceptance_criteria.as_deref().unwrap_or_default().contains('!'),
+        "e on the criteria types into them: {edited:?}"
+    );
+}
+
+#[test]
+fn e_on_a_blocked_task_edits_what_the_task_is_blocking() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.blocking = vec![row(2, BoardStatus::Blocked)];
+    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Blocked))]);
+    render_board(&mut b, 100, 18);
+    // Down past the title lands on #2, the only task in the Dependencies row.
+    press(&mut b, "2jje");
+    assert_eq!(b.focus(), Focus::Tasks, "picking in the tasks panel");
+    // #2 is two lines down, past the Blocked header, and already blocked by #1.
+    press(&mut b, "jj");
+    assert_eq!(
+        press_enter(&mut b),
+        Some(Command::Unlink {
+            key: "#2".into(),
+            depends_on: "#1".into(),
+        })
+    );
 }
 
 #[test]
