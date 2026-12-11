@@ -102,10 +102,7 @@ pub struct TaskDetails {
     page: usize,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
-    /// The dependency list being edited, `true` for blocking, which shows the Dependencies
-    /// section even with nothing in it.
-    links: Option<bool>,
-    /// Inside of the panel at its last render, which `dependency_side_at` maps clicks in.
+    /// Inside of the panel at its last render, which `dependency_task_at` maps clicks in.
     body: Rect,
     /// The list of the Dependencies row the cursor is on, `0` on any other line.
     column: usize,
@@ -230,18 +227,6 @@ impl TaskDetails {
         }
     }
 
-    /// Shows the Dependencies section with the list `side` being edited, `true` for blocking,
-    /// or as usual when `None`.
-    pub fn edit_links(&mut self, side: Option<bool>) {
-        self.links = side;
-    }
-
-    /// Returns which of `detail`'s dependency lists `position` is over, `true` for blocking
-    /// in the right half of the panel, or `None` off the Dependencies section.
-    pub fn dependency_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
-        self.dependency_at(detail, position).map(|(side, _)| side)
-    }
-
     /// Returns the key of the task in `detail`'s dependency lists at `position`, if any.
     pub fn dependency_task_at(&self, detail: &TaskDetail, position: Position) -> Option<String> {
         let (side, tasks) = self.dependency_at(detail, position)?;
@@ -322,7 +307,7 @@ impl TaskDetails {
                 let layout = title.layout(box_room(width), page);
                 let rows = title_box(layout.rows, width, Some(FOCUS));
                 let boxes = shown_boxes(detail, width);
-                let (lines, _) = assemble(detail, width, rows, boxes, self.links);
+                let (lines, _) = assemble(detail, width, rows, boxes);
                 // The title's text starts after the ID and status, a blank line, and the box's
                 // top border, and its border and padding come before the text.
                 (
@@ -340,7 +325,7 @@ impl TaskDetails {
                     boxed(BOX_TITLES[i], layout.rows, width, color, Style::new())
                 });
                 let title = shown_title(detail, width);
-                let (lines, starts) = assemble(detail, width, title, boxes, self.links);
+                let (lines, starts) = assemble(detail, width, title, boxes);
                 // The box's text starts on the line after its top border, and its border and
                 // padding come before the text.
                 (lines, starts[focused] + 1 + row, 2 + column)
@@ -358,7 +343,7 @@ impl TaskDetails {
 
     /// Lays out task details using the panel's last rendered width.
     fn lines<'a>(&self, detail: &'a TaskDetail) -> Vec<DetailLine<'a>> {
-        build_lines(detail, self.width.max(1), self.links)
+        build_lines(detail, self.width.max(1))
     }
 }
 
@@ -403,11 +388,10 @@ pub enum Editing<'a> {
 /// Titles of the boxes holding a task's text, description first.
 const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
-/// Lays out the whole panel for an inner width of `width` columns, the dependency list
-/// `links` being edited.
-fn build_lines(detail: &TaskDetail, width: u16, links: Option<bool>) -> Vec<DetailLine<'_>> {
+/// Lays out the whole panel for an inner width of `width` columns.
+fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
     let title = shown_title(detail, width);
-    assemble(detail, width, title, shown_boxes(detail, width), links).0
+    assemble(detail, width, title, shown_boxes(detail, width)).0
 }
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
@@ -449,15 +433,13 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
 const TITLE_START: usize = 2;
 
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
-/// Dependencies section with the list `links` being edited, and the criteria box, a blank
-/// line before each, skipping any that is empty. Returns the lines and the index of each
-/// box's top border.
+/// Dependencies section, and the criteria box, a blank line before each, skipping any that
+/// is empty. Returns the lines and the index of each box's top border.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
     title: Vec<DetailLine<'a>>,
     [description, criteria]: [Vec<DetailLine<'a>>; 2],
-    links: Option<bool>,
 ) -> (Vec<DetailLine<'a>>, [usize; 2]) {
     let mut lines = vec![
         top_line(&detail.row, detail.priority, width),
@@ -467,7 +449,7 @@ fn assemble<'a>(
     let mut starts = [0; 2];
     let sections = [
         (Some(0), tagged(description, Field::Description)),
-        (None, dependencies_section(detail, width, links)),
+        (None, dependencies_section(detail, width)),
         (Some(1), tagged(criteria, Field::Criteria)),
     ];
     for (box_index, section) in sections {
@@ -586,13 +568,9 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
 }
 
 /// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,
-/// each task a stop for the cursor, and `links` the list being edited.
-fn dependencies_section(
-    detail: &TaskDetail,
-    width: u16,
-    links: Option<bool>,
-) -> Vec<DetailLine<'_>> {
-    dependency_lines(&detail.dependencies, &detail.blocking, width, links)
+/// each task a stop for the cursor.
+fn dependencies_section(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
+    dependency_lines(&detail.dependencies, &detail.blocking, width)
         .into_iter()
         .map(|dependency| match dependency {
             DependencyLine::Plain(line) => DetailLine::Dependency(line),

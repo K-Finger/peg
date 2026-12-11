@@ -18,10 +18,6 @@ use crate::task::model::{BoardStatus, Priority};
 pub const FOCUS: Color = Color::Indexed(208);
 /// Background of the selected row.
 pub const SELECTED: Color = Color::Indexed(24);
-/// Background of a task linked to the task whose links are being edited.
-pub const MARKED: Color = Color::Blue;
-/// Background of the selected row while it is [`MARKED`].
-pub const MARKED_SELECTED: Color = Color::LightBlue;
 /// Grey of finished rows, assignees, and other secondary text.
 pub const MUTED: Color = Color::DarkGray;
 /// Width of the ID column, enough for `#1234`.

@@ -716,43 +716,6 @@ fn enter_in_details_edits_the_field_under_the_cursor() {
 }
 
 #[test]
-fn enter_on_an_empty_blocking_list_edits_it() {
-    let mut one = detail(row(1, BoardStatus::Ready));
-    one.dependencies = vec![row(2, BoardStatus::Ready)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
-    render_board(&mut b, 100, 24);
-    // Down past the title, description, and headings to #2, then right onto the Blocking
-    // list's None.
-    press(&mut b, "2jjjjl");
-    press_enter(&mut b);
-    assert_eq!(b.focus(), Focus::Tasks, "Enter starts picking");
-    // #2 is the next line; picking it now makes it blocked by #1.
-    press(&mut b, "j");
-    assert_eq!(press_enter(&mut b), link("#2", "#1"));
-}
-
-#[test]
-fn enter_on_the_blocking_heading_edits_what_the_task_is_blocking() {
-    let mut one = detail(row(1, BoardStatus::Ready));
-    one.blocking = vec![row(2, BoardStatus::Blocked)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Blocked))]);
-    render_board(&mut b, 100, 24);
-    // Down past the title and description to the lists' headings, then right to Blocking.
-    press(&mut b, "2jjjl");
-    press_enter(&mut b);
-    assert_eq!(b.focus(), Focus::Tasks, "picking in the tasks panel");
-    // #2 is two lines down, past the Blocked header, and already blocked by #1.
-    press(&mut b, "jj");
-    assert_eq!(
-        press_enter(&mut b),
-        Some(Command::Unlink {
-            key: "#2".into(),
-            depends_on: "#1".into(),
-        })
-    );
-}
-
-#[test]
 fn update_keeps_the_selected_task_and_details_cursor() {
     let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     render_board(&mut b, 100, 12);
@@ -1059,127 +1022,79 @@ fn task_line(screen: &[String], label: &str) -> usize {
         .unwrap_or_else(|| panic!("no {label}: {screen:#?}"))
 }
 
-#[test]
-fn enter_on_the_depends_on_heading_edits_it_and_each_pick_links() {
-    let mut b = three_section_board();
-    start_depends_on(&mut b);
-    assert_eq!(b.focus(), Focus::Tasks);
-    let screen = render_board(&mut b, 100, 12);
-    assert!(inner(&screen[1]).starts_with("n: new"), "the header keeps its shortcuts");
-    // #2 is two lines down, past the Ready header.
-    press(&mut b, "jj");
-    assert_eq!(press_enter(&mut b), link("#1", "#2"));
-    // Still editing, and the details panel keeps showing #1 with the cursor on #2.
-    let screen = render_board(&mut b, 100, 12);
-    assert!(details_part(&screen[4]).contains("#1 In Progress"), "{screen:#?}");
-    press(&mut b, "jj");
-    assert_eq!(press_code(&mut b, KeyCode::Char(' ')), link("#1", "#3"));
-    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
-    assert_eq!(selected_key(&b), Some("#1"));
-    assert_eq!(b.focus(), Focus::Details, "back to the panel editing started from");
-    assert!(!b.should_quit(), "Esc ends editing rather than quitting");
+fn unlink(key: &str, depends_on: &str) -> Option<Command> {
+    Some(Command::Unlink {
+        key: key.into(),
+        depends_on: depends_on.into(),
+    })
 }
 
-#[test]
-fn esc_returns_to_the_details_panel_when_editing_started_there() {
-    let mut b = three_section_board();
-    start_depends_on(&mut b);
-    press(&mut b, "jj");
-    assert_eq!(b.focus(), Focus::Tasks, "editing picks in the tasks panel");
-    press_code(&mut b, KeyCode::Esc);
-    assert_eq!(selected_key(&b), Some("#1"));
-    assert_eq!(b.focus(), Focus::Details);
-}
-
-#[test]
-fn tab_while_editing_dependencies_switches_to_what_the_task_is_blocking() {
-    let mut b = three_section_board();
-    start_depends_on(&mut b);
-    press(&mut b, "jj");
-    press_code(&mut b, KeyCode::Tab);
-    assert_eq!(press_enter(&mut b), link("#2", "#1"));
-    press_code(&mut b, KeyCode::Tab);
-    assert_eq!(press_enter(&mut b), link("#1", "#2"));
-}
-
-#[test]
-fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
+/// #1, depending on #2, beside #2 and #3, all Ready.
+fn picker_board() -> Board {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
-    render_board(&mut b, 100, 12);
-    start_depends_on(&mut b);
-    let buffer = draw(100, 12, |f| b.draw(f));
-    let screen = lines(&buffer);
-    let y = task_line(&screen, "#2");
-    let x = char_column(&screen[y], "#2") as u16;
-    assert_eq!(buffer[(x, y as u16)].bg, Color::Blue, "{screen:#?}");
-    // The edited task itself and headers are no pick.
-    assert_eq!(press_enter(&mut b), None);
-    press(&mut b, "j");
-    let buffer = draw(100, 12, |f| b.draw(f));
-    assert_eq!(buffer[(x, y as u16)].bg, Color::LightBlue, "the cursor on a linked task");
-    assert_eq!(
-        press_enter(&mut b),
-        Some(Command::Unlink {
-            key: "#1".into(),
-            depends_on: "#2".into(),
-        })
-    );
-}
-
-#[test]
-fn clicking_tasks_while_editing_dependencies_links_them() {
-    let mut b = three_section_board();
-    start_depends_on(&mut b);
-    let screen = render_board(&mut b, 100, 12);
-    let task = task_line(&screen, "#3");
-    assert_eq!(click(&mut b, 6, task), link("#1", "#3"));
-    assert_eq!(selected_key(&b), Some("#3"));
-    let screen = render_board(&mut b, 100, 12);
-    assert!(details_part(&screen[4]).contains("#1 In Progress"), "{screen:#?}");
-}
-
-#[test]
-fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
-    let mut b = three_section_board();
+    let others = (2..=3).map(|n| detail(row(n, BoardStatus::Ready)));
+    let mut b = Board::new(std::iter::once(one).chain(others).collect());
     render_board(&mut b, 100, 24);
-    start_depends_on(&mut b);
-    let buffer = draw(100, 24, |f| b.draw(f));
-    let screen = lines(&buffer);
-    let title = screen
-        .iter()
-        .position(|l| l.contains("─ Dependencies"))
-        .unwrap_or_else(|| panic!("{screen:#?}"));
-    let headings = title + 2;
-    // 38 columns inside make two lists of 18 with a gap of 2 between them.
-    let rows: Vec<&str> = screen[headings..headings + 2]
-        .iter()
-        .map(|l| details_part(l).trim_matches([' ', '│']))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            "Depends on          Blocking",
-            "None                None"
-        ]
-    );
-    // The title and the list being edited take the focus color.
-    let focus = |text: &str, y: usize| {
-        let x = char_column(&screen[y], text) as u16;
-        buffer[(x, y as u16)].fg == Color::Indexed(208)
-    };
-    assert!(focus("Dependencies", title));
-    assert!(focus("Depends on", headings));
-    assert!(!focus("Blocking", headings));
+    b
+}
 
-    // A click on the Blocking list edits what the task is blocking.
-    assert_eq!(click(&mut b, 90, headings), None);
-    let buffer = draw(100, 24, |f| b.draw(f));
-    let x = char_column(&screen[headings], "Blocking") as u16;
-    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
-    let row = task_line(&screen, "#2");
-    assert_eq!(click(&mut b, 6, row), link("#2", "#1"));
+#[test]
+fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
+    let mut b = picker_board();
+    start_depends_on(&mut b);
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(screen.contains(" #1 depends on "), "{screen}");
+    assert!(screen.contains("[x] #2"), "{screen}");
+    assert!(screen.contains("[ ] #3"), "{screen}");
+    assert!(!screen.contains("] #1 "), "the task itself is left out: {screen}");
+    // The cursor starts on #2, which is linked, so Enter unlinks it.
+    assert_eq!(press_enter(&mut b), unlink("#1", "#2"));
+    press_code(&mut b, KeyCode::Down);
+    assert_eq!(press_enter(&mut b), link("#1", "#3"));
+
+    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(!screen.contains(" #1 depends on "), "closed: {screen}");
+    assert_eq!(b.focus(), Focus::Details);
+    assert!(!b.should_quit(), "Esc closes the picker rather than quitting");
+}
+
+#[test]
+fn typing_in_the_picker_filters_tasks_by_id_or_title() {
+    let mut b = picker_board();
+    start_depends_on(&mut b);
+    press(&mut b, "task 3");
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(screen.contains("[ ] #3"), "{screen}");
+    assert!(!screen.contains("[x] #2"), "{screen}");
+    assert_eq!(press_enter(&mut b), link("#1", "#3"));
+}
+
+#[test]
+fn tab_in_the_picker_switches_to_blocking_and_greys_tasks_that_would_loop() {
+    let mut b = picker_board();
+    start_depends_on(&mut b);
+    press_code(&mut b, KeyCode::Tab);
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(screen.contains(" #1 is blocking "), "{screen}");
+    // #1 depends on #2, so #2 depending on #1 would close a loop.
+    assert!(screen.contains("[-] #2"), "{screen}");
+    assert_eq!(press_enter(&mut b), None, "a loop cannot be picked");
+    press_code(&mut b, KeyCode::Down);
+    assert_eq!(press_enter(&mut b), link("#3", "#1"));
+}
+
+#[test]
+fn clicking_a_task_in_the_picker_toggles_it() {
+    let mut b = picker_board();
+    start_depends_on(&mut b);
+    let screen = render_board(&mut b, 100, 24);
+    let y = screen
+        .iter()
+        .position(|l| l.contains("[ ] #3"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert_eq!(click(&mut b, char_column(&screen[y], "[ ] #3"), y), link("#1", "#3"));
 }
 
 #[test]

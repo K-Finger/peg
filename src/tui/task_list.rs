@@ -3,13 +3,13 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListState;
 
 use super::Motion;
 use super::widgets::{
-    MARKED, MARKED_SELECTED, SELECTED, panel, render_rows, status_color, status_label, task_row,
+    SELECTED, panel, render_rows, status_color, status_label, task_row,
 };
 use crate::task::model::BoardStatus;
 
@@ -51,8 +51,6 @@ impl Section {
 pub struct TaskList {
     sections: Vec<Section>,
     state: ListState,
-    /// Keys of the tasks drawn in [`MARKED`] blue, as while editing a task's links.
-    marked: Vec<String>,
     /// Inside of the panel at its last render, which `click` maps clicks in.
     body: Rect,
 }
@@ -69,7 +67,6 @@ impl TaskList {
         Self {
             sections,
             state: ListState::default().with_selected(Some(cursor)),
-            marked: Vec::new(),
             body: Rect::default(),
         }
     }
@@ -124,9 +121,9 @@ impl TaskList {
         }));
     }
 
-    /// Draws the tasks with keys in `keys` in [`MARKED`] blue from the next render on.
-    pub fn mark(&mut self, keys: Vec<String>) {
-        self.marked = keys;
+    /// Returns every task in display order, those in collapsed sections included.
+    pub fn rows(&self) -> impl Iterator<Item = &TaskRow> {
+        self.sections.iter().flat_map(|section| &section.rows)
     }
 
     /// Moves the cursor to the line drawn at `position`. Returns false when that is no line
@@ -159,34 +156,20 @@ impl TaskList {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.body = body;
-        let is_marked = |row: &TaskRow| self.marked.contains(&row.key);
-        let cursor = if self.selected().is_some_and(is_marked) {
-            MARKED_SELECTED
-        } else {
-            SELECTED
-        };
 
         render_rows(
             frame,
             body,
             &mut self.state,
             height(&self.sections),
-            Style::new().bg(cursor),
+            Style::new().bg(SELECTED),
             |range| {
                 range.filter_map(|index| {
                     let (s, line) = entry_at(&self.sections, index)?;
                     let section = &self.sections[s];
                     Some(match line {
                         0 => section_header(section),
-                        _ => {
-                            let row = &section.rows[line - 1];
-                            let line = task_row(row, body.width, ROW_INDENT);
-                            if is_marked(row) {
-                                line.bg(MARKED)
-                            } else {
-                                line
-                            }
-                        }
+                        _ => task_row(&section.rows[line - 1], body.width, ROW_INDENT),
                     })
                 })
             },

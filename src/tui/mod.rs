@@ -4,6 +4,7 @@
 mod activity;
 mod dependencies;
 mod header;
+mod picker;
 mod prompt;
 mod runtime;
 pub mod task_details;
@@ -29,11 +30,12 @@ use ratatui::text::Line;
 use crate::editor::TaskText;
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
 use activity::Activity;
+use picker::{Picker, Step};
 use prompt::{Answer, Prompt};
 use task_details::{Editing, Field, TaskDetail, TaskDetails};
 use task_list::TaskList;
 use text_area::TextArea;
-use view::{ActivityEntry, BoardData};
+use view::{ActivityEntry, BoardData, TaskRow};
 use widgets::status_label;
 
 /// Width percentage of the tasks panel. The details panel takes the rest.
@@ -192,42 +194,6 @@ impl TextEdit {
     }
 }
 
-/// [`Link`] is the task whose links are being edited, by picking tasks in the tasks panel.
-struct Link {
-    key: String,
-    /// Whether the picked tasks are the ones this task is blocking, rather than depends on.
-    blocking: bool,
-    /// The panel focused before editing began, which Esc returns to.
-    return_to: Focus,
-}
-
-impl Link {
-    /// Returns the keys of the tasks on the edited side of `detail`, this task's details.
-    fn linked(&self, detail: &TaskDetail) -> Vec<String> {
-        let side = if self.blocking {
-            &detail.blocking
-        } else {
-            &detail.dependencies
-        };
-        side.iter().map(|row| row.key.clone()).collect()
-    }
-
-    /// Returns the command adding the link to the task with key `picked`, or removing it
-    /// when `linked`.
-    fn toggle(&self, picked: String, linked: bool) -> Command {
-        let (key, depends_on) = if self.blocking {
-            (picked, self.key.clone())
-        } else {
-            (self.key.clone(), picked)
-        };
-        if linked {
-            Command::Unlink { key, depends_on }
-        } else {
-            Command::Link { key, depends_on }
-        }
-    }
-}
-
 /// [`Board`] is the whole TUI state.
 pub struct Board {
     pub tasks: TaskList,
@@ -241,9 +207,9 @@ pub struct Board {
     input: Option<Prompt>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
     editing: Option<InPlace>,
-    /// The task whose links are being edited, which the details panel keeps showing while
-    /// the tasks panel picks the tasks to link.
-    link: Option<Link>,
+    /// The open checklist of what a task depends on or blocks, which takes every key the
+    /// prompt and text editing do not.
+    picker: Option<Picker>,
     /// Bounds of each panel from the last draw, which route wheel events. A hidden panel's
     /// bounds are empty.
     panes: Vec<(Focus, Rect)>,
@@ -264,7 +230,7 @@ impl Board {
             pending: None,
             input: None,
             editing: None,
-            link: None,
+            picker: None,
             panes: Vec::new(),
             error: None,
             quit: false,
@@ -276,11 +242,11 @@ impl Board {
     /// Swaps in reloaded data, keeping the selection, collapsed sections, and details cursor.
     /// A details cursor on a task row follows that row if the reload moved it.
     pub fn update(&mut self, data: Vec<TaskDetail>) {
-        let before = shown_detail(&self.data, &self.tasks, self.link.as_ref());
+        let before = find_detail(&self.data, &self.tasks);
         self.tasks
             .set_rows(data.iter().map(|d| d.row.clone()).collect());
         let data = index_details(data);
-        let after = shown_detail(&data, &self.tasks, self.link.as_ref());
+        let after = find_detail(&data, &self.tasks);
         if let (Some(before), Some(after)) = (before, after)
             && before.row.key == after.row.key
         {
@@ -338,7 +304,7 @@ impl Board {
             MouseEventKind::Down(MouseButton::Left) => return self.click(pointer),
             _ => return None,
         };
-        if self.input.is_some() {
+        if self.input.is_some() || self.picker.is_some() {
             return None;
         }
         if let Some(editing) = &mut self.editing {
@@ -365,8 +331,7 @@ impl Board {
         match panel {
             Focus::Tasks => self.tasks.move_cursor(motion),
             Focus::Details => {
-                let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
-                if let Some(detail) = detail {
+                if let Some(detail) = find_detail(&self.data, &self.tasks) {
                     self.details.move_cursor(motion, detail);
                 }
             }
@@ -380,8 +345,7 @@ impl Board {
     fn scroll(&mut self, panel: Focus, motion: Motion) {
         match panel {
             Focus::Details => {
-                let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
-                if let Some(detail) = detail {
+                if let Some(detail) = find_detail(&self.data, &self.tasks) {
                     self.details.scroll(motion, detail);
                 }
             }
@@ -445,17 +409,18 @@ impl Board {
             self.focus = Focus::Tasks;
         }
         let editing = self.editing.is_some();
-        let linked = self.linked_keys();
-        self.tasks.mark(linked);
         self.tasks
             .render(frame, left, self.focus == Focus::Tasks && !editing);
         if editing {
             self.draw_editing(frame, right);
         } else {
-            let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
-            self.details.edit_links(self.link.as_ref().map(|link| link.blocking));
+            let detail = find_detail(&self.data, &self.tasks);
             self.details
                 .render(frame, right, detail, self.focus == Focus::Details);
+        }
+        if let Some(picker) = &mut self.picker {
+            let rows: Vec<&TaskRow> = self.tasks.rows().collect();
+            picker.render(frame, frame.area(), &rows, &self.data);
         }
         if let Some(prompt) = &mut self.input {
             prompt.render(frame, frame.area());
@@ -517,8 +482,10 @@ impl Board {
             Some(InPlace::Text(_)) => return self.handle_editing_key(key),
             None => {}
         }
-        if self.link.is_some() {
-            return self.handle_link_key(key);
+        if let Some(picker) = &mut self.picker {
+            let rows: Vec<&TaskRow> = self.tasks.rows().collect();
+            let step = picker.handle_key(key, &rows, &self.data);
+            return self.finish(step);
         }
         let chord = self.pending.take();
         match key.code {
@@ -728,113 +695,53 @@ impl Board {
         self.input = Some(Prompt::confirm(label, Answer::Apply(command)));
     }
 
-    /// Starts editing what the selected task depends on, or with `blocking` what it blocks, by
-    /// picking tasks in the tasks panel. A section header has no task to link.
+    /// Opens the checklist of what the selected task depends on, or with `blocking` what it
+    /// blocks. A section header has no task to link.
     fn open_link(&mut self, blocking: bool) {
-        let Some(row) = self.tasks.selected() else {
-            return;
-        };
-        self.link = Some(Link {
-            key: row.key.clone(),
-            blocking,
-            return_to: self.focus,
-        });
-        self.focus = Focus::Tasks;
+        self.picker = find_detail(&self.data, &self.tasks).map(|d| Picker::new(d, blocking));
     }
 
-    /// Applies a key while editing links: motions move the tasks cursor, Enter or Space
-    /// links or unlinks the task under it, Tab switches between depends on and blocking, and
-    /// Esc stops, returning to the edited task and the panel focused before editing began.
-    fn handle_link_key(&mut self, key: KeyEvent) -> Option<Command> {
-        let link = self.link.as_mut()?;
-        let mut command = None;
-        match key.code {
-            KeyCode::Tab | KeyCode::BackTab => link.blocking = !link.blocking,
-            KeyCode::Enter | KeyCode::Char(' ') => command = self.toggle_link(),
-            KeyCode::Esc => {
-                let link = self.link.take()?;
-                self.tasks.select(&link.key);
-                self.focus = link.return_to;
+    /// Carries out what the picker asked: closes it or passes on its change.
+    fn finish(&mut self, step: Step) -> Option<Command> {
+        match step {
+            Step::Stay => None,
+            Step::Done => {
+                self.picker = None;
+                None
             }
-            code => {
-                if let Some(motion) = Motion::from_key(code) {
-                    self.tasks.move_cursor(motion);
-                }
-            }
+            Step::Apply(command) => Some(command),
         }
-        self.sync_details();
-        command
     }
 
-    /// Returns the command linking the edited task to the task under the tasks cursor, or
-    /// unlinking it when already linked. The edited task itself and headers are no pick.
-    fn toggle_link(&self) -> Option<Command> {
-        let link = self.link.as_ref()?;
-        let picked = self.tasks.selected().filter(|row| row.key != link.key)?;
-        let linked = self
-            .data
-            .get(&link.key)
-            .is_some_and(|detail| link.linked(detail).contains(&picked.key));
-        Some(link.toggle(picked.key.clone(), linked))
-    }
-
-    /// Returns the keys of the tasks linked on the side being edited, which the tasks panel
-    /// draws blue, or none while no links are edited.
-    fn linked_keys(&self) -> Vec<String> {
-        self.link
-            .as_ref()
-            .and_then(|link| Some(link.linked(self.data.get(&link.key)?)))
-            .unwrap_or_default()
-    }
-
-    /// Clicks at `pointer`. A task row takes the tasks cursor, and while dependencies are
-    /// edited is linked or unlinked. While they are edited, a click on the details panel's
-    /// Depends on or Blocking list chooses which of the two task clicks edit; otherwise a
-    /// click on a task in either list jumps to it.
+    /// Clicks at `pointer`. An open picker takes the click, toggling the task under it. A task
+    /// row takes the tasks cursor, and a task in either of the details panel's dependency
+    /// lists is jumped to.
     fn click(&mut self, pointer: Position) -> Option<Command> {
         if self.input.is_some() || self.editing.is_some() {
             return None;
         }
-        let mut command = None;
+        if let Some(picker) = &mut self.picker {
+            let rows: Vec<&TaskRow> = self.tasks.rows().collect();
+            let step = picker.click(pointer, &rows, &self.data);
+            return self.finish(step);
+        }
         if self.tasks.click(pointer) {
-            if self.link.is_some() {
-                command = self.toggle_link();
-            } else {
-                self.focus = Focus::Tasks;
-            }
+            self.focus = Focus::Tasks;
         } else {
-            let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
-            let side = detail.and_then(|d| self.details.dependency_side_at(d, pointer));
+            let detail = find_detail(&self.data, &self.tasks);
             let task = detail.and_then(|d| self.details.dependency_task_at(d, pointer));
-            match (self.link.as_mut(), side, task) {
-                (Some(link), Some(blocking), _) => link.blocking = blocking,
-                (None, _, Some(key)) => {
-                    self.tasks.select(&key);
-                }
-                _ => {}
+            if let Some(key) = task {
+                self.tasks.select(&key);
             }
         }
         self.sync_details();
-        command
+        None
     }
 
-    /// Updates the details cursor to match the task the details panel shows.
+    /// Updates the details cursor to match the current task selection.
     fn sync_details(&mut self) {
-        let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
+        let detail = find_detail(&self.data, &self.tasks);
         self.details.show(detail);
-    }
-}
-
-/// Returns the details the details panel shows: the task whose links are being edited, else
-/// the task under `tasks`' cursor.
-fn shown_detail<'a>(
-    data: &'a HashMap<String, TaskDetail>,
-    tasks: &TaskList,
-    link: Option<&Link>,
-) -> Option<&'a TaskDetail> {
-    match link {
-        Some(link) => data.get(&link.key),
-        None => find_detail(data, tasks),
     }
 }
 

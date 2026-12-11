@@ -11,13 +11,13 @@
 //! #9    CLI parser
 //! ```
 
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use super::task_details::HEADING;
 use super::view::TaskRow;
-use super::widgets::{FOCUS, MUTED, task_row};
+use super::widgets::{MUTED, task_row};
 
 /// Title of the section.
 const TITLE: &str = "Dependencies";
@@ -68,29 +68,20 @@ pub(super) enum DependencyLine<'a> {
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
 /// the list of tasks it is `blocking` side by side, each under its heading, an empty one
-/// saying so, so either can be pointed at and edited. `editing` names the list being edited,
-/// `true` for blocking, whose heading takes the focus color.
+/// saying so, so either can be pointed at and edited.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
     width: u16,
-    editing: Option<bool>,
 ) -> Vec<DependencyLine<'a>> {
     let width = usize::from(width);
     let left = width.saturating_sub(GAP) / 2;
     let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
-    let color = |i: usize| {
-        if editing == Some(i == 1) {
-            FOCUS
-        } else {
-            HEADING
-        }
-    };
-    let headings = [0, 1].map(|i| Line::from(HEADINGS[i]).fg(color(i)).bold());
+    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold());
 
     let mut lines = vec![
-        DependencyLine::Plain(title(width, editing.is_some())),
+        DependencyLine::Plain(title(width)),
         DependencyLine::Plain(Line::default()),
         DependencyLine::Row {
             cells: headings,
@@ -158,13 +149,12 @@ fn styled_spans(line: Line<'static>) -> Vec<Span<'static>> {
 }
 
 /// Draws the section's title set into a grey rule across `width` columns, as the panel's
-/// other sections open, the title in the focus color while `editing`.
-fn title(width: usize, editing: bool) -> Line<'static> {
+/// other sections open.
+fn title(width: usize) -> Line<'static> {
     let rule = width.saturating_sub(TITLE.width() + 3);
-    let color: Color = if editing { FOCUS } else { HEADING };
     Line::from(vec![
         Span::raw("─ ").fg(MUTED),
-        Span::raw(TITLE).fg(color).bold(),
+        Span::raw(TITLE).fg(HEADING).bold(),
         Span::raw(format!(" {}", "─".repeat(rule))).fg(MUTED),
     ])
 }
