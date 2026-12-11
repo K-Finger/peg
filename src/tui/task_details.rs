@@ -355,42 +355,46 @@ fn boxed(
     lines
 }
 
-/// Lays out the ID and status on the left, and the assignee then the priority on the right.
-/// When they do not fit, the priority drops the word "Priority", then the assignee is cut
-/// short, and only a panel too narrow for even that leaves the assignee out.
+/// Lays out the ID and status on the left, the priority centered, and the assignee on the
+/// right. When they do not fit, the priority drops the word "Priority", then the assignee is
+/// cut short, and only a panel too narrow for even that leaves the assignee out. The priority
+/// moves right of center rather than touch the status.
 fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static> {
     let color = status_color(row.status);
     let mut line = vec![
         Span::raw(row.label.clone()).fg(color),
-        Span::raw("  "),
+        Span::raw(" "),
         Span::raw(status_label(row.status)).fg(color),
     ];
     let width = width as usize;
     let left: usize = line.iter().map(Span::width).sum();
-    let room = width.saturating_sub(left + 1);
     let name = row.assignee.as_deref().unwrap_or("Unassigned");
+    // Where a priority label `label_width` columns wide starts: centered, or a column past
+    // the status when centering would overlap it.
+    let start_of = |label_width: usize| (width.saturating_sub(label_width) / 2).max(left + 1);
     let level = priority_name(priority);
     let long = format!("{level} Priority");
-    let label = if name.width() + 2 + long.width() <= room {
+    let label = if start_of(long.width()) + long.width() + 1 + name.width() <= width {
         long
     } else {
-        truncate(level, room)
+        truncate(level, width.saturating_sub(left + 1))
     };
-    let mut right = Vec::new();
-    let name_room = room.saturating_sub(label.width() + 2);
+    let start = start_of(label.width());
+    // The name keeps a column clear of the priority.
+    let name_room = width.saturating_sub(start + label.width() + 1);
+    line.push(Span::raw(" ".repeat(start.saturating_sub(left))));
+    line.push(Span::raw(label).fg(priority_color(priority)));
     // Less room than a character and its `…` would name nobody.
     if name_room >= 2 {
-        let name = Span::raw(truncate(name, name_room));
-        right.push(match row.assignee {
+        let name = truncate(name, name_room);
+        let used: usize = line.iter().map(Span::width).sum();
+        line.push(Span::raw(" ".repeat(width.saturating_sub(used + name.width()))));
+        let name = Span::raw(name);
+        line.push(match row.assignee {
             Some(_) => name,
             None => name.fg(Color::DarkGray),
         });
-        right.push(Span::raw("  "));
     }
-    right.push(Span::raw(label).fg(priority_color(priority)));
-    let used = left + right.iter().map(Span::width).sum::<usize>();
-    line.push(Span::raw(" ".repeat(width.saturating_sub(used))));
-    line.extend(right);
     DetailLine::Text(Line::from(line))
 }
 

@@ -311,15 +311,17 @@ fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
 // Details panel
 
 #[test]
-fn details_header_puts_id_and_status_left_of_assignee_and_priority_over_title() {
+fn details_header_puts_id_and_status_left_priority_centered_and_assignee_right_over_title() {
     let mut d = detail(row(24, BoardStatus::Ready));
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
     let screen = render_details(&d, 50, 8);
     assert!(screen[0].contains("[2]-Task Details"));
-    let top = inner(&screen[1]);
-    assert!(top.starts_with("#24  Ready"), "{top}");
-    assert!(top.ends_with(" Unassigned  High Priority"), "{top}");
+    // 50 columns leave 46 inside; the 13-column priority starts at (46 - 13) / 2.
+    assert_eq!(
+        inner(&screen[1]),
+        "#24 Ready       High Priority       Unassigned"
+    );
     // A blank line, then the title in a box of its own.
     assert_eq!(inner(&screen[2]), "", "{screen:#?}");
     assert!(inner(&screen[3]).starts_with("╭ Title ─"), "{screen:#?}");
@@ -328,14 +330,14 @@ fn details_header_puts_id_and_status_left_of_assignee_and_priority_over_title() 
 }
 
 #[test]
-fn details_right_aligns_the_assignee_name_and_priority() {
+fn details_right_aligns_the_assignee_name() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude@devbox".into());
     let screen = render_details(&d, 50, 6);
-    assert!(
-        screen[1].ends_with(" claude@devbox  Medium Priority │"),
-        "{}",
-        screen[1]
+    // Centering would overlap the status, so the priority starts a column past it.
+    assert_eq!(
+        inner(&screen[1]),
+        "#8 In Progress Medium Priority   claude@devbox"
     );
 }
 
@@ -343,22 +345,22 @@ fn details_right_aligns_the_assignee_name_and_priority() {
 fn details_shortens_the_priority_then_cuts_a_long_assignee_to_fit() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude-opus@a-very-long-hostname".into());
-    // 40 columns leave 36 inside: "#8  In Progress" takes 15, a space 1, "Medium" 6, the
-    // gap before it 2, which leaves the name 12.
+    // 40 columns leave 36 inside: "#8 In Progress" takes 14, a space 1, "Medium" 6, the
+    // gap after it 1, which leaves the name 14.
     let screen = render_details(&d, 40, 6);
     assert_eq!(
         inner(&screen[1]),
-        "#8  In Progress claude-opus…  Medium",
+        "#8 In Progress Medium claude-opus@a…",
         "{screen:#?}"
     );
 
     d.row.assignee = Some("codex".into());
     let screen = render_details(&d, 40, 6);
-    assert_eq!(inner(&screen[1]), "#8  In Progress        codex  Medium");
+    assert_eq!(inner(&screen[1]), "#8 In Progress Medium Priority codex");
 
     // Too narrow for any of the name, the priority alone stays.
     let screen = render_details(&d, 26, 6);
-    assert_eq!(inner(&screen[1]), "#8  In Progress Medium");
+    assert_eq!(inner(&screen[1]), "#8 In Progress Medium");
 }
 
 #[test]
@@ -375,8 +377,8 @@ fn details_colors_priority_by_level() {
         let mut panel = TaskDetails::new();
         panel.show(Some(&d));
         let buffer = draw(40, 6, |f| panel.render(f, f.area(), Some(&d), true));
-        // The priority ends the top line, before the padding and border.
-        assert_eq!(buffer[(37, 1)].fg, color, "{priority:?}");
+        let x = char_column(&lines(&buffer)[1], "Priority") as u16;
+        assert_eq!(buffer[(x, 1)].fg, color, "{priority:?}");
     }
 }
 
@@ -548,7 +550,7 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     );
     assert_eq!(b.focus(), Focus::Details);
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("#2  Canceled"), "{}", screen[4]);
+    assert!(screen[4].contains("#2 Canceled"), "{}", screen[4]);
 }
 
 #[test]
