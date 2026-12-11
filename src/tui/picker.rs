@@ -1,7 +1,8 @@
-//! [`Picker`] is the checklist the details panel opens to choose what a task depends on or
-//! blocks. Typing filters it by ID or title, the arrows move through it, Enter links or
-//! unlinks the highlighted task at once, Tab switches between the two lists, and Esc closes
-//! it. A task that would close a loop of dependencies shows but cannot be picked.
+//! [`Picker`] is the checklist the details panel opens over the tasks panel to choose what a
+//! task depends on or blocks. `j`/`k` or the arrows move through it, Enter links or unlinks
+//! the highlighted task at once, `/` searches by ID or title, Tab switches between the two
+//! lists, and Esc closes it. Done and canceled tasks are left out unless already linked, and
+//! a task that would close a loop of dependencies shows but cannot be picked.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,20 +11,16 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 
 use super::Command;
-use super::prompt::draw_box;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
 use super::widgets::{FOCUS, MUTED, SELECTED, task_row};
 
-/// Keys the picker shows in its bottom border.
-const HINT: &str = " ↑↓: move  Enter: toggle  Tab: switch  Esc: done ";
-/// Width of the picker as a percentage of the board, within the bounds below.
-const WIDTH_PERCENT: u16 = 60;
-const MIN_WIDTH: u16 = 40;
-const MAX_WIDTH: u16 = 90;
+/// Keys the picker shows in its bottom border, and while searching.
+const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
+const SEARCH_HINT: &str = " Enter: keep  Esc: clear ";
 /// Columns the check mark and its space take before each task.
 const MARK_WIDTH: usize = 4;
 
@@ -52,6 +49,8 @@ pub(super) struct Picker {
     /// Whether it edits the tasks this one blocks, rather than those it depends on.
     blocking: bool,
     query: TextArea,
+    /// Whether keys type into the query, after `/`.
+    searching: bool,
     /// Index of the highlighted task among those matching the query.
     cursor: usize,
     /// Where the tasks were drawn at the last render and the first one shown, which clicks
@@ -68,33 +67,52 @@ impl Picker {
             label: detail.row.label.clone(),
             blocking,
             query: TextArea::new(""),
+            searching: false,
             cursor: 0,
             list: Rect::default(),
             offset: 0,
         }
     }
 
-    /// Applies a key: arrows move, Enter toggles the highlighted task, Tab switches lists, Esc
-    /// closes, and anything else edits the query. `rows` are the board's tasks in display
-    /// order and `data` their details.
+    /// Applies a key: `j`/`k`, the arrows, and `g`/`G` move, Enter toggles the highlighted
+    /// task, `/` starts searching, Tab switches lists, and Esc closes. While searching, keys
+    /// type into the query, Enter keeps it, and Esc clears it. `rows` are the board's tasks in
+    /// display order and `data` their details.
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
         rows: &[&TaskRow],
         data: &HashMap<String, TaskDetail>,
     ) -> Step {
-        let count = self.choices(rows, data).len();
-        match key.code {
-            KeyCode::Esc => return Step::Done,
-            KeyCode::Tab | KeyCode::BackTab => self.blocking = !self.blocking,
-            KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Down => self.cursor = (self.cursor + 1).min(count.saturating_sub(1)),
-            KeyCode::Enter => return self.toggle(rows, data),
-            _ => {
-                if self.query.handle_key(key) {
+        let last = self.choices(rows, data).len().saturating_sub(1);
+        if self.searching {
+            match key.code {
+                KeyCode::Enter => self.searching = false,
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.query = TextArea::new("");
                     self.cursor = 0;
                 }
+                KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
+                KeyCode::Down => self.cursor = (self.cursor + 1).min(last),
+                _ => {
+                    if self.query.handle_key(key) {
+                        self.cursor = 0;
+                    }
+                }
             }
+            return Step::Stay;
+        }
+        match key.code {
+            KeyCode::Esc => return Step::Done,
+            KeyCode::Enter => return self.toggle(rows, data),
+            KeyCode::Tab | KeyCode::BackTab => self.blocking = !self.blocking,
+            KeyCode::Char('/') => self.searching = true,
+            KeyCode::Char('k') | KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Char('j') | KeyCode::Down => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::Char('g') | KeyCode::Home => self.cursor = 0,
+            KeyCode::Char('G') | KeyCode::End => self.cursor = last,
+            _ => {}
         }
         Step::Stay
     }
@@ -137,7 +155,8 @@ impl Picker {
         })
     }
 
-    /// Returns the tasks matching the query, in `rows` order, leaving out the task itself.
+    /// Returns the tasks matching the query, in `rows` order, leaving out the task itself and
+    /// done or canceled tasks not already linked.
     fn choices<'a>(
         &self,
         rows: &[&'a TaskRow],
@@ -158,6 +177,7 @@ impl Picker {
         let loops = loops(&self.key, self.blocking, data);
         rows.iter()
             .filter(|row| row.key != self.key)
+            .filter(|row| !row.status.is_closed() || linked.contains(row.key.as_str()))
             .filter(|row| {
                 row.label.to_lowercase().contains(&query)
                     || row.title.to_lowercase().contains(&query)
@@ -170,7 +190,7 @@ impl Picker {
             .collect()
     }
 
-    /// Draws the picker centered in `area`, keeping the highlighted task in view.
+    /// Draws the picker over `area`, the tasks panel, keeping the highlighted task in view.
     pub fn render(
         &mut self,
         frame: &mut Frame,
@@ -185,34 +205,39 @@ impl Picker {
         } else {
             "depends on"
         };
+        let hint = if self.searching { SEARCH_HINT } else { HINT };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(FOCUS))
             .padding(Padding::horizontal(1))
             .title(Line::from(format!(" {} {relation} ", self.label)).fg(FOCUS).bold())
-            .title_bottom(Line::from(HINT).fg(MUTED));
-        let width = (u32::from(area.width) * u32::from(WIDTH_PERCENT) / 100) as u16;
-        let width = width.clamp(MIN_WIDTH, MAX_WIDTH).min(area.width);
-        // The borders and query take three rows, and the list at most half the board.
-        let shown = choices.len().clamp(1, usize::from(area.height / 2).max(1));
-        let body = draw_box(frame, area, block, usize::from(width), 1 + shown);
+            .title_bottom(Line::from(hint).fg(MUTED));
+        let body = block.inner(area);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
         if body.height < 2 {
             return;
         }
         let room = usize::from(body.width);
-        let query = self.query.layout(room.saturating_sub(2), 1);
-        frame.render_widget(
-            Paragraph::new(format!("> {}", query.rows.concat())),
-            Rect { height: 1, ..body },
-        );
-        frame.set_cursor_position(Position::new(
-            body.x + (2 + query.cursor.1).min(room.saturating_sub(1)) as u16,
-            body.y,
-        ));
+        // The query takes the first row while searching or filtering.
+        let query_rows = u16::from(self.searching || !self.query.text().is_empty());
+        if query_rows == 1 {
+            let query = self.query.layout(room.saturating_sub(1), 1);
+            frame.render_widget(
+                Paragraph::new(format!("/{}", query.rows.concat())),
+                Rect { height: 1, ..body },
+            );
+            if self.searching {
+                frame.set_cursor_position(Position::new(
+                    body.x + (1 + query.cursor.1).min(room.saturating_sub(1)) as u16,
+                    body.y,
+                ));
+            }
+        }
 
         self.list = Rect {
-            y: body.y + 1,
-            height: body.height - 1,
+            y: body.y + query_rows,
+            height: body.height - query_rows,
             ..body
         };
         let page = usize::from(self.list.height);

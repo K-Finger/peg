@@ -1077,13 +1077,45 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
 }
 
 #[test]
-fn typing_in_the_picker_filters_tasks_by_id_or_title() {
+fn slash_in_the_picker_searches_tasks_by_id_or_title() {
     let mut b = picker_board();
     start_depends_on(&mut b);
-    press(&mut b, "task 3");
+    // Typing after `/` filters, and Enter keeps the filter to pick from.
+    press(&mut b, "/task 3");
     let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(screen.contains("/task 3"), "{screen}");
     assert!(screen.contains("[ ] #3"), "{screen}");
     assert!(!screen.contains("[x] #2"), "{screen}");
+    assert_eq!(press_enter(&mut b), None, "Enter keeps the search");
+    assert_eq!(press_enter(&mut b), link("#1", "#3"));
+
+    // Esc while searching clears the search rather than closing the picker.
+    press(&mut b, "/zzz");
+    press_code(&mut b, KeyCode::Esc);
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(screen.contains("[x] #2"), "{screen}");
+    assert!(screen.contains(" #1 depends on "), "still open: {screen}");
+}
+
+#[test]
+fn the_picker_moves_with_j_and_k_and_leaves_out_finished_tasks() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(5, BoardStatus::Done)];
+    let tasks = vec![
+        one,
+        detail(row(2, BoardStatus::Ready)),
+        detail(row(3, BoardStatus::Ready)),
+        detail(row(4, BoardStatus::Canceled)),
+        detail(row(5, BoardStatus::Done)),
+    ];
+    let mut b = Board::new(tasks);
+    render_board(&mut b, 100, 24);
+    start_depends_on(&mut b);
+    let screen = render_board(&mut b, 100, 24).join("\n");
+    assert!(!screen.contains("] #4"), "canceled and unlinked: {screen}");
+    assert!(screen.contains("[x] #5"), "done but linked, so it can be unlinked: {screen}");
+    // The cursor starts on #2; j moves to #3, j to #5, and k back to #3.
+    press(&mut b, "jjk");
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
 }
 

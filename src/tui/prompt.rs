@@ -257,13 +257,7 @@ fn move_key(status: BoardStatus) -> Option<char> {
 }
 
 /// Clears and draws the centered border, returning the area available for its contents.
-pub(super) fn draw_box(
-    frame: &mut Frame,
-    area: Rect,
-    block: Block<'_>,
-    width: usize,
-    rows: usize,
-) -> Rect {
+fn draw_box(frame: &mut Frame, area: Rect, block: Block<'_>, width: usize, rows: usize) -> Rect {
     let width = width.min(usize::from(area.width)) as u16;
     let height = (rows + 2).min(usize::from(area.height)) as u16;
     let modal = Rect::new(

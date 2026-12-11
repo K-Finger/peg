@@ -420,7 +420,7 @@ impl Board {
         }
         if let Some(picker) = &mut self.picker {
             let rows: Vec<&TaskRow> = self.tasks.rows().collect();
-            picker.render(frame, frame.area(), &rows, &self.data);
+            picker.render(frame, left, &rows, &self.data);
         }
         if let Some(prompt) = &mut self.input {
             prompt.render(frame, frame.area());
