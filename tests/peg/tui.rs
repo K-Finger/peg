@@ -479,7 +479,7 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let list: Vec<&str> = screen[top..top + 6].iter().map(|l| panel_text(l)).collect();
+    let list: Vec<&str> = screen[top..top + 7].iter().map(|l| panel_text(l)).collect();
     // 56 columns inside make two lists of 27 with a gap of 2 between them.
     assert_eq!(
         list,
@@ -487,6 +487,7 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
             format!("─ Dependencies {}", "─".repeat(41)).as_str(),
             "",
             "Depends on                   Blocking",
+            "+ Add                        + Add",
             "#4    Storage                #15   Tests",
             "#9    CLI parser             #16   Streaming",
             "#25   Config",
@@ -500,9 +501,9 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
     };
     assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
     assert_eq!(cell("Blocking", 2).fg, Color::LightBlue);
-    assert_eq!(cell("#9", 4).fg, Color::Yellow, "IDs take their status color");
-    assert_eq!(cell("#15", 3).fg, Color::Red);
-    assert_eq!(cell("Storage", 3).fg, Color::DarkGray, "done tasks are grey");
+    assert_eq!(cell("#9", 5).fg, Color::Yellow, "IDs take their status color");
+    assert_eq!(cell("#15", 4).fg, Color::Red);
+    assert_eq!(cell("Storage", 4).fg, Color::DarkGray, "done tasks are grey");
 }
 
 #[test]
@@ -518,7 +519,7 @@ fn details_shows_its_move_keys_in_the_bottom_border_only_while_focused() {
 }
 
 #[test]
-fn each_dependency_list_ends_with_add_even_when_empty() {
+fn each_dependency_list_starts_with_add_even_when_empty() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.blocking = vec![row(2, BoardStatus::Blocked)];
     let screen = render_details(&d, 60, 24);
@@ -528,12 +529,12 @@ fn each_dependency_list_ends_with_add_even_when_empty() {
         .unwrap_or_else(|| panic!("{screen:#?}"));
     assert_eq!(
         panel_text(&screen[top + 1]),
-        "                             #2    Task 2",
+        "+ Add                        + Add",
         "{screen:#?}"
     );
     assert_eq!(
         panel_text(&screen[top + 2]),
-        "+ Add                        + Add",
+        "                             #2    Task 2",
         "{screen:#?}"
     );
 }
@@ -637,9 +638,9 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     one.dependencies = vec![row(2, BoardStatus::Canceled)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
-    // The cursor visits the top line, the title, and the empty description, skipping blank
-    // lines, borders, and the lists' headings; the dependency's row comes next.
-    press(&mut b, "2jjj");
+    // The cursor visits the top line, the title, the empty description, and `+ Add`,
+    // skipping blank lines, borders, and the lists' headings; the dependency's row is next.
+    press(&mut b, "2jjjj");
     press_enter(&mut b);
     assert_eq!(
         selected_key(&b),
@@ -659,7 +660,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
     let mut b = Board::new(std::iter::once(one).chain(others).collect());
     render_board(&mut b, 100, 24);
-    // After the top line, title, and description come #2 and #3, #4 beside #2.
+    // After the top line, title, description, and `+ Add` come #2 and #3, #4 beside #2.
     let cell_bg = |b: &mut Board, label: &str| {
         let buffer = draw(100, 24, |f| b.draw(f));
         let screen = lines(&buffer);
@@ -670,7 +671,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
         let x = char_column(&screen[y], label) as u16;
         buffer[(x, y as u16)].bg
     };
-    press(&mut b, "2jjj");
+    press(&mut b, "2jjjj");
     assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
@@ -1345,10 +1346,10 @@ fn start_text_edit(b: &mut Board) {
     press_enter(b);
 }
 
-/// Starts picking what the selected task depends on from its list's `+ Add`, the line above
-/// the criteria, which end the details panel.
+/// Starts picking what the selected task depends on from its list's `+ Add`, below the title
+/// and description, for a task whose description takes one line.
 fn start_depends_on(b: &mut Board) {
-    press(b, "2Gk");
+    press(b, "2gjjj");
     press_enter(b);
 }
 

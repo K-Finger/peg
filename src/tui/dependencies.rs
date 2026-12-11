@@ -7,12 +7,13 @@
 //! ─ Dependencies ──────────────────────────
 //!
 //! Depends on            Blocking
+//! + Add                 + Add
 //! #4    Storage         #15   Tests
 //! #9    CLI parser
-//! + Add                 + Add
 //! ```
 //!
-//! Each list ends with `+ Add`, which opens the picker for it.
+//! Each list starts with `+ Add`, which opens the picker for it and stays put however long
+//! the list grows.
 
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -24,7 +25,7 @@ use super::widgets::{MUTED, task_row};
 
 /// Title of the section.
 const TITLE: &str = "Dependencies";
-/// What ends each list, opening the picker that adds to it.
+/// What starts each list, opening the picker that adds to it.
 const ADD: &str = "+ Add";
 /// Heading of each list: what the task depends on, then what it is blocking.
 const HEADINGS: [&str; 2] = ["Depends on", "Blocking"];
@@ -35,7 +36,7 @@ const GAP: usize = 2;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Slot<'a> {
     Task(&'a TaskRow),
-    /// The `+ Add` that ends the list.
+    /// The `+ Add` that starts the list.
     Add,
     /// Nothing, below the end of a shorter list.
     Blank,
@@ -70,8 +71,7 @@ pub(super) enum DependencyLine<'a> {
 }
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
-/// the list of tasks it is `blocking` side by side, each under its heading and ending with
-/// `+ Add`.
+/// the list of tasks it is `blocking` side by side, each under its heading and `+ Add`.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
@@ -87,6 +87,11 @@ pub(super) fn dependency_lines<'a>(
         DependencyLine::Plain(title(width)),
         DependencyLine::Plain(Line::default()),
         DependencyLine::Plain(join(headings, widths, None)),
+        DependencyLine::Row {
+            cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
+            slots: [Slot::Add; 2],
+            widths,
+        },
     ];
     for r in 0..dependencies.len().max(blocking.len()) {
         let slots = lists.map(|list| list.get(r).map_or(Slot::Blank, Slot::Task));
@@ -100,11 +105,6 @@ pub(super) fn dependency_lines<'a>(
             widths,
         });
     }
-    lines.push(DependencyLine::Row {
-        cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
-        slots: [Slot::Add; 2],
-        widths,
-    });
     lines
 }
 
