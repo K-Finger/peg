@@ -752,7 +752,8 @@ impl Board {
 
     /// Clicks at `pointer`. A task row takes the tasks cursor, and while dependencies are
     /// edited is linked or unlinked. While they are edited, a click on the details panel's
-    /// Depends on or Blocking list chooses which of the two task clicks edit.
+    /// Depends on or Blocking list chooses which of the two task clicks edit; otherwise a
+    /// click on a task in either list jumps to it.
     fn click(&mut self, pointer: Position) -> Option<Command> {
         if self.input.is_some() || self.editing.is_some() {
             return None;
@@ -765,13 +766,15 @@ impl Board {
                 self.focus = Focus::Tasks;
             }
         } else {
-            let side = self
-                .link
-                .as_ref()
-                .and_then(|link| self.data.get(&link.key))
-                .and_then(|detail| self.details.dependency_side_at(detail, pointer));
-            if let (Some(blocking), Some(link)) = (side, self.link.as_mut()) {
-                link.blocking = blocking;
+            let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
+            let side = detail.and_then(|d| self.details.dependency_side_at(d, pointer));
+            let task = detail.and_then(|d| self.details.dependency_task_at(d, pointer));
+            match (self.link.as_mut(), side, task) {
+                (Some(link), Some(blocking), _) => link.blocking = blocking,
+                (None, _, Some(key)) => {
+                    self.tasks.select(&key);
+                }
+                _ => {}
             }
         }
         self.sync_details();

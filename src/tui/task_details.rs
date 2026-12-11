@@ -30,24 +30,24 @@ const BOX_BORDER: Color = Color::DarkGray;
 enum DetailLine<'a> {
     Decoration(Line<'static>),
     Text(Line<'static>),
-    /// A line of the Dependencies section naming a related task, which Enter jumps to.
-    Task(Line<'static>, &'a TaskRow),
-    /// Any other line of the Dependencies section, with the list it belongs to, `true` for
-    /// blocking, if any.
-    Dependency(Line<'static>, Option<bool>),
+    /// A row of the Dependencies section naming a task in either list, what the task depends
+    /// on first. Enter jumps to the first it names.
+    Task(Line<'static>, [Option<&'a TaskRow>; 2]),
+    /// Any other line of the Dependencies section, such as its headings.
+    Dependency(Line<'static>),
 }
 
 impl DetailLine<'_> {
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        !matches!(self, Self::Decoration(_) | Self::Dependency(..))
+        !matches!(self, Self::Decoration(_) | Self::Dependency(_))
     }
 
     fn into_line(self) -> Line<'static> {
         match self {
             Self::Text(line)
             | Self::Decoration(line)
-            | Self::Dependency(line, _)
+            | Self::Dependency(line)
             | Self::Task(line, _) => line,
         }
     }
@@ -98,7 +98,10 @@ impl TaskDetails {
         if let Some(i) = self
             .lines(after)
             .iter()
-            .position(|l| matches!(l, DetailLine::Task(_, row) if row.key == key))
+            .position(|l| match l {
+                DetailLine::Task(_, tasks) => tasks.iter().flatten().any(|row| row.key == key),
+                _ => false,
+            })
         {
             self.state.select(Some(i));
         }
@@ -158,7 +161,7 @@ impl TaskDetails {
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match lines.get(self.state.selected()?)? {
-            DetailLine::Task(_, row) => Some(row.key.clone()),
+            DetailLine::Task(_, [first, second]) => first.or(*second).map(|row| row.key.clone()),
             _ => None,
         }
     }
@@ -169,18 +172,35 @@ impl TaskDetails {
         self.links = side;
     }
 
-    /// Returns which of `detail`'s dependency lists the line at `position` belongs to, `true`
-    /// for blocking, or `None` off both lists.
+    /// Returns which of `detail`'s dependency lists `position` is over, `true` for blocking
+    /// in the right half of the panel, or `None` off the Dependencies section.
     pub fn dependency_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
+        self.dependency_at(detail, position).map(|(side, _)| side)
+    }
+
+    /// Returns the key of the task in `detail`'s dependency lists at `position`, if any.
+    pub fn dependency_task_at(&self, detail: &TaskDetail, position: Position) -> Option<String> {
+        let (side, tasks) = self.dependency_at(detail, position)?;
+        tasks[usize::from(side)].map(|row| row.key.clone())
+    }
+
+    /// Returns which list `position` is over, `true` for blocking, and the tasks its row
+    /// names, or `None` off the Dependencies section.
+    fn dependency_at<'a>(
+        &self,
+        detail: &'a TaskDetail,
+        position: Position,
+    ) -> Option<(bool, [Option<&'a TaskRow>; 2])> {
         if !self.body.contains(position) {
             return None;
         }
         let index = self.state.offset() + usize::from(position.y - self.body.y);
-        match self.lines(detail).get(index)? {
-            DetailLine::Dependency(_, side) => *side,
-            DetailLine::Task(_, row) => Some(detail.blocking.iter().any(|t| t.key == row.key)),
-            _ => None,
-        }
+        let tasks = match self.lines(detail).get(index)? {
+            DetailLine::Task(_, tasks) => *tasks,
+            DetailLine::Dependency(_) => [None, None],
+            _ => return None,
+        };
+        Some((position.x >= self.body.x + self.body.width / 2, tasks))
     }
 
     /// Draws the panel into `area`, highlighting the cursor line only while focused.
@@ -481,9 +501,9 @@ fn dependencies_section(
 ) -> Vec<DetailLine<'_>> {
     dependency_lines(&detail.dependencies, &detail.blocking, width, links)
         .into_iter()
-        .map(|dependency| match dependency.task {
-            Some(task) => DetailLine::Task(dependency.line, task),
-            None => DetailLine::Dependency(dependency.line, dependency.blocking),
+        .map(|dependency| match dependency.tasks {
+            [None, None] => DetailLine::Dependency(dependency.line),
+            tasks => DetailLine::Task(dependency.line, tasks),
         })
         .collect()
 }

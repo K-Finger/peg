@@ -500,7 +500,7 @@ fn panel_text(line: &str) -> &str {
 }
 
 #[test]
-fn details_lists_what_the_task_depends_on_then_what_it_is_blocking() {
+fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
     let d = graph_detail();
     let buffer = draw(60, 16, |f| {
         let mut panel = TaskDetails::new();
@@ -512,19 +512,17 @@ fn details_lists_what_the_task_depends_on_then_what_it_is_blocking() {
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let list: Vec<&str> = screen[top..top + 9].iter().map(|l| panel_text(l)).collect();
+    let list: Vec<&str> = screen[top..top + 6].iter().map(|l| panel_text(l)).collect();
+    // 56 columns inside make two lists of 27 with a gap of 2 between them.
     assert_eq!(
         list,
         [
             format!("─ Dependencies {}", "─".repeat(41)).as_str(),
             "",
-            "Depends on (3)",
-            "  #4    Storage",
-            "  #9    CLI parser",
-            "  #25   Config",
-            "Blocking (2)",
-            "  #15   Tests",
-            "  #16   Streaming",
+            "Depends on                   Blocking",
+            "#4    Storage                #15   Tests",
+            "#9    CLI parser             #16   Streaming",
+            "#25   Config",
         ],
         "{screen:#?}"
     );
@@ -534,18 +532,52 @@ fn details_lists_what_the_task_depends_on_then_what_it_is_blocking() {
         &buffer[(x as u16, (top + y) as u16)]
     };
     assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
+    assert_eq!(cell("Blocking", 2).fg, Color::LightBlue);
     assert_eq!(cell("#9", 4).fg, Color::Yellow, "IDs take their status color");
-    assert_eq!(cell("#15", 7).fg, Color::Red);
+    assert_eq!(cell("#15", 3).fg, Color::Red);
     assert_eq!(cell("Storage", 3).fg, Color::DarkGray, "done tasks are grey");
 }
 
 #[test]
-fn details_leaves_out_an_empty_dependency_list() {
+fn details_says_none_under_an_empty_dependency_list() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.blocking = vec![row(2, BoardStatus::Blocked)];
-    let screen = render_details(&d, 50, 18);
-    assert!(screen.iter().any(|l| l.contains("Blocking (1)")), "{screen:#?}");
-    assert!(!screen.iter().any(|l| l.contains("Depends on")), "{screen:#?}");
+    let screen = render_details(&d, 60, 18);
+    let top = screen
+        .iter()
+        .position(|l| l.contains("Depends on"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert_eq!(
+        panel_text(&screen[top + 1]),
+        "None                         #2    Task 2",
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn clicking_a_task_in_either_dependency_list_jumps_to_it() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Ready)];
+    one.blocking = vec![row(3, BoardStatus::Blocked)];
+    let tasks = vec![
+        one,
+        detail(row(2, BoardStatus::Ready)),
+        detail(row(3, BoardStatus::Blocked)),
+    ];
+    let mut b = Board::new(tasks.clone());
+    let screen = render_board(&mut b, 100, 18);
+    let y = screen
+        .iter()
+        .position(|l| details_part(l).contains("#2") && details_part(l).contains("#3"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert_eq!(click(&mut b, char_column(&screen[y], "#3 "), y), None);
+    assert_eq!(selected_key(&b), Some("#3"));
+
+    let mut b = Board::new(tasks);
+    render_board(&mut b, 100, 18);
+    let x = screen[y].rfind("#2").map(|i| screen[y][..i].chars().count()).unwrap();
+    click(&mut b, x, y);
+    assert_eq!(selected_key(&b), Some("#2"));
 }
 
 #[test]
@@ -1032,25 +1064,33 @@ fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let rows: Vec<&str> = screen[title + 2..title + 6]
+    let headings = title + 2;
+    // 38 columns inside make two lists of 18 with a gap of 2 between them.
+    let rows: Vec<&str> = screen[headings..headings + 2]
         .iter()
         .map(|l| details_part(l).trim_matches([' ', '│']))
         .collect();
-    assert_eq!(rows, ["Depends on (0)", "None", "Blocking (0)", "None"]);
+    assert_eq!(
+        rows,
+        [
+            "Depends on          Blocking",
+            "None                None"
+        ]
+    );
     // The title and the list being edited take the focus color.
     let focus = |text: &str, y: usize| {
         let x = char_column(&screen[y], text) as u16;
         buffer[(x, y as u16)].fg == Color::Indexed(208)
     };
     assert!(focus("Dependencies", title));
-    assert!(focus("Depends on", title + 2));
-    assert!(!focus("Blocking", title + 4));
+    assert!(focus("Depends on", headings));
+    assert!(!focus("Blocking", headings));
 
     // A click on the Blocking list edits what the task is blocking.
-    assert_eq!(click(&mut b, 70, title + 4), None);
+    assert_eq!(click(&mut b, 90, headings), None);
     let buffer = draw(100, 18, |f| b.draw(f));
-    let x = char_column(&screen[title + 4], "Blocking") as u16;
-    assert_eq!(buffer[(x, (title + 4) as u16)].fg, Color::Indexed(208));
+    let x = char_column(&screen[headings], "Blocking") as u16;
+    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
     let row = task_line(&screen, "#2");
     assert_eq!(click(&mut b, 6, row), link("#2", "#1"));
 }
