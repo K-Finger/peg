@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::task_details::HEADING;
 use super::view::TaskRow;
-use super::widgets::{MUTED, task_row};
+use super::widgets::{MUTED, id_width, task_row};
 
 /// Title of the section.
 const TITLE: &str = "Dependencies";
@@ -81,6 +81,7 @@ pub(super) fn dependency_lines<'a>(
     let left = width.saturating_sub(GAP) / 2;
     let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
+    let ids = lists.map(id_width);
     let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold());
 
     let mut lines = vec![
@@ -96,7 +97,7 @@ pub(super) fn dependency_lines<'a>(
     for r in 0..dependencies.len().max(blocking.len()) {
         let slots = lists.map(|list| list.get(r).map_or(Slot::Blank, Slot::Task));
         let cells = [0, 1].map(|i| match slots[i] {
-            Slot::Task(task) => task_row(task, widths[i] as u16, 0),
+            Slot::Task(task) => task_row(task, widths[i] as u16, 0, ids[i]),
             Slot::Add | Slot::Blank => Line::default(),
         });
         lines.push(DependencyLine::Row {

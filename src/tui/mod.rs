@@ -460,9 +460,9 @@ impl Board {
             .render_editing(frame, area, detail, editing, hint);
     }
 
-    /// Applies one key press and returns the change it asks for, if any. An open prompt,
-    /// picker, or edit takes every key, and Esc closes it. Otherwise `q` quits, Esc returns to
-    /// the tasks panel, `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
+    /// Applies one key press and returns the change it asks for, if any. `q` quits unless keys
+    /// are typing text. An open prompt, picker, or edit takes every other key, and Esc closes
+    /// it. Otherwise Esc returns to the tasks panel, `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel. In the tasks
     /// panel Enter opens the task under the cursor in the details panel, Enter or `za` on a
     /// header folds its section, and `d` asks to delete the task under the cursor. The details
@@ -471,6 +471,14 @@ impl Board {
     /// for a new Backlog task, `p` asks for the selected task's new priority, `s` for its new
     /// status, and `E` opens it in the user's editor.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
+        // `q` quits from anywhere keys are not typing text.
+        let typing = self.editing.is_some()
+            || self.input.as_ref().is_some_and(Prompt::takes_text)
+            || self.picker.as_ref().is_some_and(Picker::takes_text);
+        if key.code == KeyCode::Char('q') && !typing {
+            self.quit = true;
+            return None;
+        }
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
             self.input = None;
@@ -497,7 +505,6 @@ impl Board {
         }
         let chord = self.pending.take();
         match key.code {
-            KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc => self.focus = Focus::Tasks,
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,

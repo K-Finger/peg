@@ -9,7 +9,7 @@ use ratatui::widgets::ListState;
 
 use super::Motion;
 use super::widgets::{
-    SELECTED, panel, render_rows, status_color, status_label, task_row,
+    SELECTED, id_width, panel, render_rows, status_color, status_label, task_row,
 };
 use crate::task::model::BoardStatus;
 
@@ -156,6 +156,8 @@ impl TaskList {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.body = body;
+        // One ID column across every section keeps the titles in line.
+        let ids = id_width(self.rows());
 
         render_rows(
             frame,
@@ -169,7 +171,7 @@ impl TaskList {
                     let section = &self.sections[s];
                     Some(match line {
                         0 => section_header(section),
-                        _ => task_row(&section.rows[line - 1], body.width, ROW_INDENT),
+                        _ => task_row(&section.rows[line - 1], body.width, ROW_INDENT, ids),
                     })
                 })
             },

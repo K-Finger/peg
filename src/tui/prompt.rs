@@ -160,6 +160,11 @@ impl Prompt {
         }
     }
 
+    /// Returns whether keys type into the prompt's text rather than answer it.
+    pub(super) fn takes_text(&self) -> bool {
+        matches!(self.field, Field::Title { .. })
+    }
+
     /// Returns the answer that closes the prompt, or `None` while input continues.
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<Answer> {
         if key.code == KeyCode::Esc {

@@ -20,8 +20,6 @@ pub const FOCUS: Color = Color::Indexed(208);
 pub const SELECTED: Color = Color::Indexed(24);
 /// Grey of finished rows, assignees, and other secondary text.
 pub const MUTED: Color = Color::DarkGray;
-/// Width of the ID column, enough for `#1234`.
-pub const ID_WIDTH: u16 = 6;
 /// Columns a worker's name takes at most before it is abbreviated.
 pub(super) const NAME_WIDTH: usize = 16;
 /// Columns of the end of an abbreviated name kept after its `…`.
@@ -69,15 +67,24 @@ pub fn panel(title: &str, focused: bool) -> Block<'_> {
         .title(Line::from(title).fg(color).bold())
 }
 
-/// Lays out a task row: the colored ID, the title, and the assignee in grey when there is
-/// room. Closed tasks draw grey.
-pub fn task_row(row: &TaskRow, width: u16, indent: u16) -> Line<'static> {
+/// Returns the width of an ID column holding every label in `rows` with a space after it, so
+/// titles start just past the longest ID and line up.
+pub fn id_width<'a>(rows: impl IntoIterator<Item = &'a TaskRow>) -> u16 {
+    rows.into_iter()
+        .map(|row| row.label.width() + 1)
+        .max()
+        .unwrap_or(0) as u16
+}
+
+/// Lays out a task row: the colored ID in a column `id_width` wide, the title, and the
+/// assignee in grey when there is room. Closed tasks draw grey.
+pub fn task_row(row: &TaskRow, width: u16, indent: u16, id_width: u16) -> Line<'static> {
     let finished = row.status.is_closed();
-    let label_width = row.label.width().max(usize::from(ID_WIDTH));
+    let label_width = (row.label.width() + 1).max(usize::from(id_width));
     let room = usize::from(width).saturating_sub(usize::from(indent) + label_width);
     let mut line = Line::from(vec![
         pad("", indent),
-        pad(&row.label, ID_WIDTH).fg(status_color(row.status)),
+        pad(&row.label, label_width as u16).fg(status_color(row.status)),
     ]);
     let assignee = row
         .assignee

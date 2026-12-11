@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthStr;
 use super::Command;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
-use super::widgets::{MUTED, SELECTED, task_row};
+use super::widgets::{MUTED, SELECTED, id_width, task_row};
 
 /// Keys the picker shows in its bottom border, and while searching.
 const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
@@ -159,6 +159,11 @@ impl Picker {
         self.toggle(rows, data)
     }
 
+    /// Returns whether keys type into the search rather than act.
+    pub fn takes_text(&self) -> bool {
+        self.searching
+    }
+
     /// Returns when the picker next needs drawing on its own, as when a flash ends.
     pub fn redraw_at(&self) -> Option<Instant> {
         self.flash.map(|started| started + FLASH)
@@ -279,6 +284,7 @@ impl Picker {
         self.offset = self
             .offset
             .clamp((self.cursor + 1).saturating_sub(page), self.cursor);
+        let ids = id_width(choices.iter().map(|choice| choice.row));
         let lines: Vec<Line> = if choices.is_empty() {
             vec![Line::from("No tasks match").fg(MUTED)]
         } else {
@@ -293,7 +299,7 @@ impl Picker {
                         (true, Some(_)) => Shade::Flash(color),
                         (true, None) => Shade::Cursor,
                     };
-                    choice_line(choice, room, color, shade)
+                    choice_line(choice, room, ids, color, shade)
                 })
                 .collect()
         };
@@ -302,10 +308,16 @@ impl Picker {
 }
 
 /// Draws a choice `width` columns wide: a bar in the list's `color` when linked, then the
-/// task as the tasks panel draws it, or dimmed and struck through with `↺` when linking it
-/// would close a loop. The highlighted choice takes the board's selection color across the
+/// task as the tasks panel draws it, or light grey and struck through with `↺` when linking
+/// it would close a loop. The highlighted choice takes the board's selection color across the
 /// line, or flashes in the list's color just after it is toggled.
-fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Line<'static> {
+fn choice_line(
+    choice: &Choice,
+    width: usize,
+    ids: u16,
+    color: Color,
+    shade: Shade,
+) -> Line<'static> {
     let looping = choice.loops && !choice.linked;
     let mark = if choice.linked {
         Span::raw("▌ ").fg(color)
@@ -314,7 +326,7 @@ fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Lin
     };
     let suffix = if looping { LOOP.width() } else { 0 };
     let room = width.saturating_sub(MARK_WIDTH + suffix) as u16;
-    let mut row = task_row(choice.row, room, 0).spans;
+    let mut row = task_row(choice.row, room, 0, ids).spans;
     if choice.linked {
         // The row starts with its indent, then the ID.
         if let Some(id) = row.get_mut(1) {
@@ -322,7 +334,7 @@ fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Lin
         }
     }
     if looping {
-        let struck = Style::new().fg(MUTED).add_modifier(Modifier::DIM | Modifier::CROSSED_OUT);
+        let struck = Style::new().fg(Color::Gray).add_modifier(Modifier::CROSSED_OUT);
         for span in &mut row {
             span.style = struck;
         }
@@ -330,7 +342,7 @@ fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Lin
     let mut spans = vec![mark];
     spans.extend(row);
     if looping {
-        spans.push(Span::raw(LOOP).fg(MUTED));
+        spans.push(Span::raw(LOOP).fg(Color::Gray));
     }
     let used: usize = spans.iter().map(Span::width).sum();
     spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));

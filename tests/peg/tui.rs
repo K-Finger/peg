@@ -181,12 +181,13 @@ fn rows_end_with_the_assignee_or_nothing() {
         let line = screen.iter().find(|l| l.contains(key)).unwrap();
         line.trim_end_matches([' ', '│']).to_owned()
     };
-    // 56 columns inside leave the title 31 after the indent and ID, then the assignee.
+    // 56 columns inside leave the title 34 after the indent and the ID's column, which fits
+    // `#1` and a space, then the assignee.
     assert!(
-        line("#1").ends_with(&format!("#1    {:<31}claude@devbox", "Task 1")),
+        line("#1").ends_with(&format!("#1 {:<34}claude@devbox", "Task 1")),
         "{screen:#?}"
     );
-    assert!(line("#2").ends_with("#2    Task 2"), "{screen:#?}");
+    assert!(line("#2").ends_with("#2 Task 2"), "{screen:#?}");
 }
 
 #[test]
@@ -488,9 +489,9 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
             "",
             "Depends on                   Blocking",
             "+ Add                        + Add",
-            "#4    Storage                #15   Tests",
-            "#9    CLI parser             #16   Streaming",
-            "#25   Config",
+            "#4  Storage                  #15 Tests",
+            "#9  CLI parser               #16 Streaming",
+            "#25 Config",
         ],
         "{screen:#?}"
     );
@@ -534,7 +535,7 @@ fn each_dependency_list_starts_with_add_even_when_empty() {
     );
     assert_eq!(
         panel_text(&screen[top + 2]),
-        "                             #2    Task 2",
+        "                             #2 Task 2",
         "{screen:#?}"
     );
 }
@@ -987,8 +988,7 @@ fn d_then_y_deletes_the_selected_task() {
 #[test]
 fn delete_prompt_ignores_other_keys_and_n_or_esc_cancel() {
     let mut b = three_section_board();
-    press(&mut b, "jjdqjx");
-    assert!(!b.should_quit(), "q answers the prompt, not the board");
+    press(&mut b, "jjdjx");
     assert_eq!(selected_key(&b), Some("#2"), "j does not move the cursor");
     assert_eq!(press_enter(&mut b), None);
     assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('n'))), None);
@@ -1062,8 +1062,8 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     let screen = render_board(&mut b, 100, 24).join("\n");
     assert!(screen.contains(" #1 depends on… "), "{screen}");
     assert!(screen.contains("▌ #2"), "{screen}");
-    assert!(screen.contains("#3    Task 3"), "{screen}");
-    assert!(!screen.contains("#1    Task 1"), "the task itself is left out: {screen}");
+    assert!(screen.contains("#3 Task 3"), "{screen}");
+    assert!(!screen.contains("#1 Task 1"), "the task itself is left out: {screen}");
     // The highlighted task, #2, takes the selection color across its line.
     let buffer = draw(100, 24, |f| b.draw(f));
     let text = lines(&buffer);
@@ -1097,7 +1097,7 @@ fn slash_in_the_picker_searches_tasks_by_id_or_title() {
     press(&mut b, "/task 3");
     let screen = render_board(&mut b, 100, 24).join("\n");
     assert!(screen.contains("/task 3"), "{screen}");
-    assert!(screen.contains("#3    Task 3"), "{screen}");
+    assert!(screen.contains("#3 Task 3"), "{screen}");
     assert!(!screen.contains("▌ #2"), "{screen}");
     assert_eq!(press_enter(&mut b), None, "Enter keeps the search");
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
@@ -1125,7 +1125,7 @@ fn the_picker_moves_with_j_and_k_and_leaves_out_finished_tasks() {
     render_board(&mut b, 100, 24);
     start_depends_on(&mut b);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(!screen.contains("#4    Task 4"), "canceled and unlinked: {screen}");
+    assert!(!screen.contains("#4 Task 4"), "canceled and unlinked: {screen}");
     assert!(screen.contains("▌ #5"), "done but linked, so it can be unlinked: {screen}");
     // The cursor starts on #2; j moves to #3, j to #5, and k back to #3.
     press(&mut b, "jjk");
@@ -1153,9 +1153,9 @@ fn clicking_a_task_in_the_picker_toggles_it() {
     let screen = render_board(&mut b, 100, 24);
     let y = screen
         .iter()
-        .position(|l| l.contains("#3    Task 3"))
+        .position(|l| l.contains("#3 Task 3"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let x = char_column(&screen[y], "#3    Task 3");
+    let x = char_column(&screen[y], "#3 Task 3");
     assert_eq!(click(&mut b, x, y), link("#1", "#3"));
 }
 
@@ -1963,6 +1963,31 @@ fn three_does_nothing_while_the_activity_panel_is_hidden() {
     assert_eq!(b.focus(), Focus::Activity);
     render_board(&mut b, 100, 12);
     assert_eq!(b.focus(), Focus::Tasks);
+}
+
+#[test]
+fn q_quits_from_anywhere_but_typing() {
+    // From the details panel, the picker, and a yes-or-no question.
+    for keys in ["2", "2gjjj\n", "jjd"] {
+        let mut b = picker_board();
+        for c in keys.chars() {
+            match c {
+                '\n' => press_enter(&mut b),
+                c => press_code(&mut b, KeyCode::Char(c)),
+            };
+        }
+        press(&mut b, "q");
+        assert!(b.should_quit(), "after {keys:?}");
+    }
+    // Renaming and searching type it instead.
+    let mut b = picker_board();
+    start_rename(&mut b);
+    press(&mut b, "q");
+    assert!(!b.should_quit());
+    let mut b = picker_board();
+    start_depends_on(&mut b);
+    press(&mut b, "/q");
+    assert!(!b.should_quit());
 }
 
 #[test]
