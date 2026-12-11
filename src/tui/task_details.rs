@@ -26,7 +26,7 @@ pub(super) const HEADING: Color = Color::LightBlue;
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
 
-/// [`Field`] is the part of a task the details cursor is on, which `e` edits.
+/// [`Field`] is the part of a task the details cursor is on, which Enter edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Title,
@@ -185,7 +185,7 @@ impl TaskDetails {
         }
     }
 
-    /// Returns the field the cursor is on, which `e` edits.
+    /// Returns the field the cursor is on, which Enter edits.
     pub fn field(&self, detail: &TaskDetail) -> Option<Field> {
         match self.lines(detail).get(self.state.selected()?)? {
             DetailLine::Text(_, field) => *field,
@@ -424,13 +424,15 @@ fn title_box(rows: Vec<String>, width: u16, color: Option<Color>) -> Vec<DetailL
     )
 }
 
-/// Boxes the description and criteria as stored, leaving out an empty one.
+/// Boxes the description and criteria as stored, an empty one saying `None` in grey so it
+/// can still be pointed at and edited.
 fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2] {
     let texts = [&detail.description, &detail.acceptance_criteria];
     [0, 1].map(|i| {
         let text = texts[i].as_deref().map(str::trim).unwrap_or_default();
         if text.is_empty() {
-            return Vec::new();
+            let none = Style::new().fg(BOX_BORDER);
+            return boxed(BOX_TITLES[i], vec!["None".into()], width, None, none);
         }
         let rows = TextArea::new(text).layout(box_room(width), 1).rows;
         boxed(BOX_TITLES[i], rows, width, None, Style::new())

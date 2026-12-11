@@ -30,6 +30,8 @@ const GAP: usize = 2;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Slot<'a> {
     Task(&'a TaskRow),
+    /// The list's heading, where the cursor can rest to edit the list.
+    Heading,
     /// The `None` of an empty list, where the cursor can rest to edit it.
     Empty,
     /// Nothing, below the end of a shorter list.
@@ -41,7 +43,7 @@ impl<'a> Slot<'a> {
     pub fn task(self) -> Option<&'a TaskRow> {
         match self {
             Self::Task(task) => Some(task),
-            Self::Empty | Self::Blank => None,
+            Self::Heading | Self::Empty | Self::Blank => None,
         }
     }
 
@@ -90,7 +92,11 @@ pub(super) fn dependency_lines<'a>(
     let mut lines = vec![
         DependencyLine::Plain(title(width, editing.is_some())),
         DependencyLine::Plain(Line::default()),
-        DependencyLine::Plain(join(headings, widths, None)),
+        DependencyLine::Row {
+            cells: headings,
+            slots: [Slot::Heading; 2],
+            widths,
+        },
     ];
     // An empty list still takes a row to say so.
     let count = dependencies.len().max(blocking.len()).max(1);

@@ -14,7 +14,7 @@ pub const HEIGHT: u16 = 3;
 /// The keys the hints list, each with what it does.
 const KEYS: [(&str, &str); 7] = [
     ("n: ", "new"),
-    ("e: ", "edit"),
+    ("Enter: ", "edit"),
     ("E: ", "editor"),
     ("p: ", "priority"),
     ("s: ", "status"),

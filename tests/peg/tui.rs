@@ -469,7 +469,7 @@ fn panel_text(line: &str) -> &str {
 #[test]
 fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
     let d = graph_detail();
-    let buffer = draw(60, 16, |f| {
+    let buffer = draw(60, 24, |f| {
         let mut panel = TaskDetails::new();
         panel.show(Some(&d));
         panel.render(f, f.area(), Some(&d), false)
@@ -532,7 +532,7 @@ fn clicking_a_task_in_either_dependency_list_jumps_to_it() {
         detail(row(3, BoardStatus::Blocked)),
     ];
     let mut b = Board::new(tasks.clone());
-    let screen = render_board(&mut b, 100, 18);
+    let screen = render_board(&mut b, 100, 24);
     let y = screen
         .iter()
         .position(|l| details_part(l).contains("#2") && details_part(l).contains("#3"))
@@ -541,7 +541,7 @@ fn clicking_a_task_in_either_dependency_list_jumps_to_it() {
     assert_eq!(selected_key(&b), Some("#3"));
 
     let mut b = Board::new(tasks);
-    render_board(&mut b, 100, 18);
+    render_board(&mut b, 100, 24);
     let x = screen[y].rfind("#2").map(|i| screen[y][..i].chars().count()).unwrap();
     click(&mut b, x, y);
     assert_eq!(selected_key(&b), Some("#2"));
@@ -620,9 +620,9 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     one.dependencies = vec![row(2, BoardStatus::Canceled)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
-    // The cursor visits the top line and the title, skipping blank lines and borders; the
-    // dependency's row follows the Dependencies title and its list's heading.
-    press(&mut b, "2jjj");
+    // The cursor visits the top line, the title, the empty description, and the lists'
+    // headings, skipping blank lines and borders; the dependency's row comes next.
+    press(&mut b, "2jjjj");
     press_enter(&mut b);
     assert_eq!(
         selected_key(&b),
@@ -641,10 +641,10 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     one.blocking = vec![row(4, BoardStatus::Ready)];
     let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
     let mut b = Board::new(std::iter::once(one).chain(others).collect());
-    render_board(&mut b, 100, 18);
-    // After the top line and the title come #2 and #3, with #4 beside #2.
+    render_board(&mut b, 100, 24);
+    // After the top line, title, description, and headings come #2 and #3, #4 beside #2.
     let cell_bg = |b: &mut Board, label: &str| {
-        let buffer = draw(100, 18, |f| b.draw(f));
+        let buffer = draw(100, 24, |f| b.draw(f));
         let screen = lines(&buffer);
         let y = screen
             .iter()
@@ -653,7 +653,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
         let x = char_column(&screen[y], label) as u16;
         buffer[(x, y as u16)].bg
     };
-    press(&mut b, "2jj");
+    press(&mut b, "2jjjj");
     assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
@@ -663,7 +663,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
     // The mark runs across the whole Blocking list, which ends before the panel's padding
     // and border at column 97.
-    let buffer = draw(100, 18, |f| b.draw(f));
+    let buffer = draw(100, 24, |f| b.draw(f));
     let screen = lines(&buffer);
     let y = screen.iter().position(|l| details_part(l).contains("#4 ")).unwrap() as u16;
     assert_eq!(buffer[(97, y)].bg, Color::Indexed(24), "{screen:#?}");
@@ -673,22 +673,21 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
 }
 
 #[test]
-fn e_in_details_edits_the_field_under_the_cursor() {
+fn enter_in_details_edits_the_field_under_the_cursor() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.description = Some("Desc".into());
     d.acceptance_criteria = Some("Crit".into());
     let mut b = Board::new(vec![d]);
-    render_board(&mut b, 100, 18);
-    // The cursor moves from the top line to the title, then the description and criteria.
-    press(&mut b, "2je");
-    assert!(renaming(&render_board(&mut b, 100, 18)), "e on the title renames");
-    press_code(&mut b, KeyCode::Esc);
-    press_enter(&mut b);
-    assert!(renaming(&render_board(&mut b, 100, 18)), "Enter on the title too");
+    render_board(&mut b, 100, 24);
+    // The cursor moves from the top line to the title, then down to the criteria last.
+    start_rename(&mut b);
+    assert!(renaming(&render_board(&mut b, 100, 24)), "Enter on the title renames");
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(b.focus(), Focus::Details);
 
-    press(&mut b, "Ge!");
+    press(&mut b, "G");
+    press_enter(&mut b);
+    press(&mut b, "!");
     let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
     let Some(Command::EditTask {
         edit: TaskEdit::Text { edited, .. },
@@ -700,36 +699,35 @@ fn e_in_details_edits_the_field_under_the_cursor() {
     assert_eq!(edited.description.as_deref(), Some("Desc"));
     assert!(
         edited.acceptance_criteria.as_deref().unwrap_or_default().contains('!'),
-        "e on the criteria types into them: {edited:?}"
+        "Enter on the criteria types into them: {edited:?}"
     );
 }
 
 #[test]
-fn the_cursor_reaches_an_empty_blocking_list_and_e_or_enter_edits_it() {
+fn enter_on_an_empty_blocking_list_edits_it() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready)];
-    let tasks = vec![one, detail(row(2, BoardStatus::Ready))];
-    for key in [KeyCode::Char('e'), KeyCode::Enter] {
-        let mut b = Board::new(tasks.clone());
-        render_board(&mut b, 100, 18);
-        // Down past the title to #2, then right onto the Blocking list's None.
-        press(&mut b, "2jjl");
-        press_code(&mut b, key);
-        assert_eq!(b.focus(), Focus::Tasks, "{key:?} starts picking");
-        // #2 is the next line; picking it now makes it blocked by #1.
-        press(&mut b, "j");
-        assert_eq!(press_enter(&mut b), link("#2", "#1"), "{key:?}");
-    }
+    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
+    render_board(&mut b, 100, 24);
+    // Down past the title, description, and headings to #2, then right onto the Blocking
+    // list's None.
+    press(&mut b, "2jjjjl");
+    press_enter(&mut b);
+    assert_eq!(b.focus(), Focus::Tasks, "Enter starts picking");
+    // #2 is the next line; picking it now makes it blocked by #1.
+    press(&mut b, "j");
+    assert_eq!(press_enter(&mut b), link("#2", "#1"));
 }
 
 #[test]
-fn e_on_a_blocked_task_edits_what_the_task_is_blocking() {
+fn enter_on_the_blocking_heading_edits_what_the_task_is_blocking() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.blocking = vec![row(2, BoardStatus::Blocked)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Blocked))]);
-    render_board(&mut b, 100, 18);
-    // Down past the title lands on the empty Depends on list, and right of it is #2.
-    press(&mut b, "2jjle");
+    render_board(&mut b, 100, 24);
+    // Down past the title and description to the lists' headings, then right to Blocking.
+    press(&mut b, "2jjjl");
+    press_enter(&mut b);
     assert_eq!(b.focus(), Focus::Tasks, "picking in the tasks panel");
     // #2 is two lines down, past the Blocked header, and already blocked by #1.
     press(&mut b, "jj");
@@ -799,7 +797,7 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
-    let hints = "n: new   e: edit   E: editor   p: priority   s: status   d: delete   <1..3>: windows";
+    let hints = "n: new   Enter: edit   E: editor   p: priority   s: status   d: delete   <1..3>: windows";
     assert_eq!(inner(&screen[1]), hints, "{screen:#?}");
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
     let narrow = render_board(&mut b, 80, 12);
@@ -1050,10 +1048,9 @@ fn task_line(screen: &[String], label: &str) -> usize {
 }
 
 #[test]
-fn e_on_the_depends_on_list_edits_it_and_each_pick_links() {
+fn enter_on_the_depends_on_heading_edits_it_and_each_pick_links() {
     let mut b = three_section_board();
-    // Down past the top line and title to the empty Depends on list.
-    press(&mut b, "2gjje");
+    start_depends_on(&mut b);
     assert_eq!(b.focus(), Focus::Tasks);
     let screen = render_board(&mut b, 100, 12);
     assert!(inner(&screen[1]).starts_with("n: new"), "the header keeps its shortcuts");
@@ -1074,7 +1071,8 @@ fn e_on_the_depends_on_list_edits_it_and_each_pick_links() {
 #[test]
 fn esc_returns_to_the_details_panel_when_editing_started_there() {
     let mut b = three_section_board();
-    press(&mut b, "2gjjejj");
+    start_depends_on(&mut b);
+    press(&mut b, "jj");
     assert_eq!(b.focus(), Focus::Tasks, "editing picks in the tasks panel");
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(selected_key(&b), Some("#1"));
@@ -1084,7 +1082,8 @@ fn esc_returns_to_the_details_panel_when_editing_started_there() {
 #[test]
 fn tab_while_editing_dependencies_switches_to_what_the_task_is_blocking() {
     let mut b = three_section_board();
-    press(&mut b, "2gjjejj");
+    start_depends_on(&mut b);
+    press(&mut b, "jj");
     press_code(&mut b, KeyCode::Tab);
     assert_eq!(press_enter(&mut b), link("#2", "#1"));
     press_code(&mut b, KeyCode::Tab);
@@ -1097,7 +1096,7 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
     one.dependencies = vec![row(2, BoardStatus::Ready)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
     render_board(&mut b, 100, 12);
-    press(&mut b, "2gjje");
+    start_depends_on(&mut b);
     let buffer = draw(100, 12, |f| b.draw(f));
     let screen = lines(&buffer);
     let y = task_line(&screen, "#2");
@@ -1120,7 +1119,7 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
 #[test]
 fn clicking_tasks_while_editing_dependencies_links_them() {
     let mut b = three_section_board();
-    press(&mut b, "2gjje");
+    start_depends_on(&mut b);
     let screen = render_board(&mut b, 100, 12);
     let task = task_line(&screen, "#3");
     assert_eq!(click(&mut b, 6, task), link("#1", "#3"));
@@ -1132,9 +1131,9 @@ fn clicking_tasks_while_editing_dependencies_links_them() {
 #[test]
 fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
     let mut b = three_section_board();
-    render_board(&mut b, 100, 18);
-    press(&mut b, "2gjje");
-    let buffer = draw(100, 18, |f| b.draw(f));
+    render_board(&mut b, 100, 24);
+    start_depends_on(&mut b);
+    let buffer = draw(100, 24, |f| b.draw(f));
     let screen = lines(&buffer);
     let title = screen
         .iter()
@@ -1164,7 +1163,7 @@ fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
 
     // A click on the Blocking list edits what the task is blocking.
     assert_eq!(click(&mut b, 90, headings), None);
-    let buffer = draw(100, 18, |f| b.draw(f));
+    let buffer = draw(100, 24, |f| b.draw(f));
     let x = char_column(&screen[headings], "Blocking") as u16;
     assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
     let row = task_line(&screen, "#2");
@@ -1253,10 +1252,10 @@ fn editing(screen: &[String]) -> bool {
 }
 
 #[test]
-fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
+fn enter_on_the_description_edits_it_inside_the_details_panel_in_its_usual_place() {
     let mut b = described_board();
     let before = render_board(&mut b, 100, 20);
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     let screen = render_board(&mut b, 100, 20);
     assert!(editing(&screen), "{screen:#?}");
     // Both panels keep their place and size.
@@ -1300,7 +1299,7 @@ fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
 #[test]
 fn tab_moves_to_the_criteria_box() {
     let mut b = described_board();
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     b.handle_key(KeyEvent::from(KeyCode::Tab));
     press(&mut b, " done");
     assert_eq!(
@@ -1312,7 +1311,7 @@ fn tab_moves_to_the_criteria_box() {
 #[test]
 fn emptying_a_box_clears_its_field() {
     let mut b = described_board();
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     for _ in "Old description".chars() {
         b.handle_key(KeyEvent::from(KeyCode::Backspace));
     }
@@ -1322,9 +1321,9 @@ fn emptying_a_box_clears_its_field() {
 #[test]
 fn saving_or_leaving_without_changes_sends_nothing() {
     let mut b = described_board();
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     assert_eq!(b.handle_key(ctrl('s')), None);
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     assert!(!b.should_quit(), "Esc ended the edit, not the board");
     let screen = render_board(&mut b, 100, 20);
@@ -1334,7 +1333,8 @@ fn saving_or_leaving_without_changes_sends_nothing() {
 #[test]
 fn esc_after_changes_asks_whether_to_save_them() {
     let mut b = described_board();
-    press(&mut b, "ex");
+    start_text_edit(&mut b);
+    press(&mut b, "x");
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     let screen = render_board(&mut b, 100, 20);
     assert!(
@@ -1351,7 +1351,8 @@ fn esc_after_changes_asks_whether_to_save_them() {
     );
 
     // Yes saves the change and stops editing.
-    press(&mut b, "ex");
+    start_text_edit(&mut b);
+    press(&mut b, "x");
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(
         press_code(&mut b, KeyCode::Char('y')),
@@ -1361,7 +1362,8 @@ fn esc_after_changes_asks_whether_to_save_them() {
     assert!(!editing(&screen), "{screen:#?}");
 
     // No throws the change away.
-    press(&mut b, "ex");
+    start_text_edit(&mut b);
+    press(&mut b, "x");
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(press_code(&mut b, KeyCode::Char('n')), None);
     let screen = render_board(&mut b, 100, 20);
@@ -1370,11 +1372,13 @@ fn esc_after_changes_asks_whether_to_save_them() {
 }
 
 #[test]
-fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
+fn enter_on_a_section_header_folds_it_and_e_types_into_a_rename() {
     let mut b = three_section_board();
-    press(&mut b, "ke");
+    press(&mut b, "k");
+    press_enter(&mut b);
     let screen = render_board(&mut b, 100, 12);
     assert!(!editing(&screen), "{screen:#?}");
+    press_enter(&mut b);
 
     press(&mut b, "j");
     start_rename(&mut b);
@@ -1386,9 +1390,24 @@ fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
 }
 
 /// Starts renaming the selected task as a person does: into the details panel, up to its
-/// top, down to its title, and `e`.
+/// top, down to its title, and Enter.
 fn start_rename(b: &mut Board) {
-    press(b, "2gje");
+    press(b, "2gj");
+    press_enter(b);
+}
+
+/// Starts editing the selected task's description and criteria from the description's first
+/// line, below the title.
+fn start_text_edit(b: &mut Board) {
+    press(b, "2gjj");
+    press_enter(b);
+}
+
+/// Starts picking what the selected task depends on from its list's heading, below the title
+/// and description, for a task whose description takes one line.
+fn start_depends_on(b: &mut Board) {
+    press(b, "2gjjj");
+    press_enter(b);
 }
 
 /// Whether `screen` shows the details panel renaming a task.
@@ -1759,8 +1778,10 @@ fn the_wheel_scrolls_the_details_panel_to_its_last_line() {
     for _ in 0..40 {
         wheel(&mut b, true, 80, 6);
     }
+    // The last line is the empty criteria box's bottom border.
     let rows = details_rows(&render_board(&mut b, 100, 12));
-    assert!(rows.iter().any(|r| r.contains("line 20")), "{rows:#?}");
+    assert!(rows.last().is_some_and(|r| r.contains('╰')), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("Acceptance Criteria")), "{rows:#?}");
     assert!(!rows.iter().any(|r| r.contains("#1 Ready")), "{rows:#?}");
 }
 
@@ -1814,7 +1835,7 @@ fn the_wheel_moves_the_text_cursor_while_editing_and_does_nothing_under_a_prompt
         ..detail(row(1, BoardStatus::Ready))
     }]);
     render_board(&mut b, 100, 16);
-    press(&mut b, "e");
+    start_text_edit(&mut b);
     render_board(&mut b, 100, 16);
     wheel(&mut b, false, 80, 8);
     press(&mut b, "^");
