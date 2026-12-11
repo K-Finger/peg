@@ -297,7 +297,11 @@ fn details_names_the_assignee() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude@devbox".into());
     let screen = render_details(&d, 50, 6);
-    assert_eq!(panel_text(&screen[4]), "Assignee   claude@devbox", "{screen:#?}");
+    assert_eq!(
+        panel_text(&screen[4]),
+        "Assignee   claude@devbox",
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -305,13 +309,18 @@ fn long_worker_names_keep_their_last_three_columns_within_sixteen() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("worker-1432687349".into());
     let screen = render_details(&d, 60, 6);
-    assert_eq!(panel_text(&screen[4]), "Assignee   worker-14326…349", "{screen:#?}");
+    assert_eq!(
+        panel_text(&screen[4]),
+        "Assignee   worker-14326…349",
+        "{screen:#?}"
+    );
 
     let mut list = TaskList::new(vec![d.row]);
     let screen = render_list(&mut list, 60, 4);
     let line = screen.iter().find(|l| l.contains("#8")).unwrap();
     assert!(
-        line.trim_end_matches([' ', '│']).ends_with(" worker-14326…349"),
+        line.trim_end_matches([' ', '│'])
+            .ends_with(" worker-14326…349"),
         "{screen:#?}"
     );
 }
@@ -323,7 +332,11 @@ fn details_cuts_a_long_assignee_to_the_room_left() {
     // 26 columns leave 22 inside and 11 after the labels and gutter, its last three columns
     // kept after the `…`.
     let screen = render_details(&d, 26, 6);
-    assert_eq!(panel_text(&screen[4]), "Assignee   claude-…ame", "{screen:#?}");
+    assert_eq!(
+        panel_text(&screen[4]),
+        "Assignee   claude-…ame",
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -341,7 +354,11 @@ fn details_colors_the_status_and_priority() {
         panel.show(Some(&d));
         let buffer = draw(40, 6, |f| panel.render(f, f.area(), Some(&d), true));
         // Values start after the border, padding, eight label columns, and the gutter.
-        assert_eq!(buffer[(13, 2)].fg, Color::Green, "the status is Ready's green");
+        assert_eq!(
+            buffer[(13, 2)].fg,
+            Color::Green,
+            "the status is Ready's green"
+        );
         assert_eq!(buffer[(13, 3)].fg, color, "{priority:?}");
     }
 }
@@ -349,6 +366,7 @@ fn details_colors_the_status_and_priority() {
 #[test]
 fn enter_on_the_status_or_priority_asks_for_a_new_one() {
     let mut b = three_section_board();
+    render_board(&mut b, 100, 12);
     press(&mut b, "2gj");
     press_enter(&mut b);
     let screen = render_board(&mut b, 100, 12).join("\n");
@@ -373,7 +391,10 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     let description = line_of("─ Description ─").expect("description separator");
     let dependencies = line_of("Blocks").expect("dependencies");
     let criteria = line_of("─ Acceptance Criteria ─").expect("criteria separator");
-    assert!(description < dependencies && dependencies < criteria, "{screen:#?}");
+    assert!(
+        description < dependencies && dependencies < criteria,
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -385,7 +406,11 @@ fn details_wraps_the_title_and_the_description_as_the_editor_does() {
     // 30 columns leave 26 inside the panel and 25 for text, one kept for the cursor past a
     // full line.
     // The title wraps beside its label, in the 15 columns after the labels and gutter.
-    assert_eq!(panel_text(&screen[1]), "   Title   Consume and", "{screen:#?}");
+    assert_eq!(
+        panel_text(&screen[1]),
+        "   Title   Consume and",
+        "{screen:#?}"
+    );
     assert!(
         panel_text(&screen[2]).starts_with("           normalize"),
         "{screen:#?}"
@@ -497,12 +522,24 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         let x = 2 + char_column(list[y], text);
         &buffer[(x as u16, (top + y) as u16)]
     };
-    assert_eq!(cell("Depends on", 0).fg, Color::LightBlue, "headings are blue");
+    assert_eq!(
+        cell("Depends on", 0).fg,
+        Color::LightBlue,
+        "headings are blue"
+    );
     assert_eq!(cell("Blocks", 0).fg, Color::LightBlue);
     assert_eq!(cell("╭", 0).fg, Color::DarkGray, "the boxes are grey");
-    assert_eq!(cell("#9", 3).fg, Color::Yellow, "IDs take their status color");
+    assert_eq!(
+        cell("#9", 3).fg,
+        Color::Yellow,
+        "IDs take their status color"
+    );
     assert_eq!(cell("#15", 2).fg, Color::Red);
-    assert_eq!(cell("Storage", 2).fg, Color::DarkGray, "done tasks are grey");
+    assert_eq!(
+        cell("Storage", 2).fg,
+        Color::DarkGray,
+        "done tasks are grey"
+    );
 }
 
 #[test]
@@ -514,7 +551,10 @@ fn details_shows_its_move_keys_in_the_bottom_border_only_while_focused() {
     // The details panel's bottom border starts at column 58.
     let line = bottom(&mut b);
     let border: String = line.chars().skip(58).collect();
-    assert!(border.ends_with("h/j/k/l: move  Enter: edit ╯"), "at the right: {line}");
+    assert!(
+        border.ends_with("h/j/k/l: move  Enter: edit ╯"),
+        "at the right: {line}"
+    );
 }
 
 #[test]
@@ -526,10 +566,17 @@ fn each_dependency_list_starts_with_add_even_when_empty() {
         .iter()
         .position(|l| l.contains("Depends on"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let rows: Vec<&str> = screen[top + 1..top + 4].iter().map(|l| panel_text(l)).collect();
+    let rows: Vec<&str> = screen[top + 1..top + 4]
+        .iter()
+        .map(|l| panel_text(l))
+        .collect();
     assert_eq!(
         rows,
-        ["│ + Add                   │  │ + Add                   │", "│                         │  │ #2 Task 2               │", "╰─────────────────────────╯  ╰─────────────────────────╯"],
+        [
+            "│ + Add                   │  │ + Add                   │",
+            "│                         │  │ #2 Task 2               │",
+            "╰─────────────────────────╯  ╰─────────────────────────╯"
+        ],
         "{screen:#?}"
     );
 }
@@ -555,7 +602,10 @@ fn clicking_a_task_in_either_dependency_list_jumps_to_it() {
 
     let mut b = Board::new(tasks);
     render_board(&mut b, 100, 24);
-    let x = screen[y].rfind("#2").map(|i| screen[y][..i].chars().count()).unwrap();
+    let x = screen[y]
+        .rfind("#2")
+        .map(|i| screen[y][..i].chars().count())
+        .unwrap();
     click(&mut b, x, y);
     assert_eq!(selected_key(&b), Some("#2"));
 }
@@ -644,7 +694,10 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     );
     assert_eq!(b.focus(), Focus::Details);
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("Task 2") && screen[5].contains("Canceled"), "{screen:#?}");
+    assert!(
+        screen[4].contains("Task 2") && screen[5].contains("Canceled"),
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -671,17 +724,36 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
     press(&mut b, "l");
-    assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24), "nothing beside #3");
+    assert_eq!(
+        cell_bg(&mut b, "#3 "),
+        Color::Indexed(24),
+        "nothing beside #3"
+    );
     press(&mut b, "kl");
-    assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
+    assert_eq!(
+        cell_bg(&mut b, "#4 "),
+        Color::Indexed(24),
+        "the blocked task"
+    );
     // The mark runs across the inside of the Blocks box, which ends before its padding and
     // side at column 95.
     let buffer = draw(100, 24, |f| b.draw(f));
     let screen = lines(&buffer);
-    let y = screen.iter().position(|l| details_part(l).contains("#4 ")).unwrap() as u16;
+    let y = screen
+        .iter()
+        .position(|l| details_part(l).contains("#4 "))
+        .unwrap() as u16;
     assert_eq!(buffer[(95, y)].bg, Color::Indexed(24), "{screen:#?}");
-    assert_ne!(buffer[(97, y)].bg, Color::Indexed(24), "the box's side is not marked");
-    assert_ne!(cell_bg(&mut b, "#2 "), Color::Indexed(24), "only its cell is marked");
+    assert_ne!(
+        buffer[(97, y)].bg,
+        Color::Indexed(24),
+        "the box's side is not marked"
+    );
+    assert_ne!(
+        cell_bg(&mut b, "#2 "),
+        Color::Indexed(24),
+        "only its cell is marked"
+    );
     press_enter(&mut b);
     assert_eq!(selected_key(&b), Some("#4"));
 }
@@ -695,7 +767,10 @@ fn enter_in_details_edits_the_field_under_the_cursor() {
     render_board(&mut b, 100, 24);
     // The cursor moves from the top line to the title, then down to the criteria last.
     start_rename(&mut b);
-    assert!(renaming(&render_board(&mut b, 100, 24)), "Enter on the title renames");
+    assert!(
+        renaming(&render_board(&mut b, 100, 24)),
+        "Enter on the title renames"
+    );
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(b.focus(), Focus::Details);
 
@@ -712,7 +787,11 @@ fn enter_in_details_edits_the_field_under_the_cursor() {
     };
     assert_eq!(edited.description.as_deref(), Some("Desc"));
     assert!(
-        edited.acceptance_criteria.as_deref().unwrap_or_default().contains('!'),
+        edited
+            .acceptance_criteria
+            .as_deref()
+            .unwrap_or_default()
+            .contains('!'),
         "Enter on the criteria types into them: {edited:?}"
     );
 }
@@ -753,8 +832,9 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
             .collect(),
     );
     render_board(&mut b, 100, 20);
-    // Put the details cursor on the #8 dependency row, then reload with #7 listed above it.
-    press(&mut b, "2G");
+    // Put the details cursor on the #8 dependency row, above the criteria's `None`, then
+    // reload with #7 listed above it.
+    press(&mut b, "2Gk");
 
     b.update(
         [with(vec![
@@ -1058,7 +1138,10 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     assert!(screen.contains(" #1 depends on… "), "{screen}");
     assert!(screen.contains("▌ #2"), "{screen}");
     assert!(screen.contains("#3 Task 3"), "{screen}");
-    assert!(!screen.contains("#1 Task 1"), "the task itself is left out: {screen}");
+    assert!(
+        !screen.contains("#1 Task 1"),
+        "the task itself is left out: {screen}"
+    );
     // The highlighted task, #2, takes the selection color across its line.
     let buffer = draw(100, 24, |f| b.draw(f));
     let text = lines(&buffer);
@@ -1069,11 +1152,19 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     // The cursor starts on #2, which is linked, so Enter unlinks it, flashing its bar bright
     // across the line until the board draws again once the flash ends.
     assert_eq!(press_enter(&mut b), unlink("#1", "#2"));
-    assert!(b.redraw_at().is_some(), "the flash asks for a frame when it ends");
+    assert!(
+        b.redraw_at().is_some(),
+        "the flash asks for a frame when it ends"
+    );
     let buffer = draw(100, 24, |f| b.draw(f));
     // The picker covers the 58-column tasks panel; its line ends before padding and border.
     let end = 55;
-    assert_eq!(buffer[(end, y as u16)].bg, Color::Indexed(141), "{:#?}", lines(&buffer));
+    assert_eq!(
+        buffer[(end, y as u16)].bg,
+        Color::Indexed(141),
+        "{:#?}",
+        lines(&buffer)
+    );
     press_code(&mut b, KeyCode::Down);
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
 
@@ -1081,7 +1172,10 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     let screen = render_board(&mut b, 100, 24).join("\n");
     assert!(!screen.contains(" #1 depends on… "), "closed: {screen}");
     assert_eq!(b.focus(), Focus::Details);
-    assert!(!b.should_quit(), "Esc closes the picker rather than quitting");
+    assert!(
+        !b.should_quit(),
+        "Esc closes the picker rather than quitting"
+    );
 }
 
 #[test]
@@ -1120,8 +1214,14 @@ fn the_picker_moves_with_j_and_k_and_leaves_out_finished_tasks() {
     render_board(&mut b, 100, 24);
     start_depends_on(&mut b);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(!screen.contains("#4 Task 4"), "canceled and unlinked: {screen}");
-    assert!(screen.contains("▌ #5"), "done but linked, so it can be unlinked: {screen}");
+    assert!(
+        !screen.contains("#4 Task 4"),
+        "canceled and unlinked: {screen}"
+    );
+    assert!(
+        screen.contains("▌ #5"),
+        "done but linked, so it can be unlinked: {screen}"
+    );
     // The cursor starts on #2; j moves to #3, j to #5, and k back to #3.
     press(&mut b, "jjk");
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
@@ -1383,6 +1483,8 @@ fn start_rename(b: &mut Board) {
 /// Starts editing the selected task's description and criteria from the description's first
 /// line, below the title, status, priority, and assignee.
 fn start_text_edit(b: &mut Board) {
+    // The panel wraps to its width from the last draw, so draw before moving the cursor.
+    render_board(b, 100, 20);
     press(b, "2gjjjj");
     press_enter(b);
 }
@@ -1435,7 +1537,10 @@ fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
     // the labels and gutter.
     let details = |y: usize| screen[y].split("││").nth(1).unwrap_or_default();
     assert!(details(4).contains("Title"), "{screen:#?}");
-    assert!(details(4).contains("Task 1 with a much longer"), "{screen:#?}");
+    assert!(
+        details(4).contains("Task 1 with a much longer"),
+        "{screen:#?}"
+    );
     assert!(details(5).contains("name that keeps going"), "{screen:#?}");
     assert_eq!(
         press_enter(&mut b),
@@ -1742,10 +1847,14 @@ fn the_wheel_over_the_details_panel_scrolls_it_a_line_per_turn_without_taking_fo
     let before = details_rows(&render_board(&mut b, 100, 12));
     wheel(&mut b, true, 80, 6);
     let once = details_rows(&render_board(&mut b, 100, 12));
-    assert_eq!(once[..6], before[1..], "the first turn scrolls, cursor or not");
+    assert_eq!(
+        once[..6],
+        before[1..],
+        "the first turn scrolls, cursor or not"
+    );
     wheel(&mut b, true, 80, 6);
     let twice = details_rows(&render_board(&mut b, 100, 12));
-    assert_eq!(twice[..6], before[2..]);
+    assert_eq!(twice[..5], before[2..]);
     wheel(&mut b, false, 80, 6);
     assert_eq!(details_rows(&render_board(&mut b, 100, 12)), once);
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
@@ -1759,10 +1868,13 @@ fn the_wheel_scrolls_the_details_panel_to_its_last_line() {
     for _ in 0..40 {
         wheel(&mut b, true, 80, 6);
     }
-    // The last line is the empty criteria box's bottom border.
+    // The last line is the empty criteria's `None`.
     let rows = details_rows(&render_board(&mut b, 100, 12));
-    assert!(rows.last().is_some_and(|r| r.contains('╰')), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.contains("Acceptance Criteria")), "{rows:#?}");
+    assert!(rows.last().is_some_and(|r| r.contains("None")), "{rows:#?}");
+    assert!(
+        rows.iter().any(|r| r.contains("Acceptance Criteria")),
+        "{rows:#?}"
+    );
     assert!(!rows.iter().any(|r| r.contains("Task 1")), "{rows:#?}");
 }
 
@@ -1776,7 +1888,10 @@ fn motion_keys_move_the_details_cursor_again_after_the_wheel() {
     render_board(&mut b, 100, 12);
     press(&mut b, "2g");
     let rows = details_rows(&render_board(&mut b, 100, 12));
-    assert!(rows[0].contains("Task 1"), "g returns to the top: {rows:#?}");
+    assert!(
+        rows[0].contains("Task 1"),
+        "g returns to the top: {rows:#?}"
+    );
 }
 
 /// A board whose only task has a 20-line description, longer than a 12-row board's details
@@ -1880,10 +1995,16 @@ fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height(
 fn activity_panel_hides_when_empty_or_short_of_room() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 24);
-    assert!(!screen.iter().any(|l| l.contains("Activity")), "{screen:#?}");
+    assert!(
+        !screen.iter().any(|l| l.contains("Activity")),
+        "{screen:#?}"
+    );
     b.set_activity(activity(2));
     let screen = render_board(&mut b, 100, 12);
-    assert!(!screen.iter().any(|l| l.contains("Activity")), "{screen:#?}");
+    assert!(
+        !screen.iter().any(|l| l.contains("Activity")),
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -1922,8 +2043,16 @@ fn three_focuses_the_activity_panel_and_motions_then_scroll_it() {
     press(&mut b, "3");
     assert_eq!(b.focus(), Focus::Activity);
     let buffer = draw(100, 24, |f| b.draw(f));
-    assert_eq!(buffer[(0, 17)].fg, Color::Indexed(208), "its border takes focus");
-    assert_ne!(buffer[(0, 3)].fg, Color::Indexed(208), "the tasks border lets go");
+    assert_eq!(
+        buffer[(0, 17)].fg,
+        Color::Indexed(208),
+        "its border takes focus"
+    );
+    assert_ne!(
+        buffer[(0, 3)].fg,
+        Color::Indexed(208),
+        "the tasks border lets go"
+    );
 
     press(&mut b, "g");
     let screen = render_board(&mut b, 100, 24);
@@ -1972,8 +2101,14 @@ fn slash_searches_the_task_list_and_esc_clears_it() {
     let tasks = tasks_part(&render_board(&mut b, 100, 12));
     assert!(tasks.contains("/task 2"), "{tasks}");
     assert!(tasks.contains("#2 Task 2"), "{tasks}");
-    assert!(!tasks.contains("Task 1") && !tasks.contains("Task 3"), "{tasks}");
-    assert!(!tasks.contains("In Progress"), "empty sections hide: {tasks}");
+    assert!(
+        !tasks.contains("Task 1") && !tasks.contains("Task 3"),
+        "{tasks}"
+    );
+    assert!(
+        !tasks.contains("In Progress"),
+        "empty sections hide: {tasks}"
+    );
 
     // Enter keeps the search, and the cursor rests on what it shows.
     press_enter(&mut b);
@@ -1984,7 +2119,10 @@ fn slash_searches_the_task_list_and_esc_clears_it() {
     // Esc brings every task back, the cursor staying on #2.
     press_code(&mut b, KeyCode::Esc);
     let tasks = tasks_part(&render_board(&mut b, 100, 12));
-    assert!(tasks.contains("Task 1") && tasks.contains("Task 3"), "{tasks}");
+    assert!(
+        tasks.contains("Task 1") && tasks.contains("Task 3"),
+        "{tasks}"
+    );
     assert!(!tasks.contains("/task"), "{tasks}");
     assert_eq!(selected_key(&b), Some("#2"));
 }
