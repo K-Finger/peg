@@ -11,7 +11,8 @@ use super::Motion;
 use unicode_width::UnicodeWidthStr;
 
 use super::widgets::{
-    FOCUS, SELECTED, panel, priority_name, render_rows, status_color, status_label, truncate,
+    FOCUS, NAME_WIDTH, SELECTED, panel, priority_name, render_rows, status_color, status_label,
+    truncate,
 };
 use crate::task::model::Priority;
 
@@ -404,7 +405,7 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
     ];
     let width = width as usize;
     let left: usize = line.iter().map(Span::width).sum();
-    let name = row.assignee.as_deref().unwrap_or("Unassigned");
+    let name = truncate(row.assignee.as_deref().unwrap_or("Unassigned"), NAME_WIDTH);
     // Where a priority label `label_width` columns wide starts: centered, or a column past
     // the status when centering would overlap it.
     let start_of = |label_width: usize| (width.saturating_sub(label_width) / 2).max(left + 1);
@@ -422,7 +423,7 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
     line.push(Span::raw(label).fg(priority_color(priority)));
     // Less room than a character and its `…` would name nobody.
     if name_room >= 2 {
-        let name = truncate(name, name_room);
+        let name = truncate(&name, name_room);
         let used: usize = line.iter().map(Span::width).sum();
         line.push(Span::raw(" ".repeat(width.saturating_sub(used + name.width()))));
         let name = Span::raw(name);

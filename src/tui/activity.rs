@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 
 use super::Motion;
 use super::view::ActivityEntry;
-use super::widgets::{MUTED, panel, truncate_spans};
+use super::widgets::{MUTED, NAME_WIDTH, panel, truncate, truncate_spans};
 use crate::time::format_utc;
 
 /// [`Activity`] is the Activity panel's events and scroll position.
@@ -86,7 +86,7 @@ fn entry_line(entry: &ActivityEntry, width: u16) -> Line<'static> {
     let clock = stamp.rsplit_once(' ').map_or(stamp.as_str(), |(_, time)| time);
     let mut spans = vec![
         Span::raw(format!("{clock} ")).fg(MUTED),
-        Span::raw(format!("{} ", entry.actor)).fg(MUTED),
+        Span::raw(format!("{} ", truncate(&entry.actor, NAME_WIDTH))).fg(MUTED),
     ];
     if let Some(task) = &entry.task {
         spans.push(Span::raw(format!("{task} ")));

@@ -343,15 +343,34 @@ fn details_right_aligns_the_assignee_name() {
 }
 
 #[test]
+fn long_worker_names_keep_their_last_three_columns_within_sixteen() {
+    let mut d = detail(row(8, BoardStatus::Active));
+    d.row.assignee = Some("worker-1432687349".into());
+    let screen = render_details(&d, 60, 6);
+    assert!(
+        inner(&screen[1]).ends_with("Medium Priority     worker-14326…349"),
+        "{screen:#?}"
+    );
+
+    let mut list = TaskList::new(vec![d.row]);
+    let screen = render_list(&mut list, 60, 4);
+    let line = screen.iter().find(|l| l.contains("#8")).unwrap();
+    assert!(
+        line.trim_end_matches([' ', '│']).ends_with(" worker-14326…349"),
+        "{screen:#?}"
+    );
+}
+
+#[test]
 fn details_shortens_the_priority_then_cuts_a_long_assignee_to_fit() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude-opus@a-very-long-hostname".into());
     // 40 columns leave 36 inside: "#8 In Progress" takes 14, a space 1, "Medium" 6, the
-    // gap after it 1, which leaves the name 14.
+    // gap after it 1, which leaves the name 14, its last three columns kept after the `…`.
     let screen = render_details(&d, 40, 6);
     assert_eq!(
         inner(&screen[1]),
-        "#8 In Progress Medium claude-opus@a…",
+        "#8 In Progress Medium claude-opu…ame",
         "{screen:#?}"
     );
 
@@ -532,11 +551,11 @@ fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
     assert_eq!(
         graph,
         [
-            "#4 Sto… ─┐",
-            "         │              ┌── #15 Tes…",
-            "#9 CLI… ─┼── #24 ACP… ──┤",
-            "         │              └── #16 Str…",
-            "#25 Co… ─┘",
+            "#4 …age ─┐",
+            "         │              ┌── #15 …sts",
+            "#9 …ser ─┼── #24 …ner ──┤",
+            "         │              └── #16 …ing",
+            "#25…fig ─┘",
         ],
         "{screen:#?}"
     );
