@@ -279,9 +279,9 @@ impl Board {
     }
 
     /// Scrolls with the mouse wheel: the panel under the pointer, or the tasks panel when the
-    /// pointer is over no panel, moves its cursor one line as `j` and `k` do, without taking
-    /// focus. While text is edited the wheel moves the text cursor, and an open prompt
-    /// ignores it.
+    /// pointer is over no panel, scrolls one line without taking focus. The tasks panel moves
+    /// its cursor as `j` and `k` do; the details and Activity panels move their view. While
+    /// text is edited the wheel moves the text cursor, and an open prompt ignores it.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         let (motion, key) = match mouse.kind {
             MouseEventKind::ScrollDown => (Motion::Next, KeyCode::Down),
@@ -309,9 +309,9 @@ impl Board {
         self.sync_details();
     }
 
-    /// Moves the cursor of `panel` by `motion`. The details panel moves only while it shows a
-    /// task.
-    fn scroll(&mut self, panel: Focus, motion: Motion) {
+    /// Moves the cursor of `panel` by `motion`, as the motion keys do. The Activity panel has
+    /// no cursor and scrolls, and the details panel moves only while it shows a task.
+    fn move_cursor(&mut self, panel: Focus, motion: Motion) {
         match panel {
             Focus::Tasks => self.tasks.move_cursor(motion),
             Focus::Details => {
@@ -320,6 +320,20 @@ impl Board {
                 }
             }
             Focus::Activity => self.activity.scroll(motion),
+        }
+    }
+
+    /// Scrolls `panel` by `motion`, as the mouse wheel does. The details panel scrolls its
+    /// view a line at a time, even where its cursor would stay put; the others move as
+    /// [`Board::move_cursor`] does.
+    fn scroll(&mut self, panel: Focus, motion: Motion) {
+        match panel {
+            Focus::Details => {
+                if let Some(detail) = find_detail(&self.data, &self.tasks) {
+                    self.details.scroll(motion, detail);
+                }
+            }
+            panel => self.move_cursor(panel, motion),
         }
     }
 
@@ -464,7 +478,7 @@ impl Board {
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
             code => match (self.focus, Motion::from_key(code)) {
-                (focus, Some(motion)) => self.scroll(focus, motion),
+                (focus, Some(motion)) => self.move_cursor(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
                     (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
                         self.tasks.toggle_section()

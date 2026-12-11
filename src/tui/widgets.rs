@@ -28,7 +28,8 @@ const CUE_WIDTH: u16 = 16;
 const MIN_TITLE_WIDTH: usize = 12;
 
 /// Draws single-line items, asking `rows` to format only the visible range. The viewport
-/// follows the selection and fills the last page when the panel grows or its data shrinks.
+/// follows the selection, or keeps its offset with nothing selected, and fills the last page
+/// when the panel grows or its data shrinks.
 pub(super) fn render_rows<'a, I: IntoIterator<Item = Line<'a>>>(
     frame: &mut Frame,
     area: Rect,
@@ -42,12 +43,14 @@ pub(super) fn render_rows<'a, I: IntoIterator<Item = Line<'a>>>(
     }
     let page = usize::from(area.height);
     let selected = state.selected().map(|i| i.min(total - 1));
-    let cursor = selected.unwrap_or(0);
     state.select(selected);
-    let start = state
-        .offset()
-        .clamp((cursor + 1).saturating_sub(page), cursor)
-        .min(total.saturating_sub(page));
+    let start = match selected {
+        Some(cursor) => state
+            .offset()
+            .clamp((cursor + 1).saturating_sub(page), cursor),
+        None => state.offset(),
+    }
+    .min(total.saturating_sub(page));
     *state.offset_mut() = start;
     let list = List::new(rows(start..(start + page).min(total))).highlight_style(highlight);
     let mut visible = ListState::default().with_selected(selected.map(|i| i - start));

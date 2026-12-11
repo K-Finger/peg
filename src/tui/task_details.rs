@@ -52,6 +52,8 @@ pub struct TaskDetails {
     state: ListState,
     /// Inner width from the last render, which `move_cursor` and `target` wrap to.
     width: u16,
+    /// Lines the panel showed at its last render, which bounds `scroll`.
+    page: usize,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
     /// Scroll position while the task's text is edited, which follows the text cursor.
@@ -90,11 +92,21 @@ impl TaskDetails {
         }
     }
 
-    /// Moves the cursor over `detail`'s selectable lines, staying put at either end.
+    /// Moves the cursor over `detail`'s selectable lines, staying put at either end. With no
+    /// cursor, after scrolling past every selectable line, it lands on the first selectable
+    /// line from the top of the view, else the last one above it.
     pub fn move_cursor(&mut self, motion: Motion, detail: &TaskDetail) {
         let lines = self.lines(detail);
+        let Some(current) = self.state.selected() else {
+            let top = self.state.offset().min(lines.len());
+            let target = (top..lines.len())
+                .find(|&i| lines[i].selectable())
+                .or_else(|| (0..top).rev().find(|&i| lines[i].selectable()));
+            self.state.select(target);
+            return;
+        };
         // A reload can shrink the details before the next draw clamps the cursor.
-        let current = self.state.selected().unwrap_or(0).min(lines.len());
+        let current = current.min(lines.len());
         let target = match motion {
             Motion::Next => (current + 1..lines.len()).find(|&i| lines[i].selectable()),
             Motion::Previous => (0..current).rev().find(|&i| lines[i].selectable()),
@@ -104,6 +116,30 @@ impl TaskDetails {
         if target.is_some() {
             self.state.select(target);
         }
+    }
+
+    /// Scrolls `detail`'s lines one line, or to either end, as the mouse wheel does, whether
+    /// or not the cursor would move. A cursor scrolled out of view moves to the nearest
+    /// selectable line in view, or to none while no such line is in view.
+    pub fn scroll(&mut self, motion: Motion, detail: &TaskDetail) {
+        let lines = self.lines(detail);
+        let last = lines.len().saturating_sub(self.page);
+        let offset = self.state.offset().min(last);
+        let offset = match motion {
+            Motion::Next => (offset + 1).min(last),
+            Motion::Previous => offset.saturating_sub(1),
+            Motion::First => 0,
+            Motion::Last => last,
+        };
+        *self.state.offset_mut() = offset;
+        let view = offset..(offset + self.page).min(lines.len());
+        let cursor = match self.state.selected() {
+            Some(cursor) if view.contains(&cursor) => Some(cursor),
+            // Off the top, the first line in view is nearest; off the bottom, the last.
+            Some(cursor) if cursor < offset => view.clone().find(|&i| lines[i].selectable()),
+            _ => view.clone().rev().find(|&i| lines[i].selectable()),
+        };
+        self.state.select(cursor);
     }
 
     /// Returns the key of the task the cursor line names.
@@ -127,6 +163,7 @@ impl TaskDetails {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
+        self.page = usize::from(body.height);
         let Some(detail) = detail else {
             return;
         };

@@ -1467,20 +1467,62 @@ fn the_wheel_over_the_tasks_panel_moves_its_cursor() {
 }
 
 #[test]
-fn the_wheel_over_the_details_panel_moves_its_cursor_without_taking_focus() {
-    let mut one = detail(row(1, BoardStatus::Ready));
-    one.dependencies = vec![row(2, BoardStatus::Canceled)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
-    render_board(&mut b, 100, 12);
-    // As `2jjj` would: past the top line, the title, and the priority to the dependency.
-    for _ in 0..3 {
-        wheel(&mut b, true, 80, 6);
-    }
+fn the_wheel_over_the_details_panel_scrolls_it_a_line_per_turn_without_taking_focus() {
+    let mut b = long_board();
+    let before = details_rows(&render_board(&mut b, 100, 12));
+    wheel(&mut b, true, 80, 6);
+    let once = details_rows(&render_board(&mut b, 100, 12));
+    assert_eq!(once[..6], before[1..], "the first turn scrolls, cursor or not");
+    wheel(&mut b, true, 80, 6);
+    let twice = details_rows(&render_board(&mut b, 100, 12));
+    assert_eq!(twice[..6], before[2..]);
+    wheel(&mut b, false, 80, 6);
+    assert_eq!(details_rows(&render_board(&mut b, 100, 12)), once);
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
     assert_eq!(b.focus(), Focus::Tasks);
-    press(&mut b, "2");
-    press_enter(&mut b);
-    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn the_wheel_scrolls_the_details_panel_to_its_last_line() {
+    let mut b = long_board();
+    render_board(&mut b, 100, 12);
+    for _ in 0..40 {
+        wheel(&mut b, true, 80, 6);
+    }
+    let rows = details_rows(&render_board(&mut b, 100, 12));
+    assert!(rows.iter().any(|r| r.contains("line 20")), "{rows:#?}");
+    assert!(!rows.iter().any(|r| r.contains("#1 Ready")), "{rows:#?}");
+}
+
+#[test]
+fn motion_keys_move_the_details_cursor_again_after_the_wheel() {
+    let mut b = long_board();
+    render_board(&mut b, 100, 12);
+    for _ in 0..40 {
+        wheel(&mut b, true, 80, 6);
+    }
+    render_board(&mut b, 100, 12);
+    press(&mut b, "2g");
+    let rows = details_rows(&render_board(&mut b, 100, 12));
+    assert!(rows[0].contains("#1 Ready"), "g returns to the top: {rows:#?}");
+}
+
+/// A board whose only task has a 20-line description, longer than a 12-row board's details
+/// panel.
+fn long_board() -> Board {
+    let lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+    Board::new(vec![TaskDetail {
+        description: Some(lines.join("\n")),
+        ..detail(row(1, BoardStatus::Ready))
+    }])
+}
+
+/// The seven rows inside a 12-row board's details panel, from column 58.
+fn details_rows(screen: &[String]) -> Vec<String> {
+    screen[4..11]
+        .iter()
+        .map(|l| l.chars().skip(58).collect())
+        .collect()
 }
 
 #[test]
