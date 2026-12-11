@@ -716,20 +716,6 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
 }
 
 #[test]
-fn header_right_aligns_the_logo_in_the_focus_color() {
-    let mut b = board(vec![row(1, BoardStatus::Ready)]);
-    for width in [100, 80, 15] {
-        let buffer = draw(width, 12, |f| b.draw(f));
-        let line = &lines(&buffer)[1];
-        assert!(inner(line).ends_with("PEG"), "{line}");
-        // The logo ends before the right padding and border.
-        let x = width - 5;
-        assert_eq!(buffer[(x, 1)].symbol(), "P", "{line}");
-        assert_eq!(buffer[(x, 1)].fg, Color::Indexed(208), "{line}");
-    }
-}
-
-#[test]
 fn task_rows_draw_the_assignee_grey() {
     let claimed = TaskRow {
         assignee: Some("codex".into()),

@@ -1,14 +1,13 @@
-//! The board header displays the keyboard shortcuts available in [`Board`](super::Board), with
-//! the Peg logo at its right end.
+//! The board header displays the keyboard shortcuts available in [`Board`](super::Board).
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use super::widgets::{FOCUS, panel};
+use super::widgets::panel;
 
 /// Rows the header takes: the hint line between its borders.
 pub const HEIGHT: u16 = 3;
@@ -24,23 +23,14 @@ const KEYS: [(&str, &str); 7] = [
 ];
 /// Color of the key in a hint.
 const KEY: Color = Color::Indexed(33);
-/// The logo right-aligned in the header, drawn in bold [`FOCUS`].
-const LOGO: &str = "PEG";
 
-/// Draws the logo at the right end and as many whole shortcuts as fit before it on one line,
-/// tightening the gaps when space is limited. The logo keeps its place, a column clear of the
-/// hints, whenever the header is wide enough to hold it.
+/// Draws as many whole shortcuts as fit on one line, tightening the gaps when space is
+/// limited.
 pub fn render(frame: &mut Frame, area: Rect) {
     let block = panel("", false);
     let body = block.inner(area);
     frame.render_widget(block, area);
-    let mut room = usize::from(body.width);
-    if room >= LOGO.width() {
-        let logo = Line::from(LOGO).fg(FOCUS).bold();
-        frame.render_widget(Paragraph::new(logo).alignment(Alignment::Right), body);
-        room = room.saturating_sub(LOGO.width() + 1);
-    }
-    frame.render_widget(Paragraph::new(hints(room)), body);
+    frame.render_widget(Paragraph::new(hints(usize::from(body.width))), body);
 }
 
 /// Lays out whole shortcuts in at most `room` columns, with gaps of one to three columns.
