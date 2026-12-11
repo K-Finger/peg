@@ -106,6 +106,22 @@ pub enum Focus {
     Details,
 }
 
+/// [`Pane`] names a panel whose cursor motions and the mouse wheel move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Tasks,
+    Details,
+}
+
+impl From<Focus> for Pane {
+    fn from(focus: Focus) -> Self {
+        match focus {
+            Focus::Tasks => Self::Tasks,
+            Focus::Details => Self::Details,
+        }
+    }
+}
+
 /// Keys the details panel shows while editing the description and criteria.
 const EDIT_HINT: &str = " Tab: box  Ctrl+S: save  Esc: cancel ";
 /// Keys the details panel shows while renaming.
@@ -190,9 +206,8 @@ pub struct Board {
     input: Option<Prompt>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
     editing: Option<InPlace>,
-    /// Panel bounds from the last draw used to route wheel events.
-    tasks_area: Rect,
-    details_area: Rect,
+    /// Bounds of each scrollable panel from the last draw, which route wheel events.
+    panes: Vec<(Pane, Rect)>,
     /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
@@ -209,8 +224,7 @@ impl Board {
             pending: None,
             input: None,
             editing: None,
-            tasks_area: Rect::default(),
-            details_area: Rect::default(),
+            panes: Vec::new(),
             error: None,
             quit: false,
         };
@@ -258,9 +272,10 @@ impl Board {
         self.quit
     }
 
-    /// Scrolls with the mouse wheel: the panel under the pointer moves its cursor one line,
-    /// as `j` and `k` do, without taking focus. While text is edited the wheel moves the text
-    /// cursor, and an open prompt ignores it.
+    /// Scrolls with the mouse wheel: the panel under the pointer, or the tasks panel when the
+    /// pointer is over no panel, moves its cursor one line as `j` and `k` do, without taking
+    /// focus. While text is edited the wheel moves the text cursor, and an open prompt
+    /// ignores it.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         let (motion, key) = match mouse.kind {
             MouseEventKind::ScrollDown => (Motion::Next, KeyCode::Down),
@@ -279,14 +294,26 @@ impl Board {
             return;
         }
         let pointer = Position::new(mouse.column, mouse.row);
-        if self.tasks_area.contains(pointer) {
-            self.tasks.move_cursor(motion);
-        } else if self.details_area.contains(pointer)
-            && let Some(detail) = find_detail(&self.data, &self.tasks)
-        {
-            self.details.move_cursor(motion, detail);
-        }
+        let pane = self
+            .panes
+            .iter()
+            .find(|(_, area)| area.contains(pointer))
+            .map_or(Pane::Tasks, |&(pane, _)| pane);
+        self.scroll(pane, motion);
         self.sync_details();
+    }
+
+    /// Moves the cursor of `pane` by `motion`. The details panel moves only while it shows a
+    /// task.
+    fn scroll(&mut self, pane: Pane, motion: Motion) {
+        match pane {
+            Pane::Tasks => self.tasks.move_cursor(motion),
+            Pane::Details => {
+                if let Some(detail) = find_detail(&self.data, &self.tasks) {
+                    self.details.move_cursor(motion, detail);
+                }
+            }
+        }
     }
 
     /// Returns the details of the selected task.
@@ -312,8 +339,7 @@ impl Board {
             Constraint::Percentage(100 - TASKS_PERCENT),
         ])
         .areas(panels);
-        self.tasks_area = left;
-        self.details_area = right;
+        self.panes = vec![(Pane::Tasks, left), (Pane::Details, right)];
         let editing = self.editing.is_some();
         self.tasks
             .render(frame, left, self.focus == Focus::Tasks && !editing);
@@ -398,12 +424,7 @@ impl Board {
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
             code => match (self.focus, Motion::from_key(code)) {
-                (Focus::Tasks, Some(motion)) => self.tasks.move_cursor(motion),
-                (Focus::Details, Some(motion)) => {
-                    if let Some(detail) = find_detail(&self.data, &self.tasks) {
-                        self.details.move_cursor(motion, detail);
-                    }
-                }
+                (focus, Some(motion)) => self.scroll(focus.into(), motion),
                 (Focus::Tasks, None) => match (chord, code) {
                     (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
                         self.tasks.toggle_section()

@@ -1408,17 +1408,15 @@ fn the_wheel_over_the_details_panel_moves_its_cursor_without_taking_focus() {
 }
 
 #[test]
-fn wheel_over_the_header_or_error_leaves_the_details_cursor_in_place() {
-    let mut one = detail(row(1, BoardStatus::Ready));
-    one.dependencies = vec![row(2, BoardStatus::Ready)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
+fn the_wheel_over_the_header_or_error_scrolls_the_tasks_panel() {
+    let mut b = three_section_board();
     b.show_error("reload failed".into());
     render_board(&mut b, 100, 12);
-    press(&mut b, "2G");
-    wheel(&mut b, false, 80, 1);
-    wheel(&mut b, false, 80, 11);
-    press_enter(&mut b);
+    press(&mut b, "2");
+    wheel(&mut b, true, 80, 1);
+    wheel(&mut b, true, 80, 11);
     assert_eq!(selected_key(&b), Some("#2"));
+    assert_eq!(b.focus(), Focus::Details, "the wheel takes no focus");
 }
 
 #[test]
