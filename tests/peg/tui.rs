@@ -656,6 +656,12 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24), "nothing beside #3");
     press(&mut b, "kl");
     assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
+    // The mark runs across the whole Blocking list, which ends before the panel's padding
+    // and border at column 97.
+    let buffer = draw(100, 18, |f| b.draw(f));
+    let screen = lines(&buffer);
+    let y = screen.iter().position(|l| details_part(l).contains("#4 ")).unwrap() as u16;
+    assert_eq!(buffer[(97, y)].bg, Color::Indexed(24), "{screen:#?}");
     assert_ne!(cell_bg(&mut b, "#2 "), Color::Indexed(24), "only its cell is marked");
     press_enter(&mut b);
     assert_eq!(selected_key(&b), Some("#4"));

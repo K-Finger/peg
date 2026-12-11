@@ -30,12 +30,12 @@ const GAP: usize = 2;
 pub(super) enum DependencyLine<'a> {
     /// A line naming no task, such as a heading.
     Plain(Line<'static>),
-    /// A row of the two lists: each list's cell and the task it names, what the task depends
-    /// on first, and the width of the first list, which [`join`] lays them out with.
+    /// A row of the two lists: each list's cell, the task it names, and the list's width,
+    /// which [`join`] lays the cells out with, what the task depends on first.
     Row {
         cells: [Line<'static>; 2],
         tasks: [Option<&'a TaskRow>; 2],
-        left: usize,
+        widths: [usize; 2],
     },
 }
 
@@ -54,7 +54,7 @@ pub(super) fn dependency_lines<'a>(
     }
     let width = usize::from(width);
     let left = width.saturating_sub(GAP) / 2;
-    let right = width.saturating_sub(GAP + left);
+    let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
     let color = |i: usize| {
         if editing == Some(i == 1) {
@@ -68,51 +68,50 @@ pub(super) fn dependency_lines<'a>(
     let mut lines = vec![
         DependencyLine::Plain(title(width, editing.is_some())),
         DependencyLine::Plain(Line::default()),
-        DependencyLine::Plain(join(headings, left, None)),
+        DependencyLine::Plain(join(headings, widths, None)),
     ];
     // An empty list still takes a row to say so.
     let count = dependencies.len().max(blocking.len()).max(1);
     for r in 0..count {
         let tasks = lists.map(|list| list.get(r));
         let cells = [0, 1].map(|i| match tasks[i] {
-            Some(task) => task_row(task, [left, right][i] as u16, 0),
+            Some(task) => task_row(task, widths[i] as u16, 0),
             None if r == 0 => Line::from("None").fg(MUTED),
             None => Line::default(),
         });
         lines.push(match tasks {
-            [None, None] => DependencyLine::Plain(join(cells, left, None)),
-            tasks => DependencyLine::Row { cells, tasks, left },
+            [None, None] => DependencyLine::Plain(join(cells, widths, None)),
+            tasks => DependencyLine::Row {
+                cells,
+                tasks,
+                widths,
+            },
         });
     }
     lines
 }
 
-/// Joins `cells` into one line, the first padded to `left` columns and the gap after it.
-/// `highlight` names a cell to draw in a style, as the details cursor marks it, the first
-/// across all its `left` columns.
+/// Joins `cells` into one line, each padded to its list's width in `widths` with the gap
+/// between them. `highlight` names a cell to draw in a style across its whole width, as the
+/// details cursor marks it.
 pub(super) fn join(
-    [first, second]: [Line<'static>; 2],
-    left: usize,
+    cells: [Line<'static>; 2],
+    widths: [usize; 2],
     highlight: Option<(usize, Style)>,
 ) -> Line<'static> {
-    let mut first_spans = styled_spans(first);
-    let mut second_spans = styled_spans(second);
-    let used: usize = first_spans.iter().map(Span::width).sum();
-    first_spans.push(Span::raw(" ".repeat(left.saturating_sub(used))));
+    let mut halves = cells.map(styled_spans);
+    for (spans, width) in halves.iter_mut().zip(widths) {
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    }
     if let Some((column, style)) = highlight {
-        let cell = if column == 0 {
-            &mut first_spans
-        } else {
-            &mut second_spans
-        };
-        for span in cell.iter_mut() {
+        for span in &mut halves[column] {
             span.style = span.style.patch(style);
         }
     }
-    let mut spans = first_spans;
-    // A first cell wider than its list eats into the gap.
-    spans.push(Span::raw(" ".repeat((left + GAP).saturating_sub(used.max(left)))));
-    spans.extend(second_spans);
+    let [mut spans, second] = halves;
+    spans.push(Span::raw(" ".repeat(GAP)));
+    spans.extend(second);
     Line::from(spans)
 }
 

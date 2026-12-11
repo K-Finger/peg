@@ -41,12 +41,12 @@ enum DetailLine<'a> {
     Decoration(Line<'static>),
     /// A line the cursor rests on, and the field it shows, if any.
     Text(Line<'static>, Option<Field>),
-    /// A row of the Dependencies section: each list's cell and the task it names, what the
-    /// task depends on first, and the first list's width. The cursor rests on each task.
+    /// A row of the Dependencies section: each list's cell, the task it names, and the
+    /// list's width, what the task depends on first. The cursor rests on each task.
     Task {
         cells: [Line<'static>; 2],
         tasks: [Option<&'a TaskRow>; 2],
-        left: usize,
+        widths: [usize; 2],
     },
     /// Any other line of the Dependencies section, such as its headings.
     Dependency(Line<'static>),
@@ -57,7 +57,7 @@ impl DetailLine<'_> {
     fn into_line(self, highlight: Option<(usize, Style)>) -> Line<'static> {
         match self {
             Self::Text(line, _) | Self::Decoration(line) | Self::Dependency(line) => line,
-            Self::Task { cells, left, .. } => join(cells, left, highlight),
+            Self::Task { cells, widths, .. } => join(cells, widths, highlight),
         }
     }
 }
@@ -588,7 +588,15 @@ fn dependencies_section(
         .into_iter()
         .map(|dependency| match dependency {
             DependencyLine::Plain(line) => DetailLine::Dependency(line),
-            DependencyLine::Row { cells, tasks, left } => DetailLine::Task { cells, tasks, left },
+            DependencyLine::Row {
+                cells,
+                tasks,
+                widths,
+            } => DetailLine::Task {
+                cells,
+                tasks,
+                widths,
+            },
         })
         .collect()
 }
