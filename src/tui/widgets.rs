@@ -128,7 +128,7 @@ pub fn status_label(status: BoardStatus) -> &'static str {
         BoardStatus::Ready => "Ready",
         BoardStatus::Blocked => "Blocked",
         BoardStatus::InReview => "Review",
-        BoardStatus::Done => "Completed",
+        BoardStatus::Done => "Done",
         BoardStatus::Canceled => "Canceled",
     }
 }

@@ -41,12 +41,12 @@ The [worker and reviewer guide](README.md) shows how to create a project, claim 
 │    #24   ACP event listener           ││ Description                        │
 │ ▼ Blocked                             ││ Consume and normalize ACP events.  │
 │    #15   Integration tests  ← #8, #24 ││                                    │
-│ ▼ Completed                           ││ Blocking                           │
+│ ▼ Done                                ││ Blocking                           │
 │    #4    Storage layer                ││ #15   Integration tests            │
 ╰───────────────────────────────────────╯╰────────────────────────────────────╯
 ```
 
-- [x] Sections for Review, In Progress, Ready, Blocked and Completed, where Ready means claimable
+- [x] Sections for Review, In Progress, Ready, Blocked and Done, where Ready means claimable
 - [x] Vim-style navigation
 - [ ] Task creation, editing and assignment
 - [ ] Search and filtering

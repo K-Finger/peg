@@ -517,7 +517,7 @@ fn history_lists_a_tasks_events_with_their_actors_oldest_first() {
             "kieran     priority P2 -> P0",
             "kieran     no longer waits for PEG-1",
             "claude     claimed for 60s",
-            "claude     completed",
+            "claude     done",
         ]
     );
 

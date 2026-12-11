@@ -696,7 +696,7 @@ impl HistoryEntry {
                 None => "claimed".to_owned(),
             },
             EventType::TaskReleased => "released".to_owned(),
-            EventType::TaskCompleted => "completed".to_owned(),
+            EventType::TaskCompleted => "done".to_owned(),
             EventType::LeaseExpired => format!("lease expired ({})", field("agent")),
             EventType::DependencyAdded => format!("waits for {}", field("depends_on")),
             EventType::DependencyRemoved => {

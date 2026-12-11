@@ -160,7 +160,7 @@ fn groups_sections_in_workflow_order_and_omits_empty_ones() {
             "▼ Ready",
             "▼ Blocked",
             "▼ Backlog",
-            "▼ Completed"
+            "▼ Done"
         ]
     );
 }
@@ -284,7 +284,7 @@ fn wide_characters_keep_the_assignee_column_aligned() {
 }
 
 #[test]
-fn draws_completed_rows_and_header_grey() {
+fn draws_done_rows_and_header_grey() {
     let mut list = TaskList::new(vec![row(1, BoardStatus::Done)]);
     let buffer = draw(60, 6, |f| list.render(f, f.area(), true));
     for y in [1, 2] {
@@ -589,7 +589,7 @@ fn za_collapses_the_cursor_section_and_expands_it_again() {
         "cursor moves to the collapsed header"
     );
     press(&mut b, "j");
-    assert_eq!(selected_key(&b), None, "next line is the Completed header");
+    assert_eq!(selected_key(&b), None, "next line is the Done header");
     press(&mut b, "j");
     assert_eq!(selected_key(&b), Some("#3"));
     press(&mut b, "ggzaj");
@@ -1332,7 +1332,7 @@ fn open_move_prompt_keeps_its_target_and_checks_the_latest_lease() {
     assert!(
         screen
             .iter()
-            .any(|line| line.contains("End worker's lease and move #1 to Completed?"))
+            .any(|line| line.contains("End worker's lease and move #1 to Done?"))
     );
     assert_eq!(
         press_code(&mut b, KeyCode::Char('Y')),
