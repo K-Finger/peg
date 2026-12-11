@@ -15,18 +15,16 @@
 //! Each list starts with `+ Add`, which opens the picker for it and stays put however long
 //! the list grows.
 
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use super::task_details::HEADING;
 use super::view::TaskRow;
-use super::widgets::{BLOCKS, DEPENDS_ON, MUTED, task_row};
+use super::widgets::{MUTED, task_row};
 
 /// Title of the section.
 const TITLE: &str = "Dependencies";
-/// Color of each list's heading and `+ Add`, what the task depends on first.
-const COLORS: [Color; 2] = [DEPENDS_ON, BLOCKS];
 /// What starts each list, opening the picker that adds to it.
 const ADD: &str = "+ Add";
 /// Heading of each list: what the task depends on, then what it is blocking.
@@ -83,14 +81,14 @@ pub(super) fn dependency_lines<'a>(
     let left = width.saturating_sub(GAP) / 2;
     let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
-    let headings = [0, 1].map(|i| Line::from(HEADINGS[i]).fg(COLORS[i]).bold());
+    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold());
 
     let mut lines = vec![
         DependencyLine::Plain(title(width)),
         DependencyLine::Plain(Line::default()),
         DependencyLine::Plain(join(headings, widths, None)),
         DependencyLine::Row {
-            cells: COLORS.map(|color| Line::from(ADD).fg(color)),
+            cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
             slots: [Slot::Add; 2],
             widths,
         },

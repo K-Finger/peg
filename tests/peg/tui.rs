@@ -499,8 +499,8 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         let x = 2 + char_column(list[y], text);
         &buffer[(x as u16, (top + y) as u16)]
     };
-    assert_eq!(cell("Depends on", 2).fg, Color::Indexed(141), "depends on is violet");
-    assert_eq!(cell("Blocking", 2).fg, Color::Indexed(203), "blocking is coral");
+    assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
+    assert_eq!(cell("Blocking", 2).fg, Color::LightBlue);
     assert_eq!(cell("#9", 5).fg, Color::Yellow, "IDs take their status color");
     assert_eq!(cell("#15", 4).fg, Color::Red);
     assert_eq!(cell("Storage", 4).fg, Color::DarkGray, "done tasks are grey");
@@ -1064,12 +1064,12 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     assert!(screen.contains("▌ #2"), "{screen}");
     assert!(screen.contains("#3    Task 3"), "{screen}");
     assert!(!screen.contains("#1    Task 1"), "the task itself is left out: {screen}");
-    // The highlighted task, #2, fades from violet behind it into a dotted trail.
+    // The highlighted task, #2, fades from purple behind it into a dotted trail.
     let buffer = draw(100, 24, |f| b.draw(f));
     let lines = lines(&buffer);
     let y = lines.iter().position(|l| l.contains("▌ #2")).unwrap();
     let x = char_column(&lines[y], "▌ #2") as u16;
-    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(98), "{lines:#?}");
+    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(92), "{lines:#?}");
     assert!(lines[y].contains('░'), "{lines:#?}");
     // The cursor starts on #2, which is linked, so Enter unlinks it.
     assert_eq!(press_enter(&mut b), unlink("#1", "#2"));

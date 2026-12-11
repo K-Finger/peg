@@ -18,10 +18,6 @@ use crate::task::model::{BoardStatus, Priority};
 pub const FOCUS: Color = Color::Indexed(208);
 /// Background of the selected row.
 pub const SELECTED: Color = Color::Indexed(24);
-/// Violet of what a task depends on, in the details panel and the picker.
-pub const DEPENDS_ON: Color = Color::Indexed(141);
-/// Coral of what a task blocks, in the details panel and the picker.
-pub const BLOCKS: Color = Color::Indexed(203);
 /// Grey of finished rows, assignees, and other secondary text.
 pub const MUTED: Color = Color::DarkGray;
 /// Width of the ID column, enough for `#1234`.

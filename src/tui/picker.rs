@@ -17,7 +17,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::Command;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
-use super::widgets::{BLOCKS, DEPENDS_ON, MUTED, task_row};
+use super::widgets::{FOCUS, MUTED, task_row};
 
 /// Keys the picker shows in its bottom border, and while searching.
 const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
@@ -26,18 +26,22 @@ const SEARCH_HINT: &str = " Enter: keep  Esc: clear ";
 const MARK_WIDTH: usize = 2;
 /// What ends a task that linking would close a loop with.
 const LOOP: &str = " ↺";
-/// Backgrounds the highlighted task fades through from its left, for each list.
+/// Purple of the linked bar and the highlighted task's trail while picking what a task
+/// depends on, and the backgrounds the highlighted task fades through from its left.
+const DEPENDS_ON: Color = Color::Indexed(92);
 const DEPENDS_ON_FADE: [Color; 5] = [
-    Color::Indexed(98),
-    Color::Indexed(97),
-    Color::Indexed(60),
+    Color::Indexed(92),
+    Color::Indexed(91),
+    Color::Indexed(55),
     Color::Indexed(54),
     Color::Indexed(235),
 ];
+/// Red of the same while picking what a task blocks.
+const BLOCKS: Color = Color::Indexed(160);
 const BLOCKS_FADE: [Color; 5] = [
-    Color::Indexed(167),
-    Color::Indexed(131),
-    Color::Indexed(95),
+    Color::Indexed(160),
+    Color::Indexed(124),
+    Color::Indexed(88),
     Color::Indexed(52),
     Color::Indexed(235),
 ];
@@ -226,9 +230,9 @@ impl Picker {
         let hint = if self.searching { SEARCH_HINT } else { HINT };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(color))
+            .border_style(Style::new().fg(FOCUS))
             .padding(Padding::horizontal(1))
-            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(color).bold())
+            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(FOCUS).bold())
             .title_bottom(Line::from(hint).fg(MUTED));
         let body = block.inner(area);
         frame.render_widget(Clear, area);
