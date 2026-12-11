@@ -7,6 +7,7 @@
 //! ─ Dependencies ──────────────────────────
 //!
 //! Depends on…           Blocks…
+//!
 //! + Add                 + Add
 //! #4    Storage         #15   Tests
 //! #9    CLI parser
@@ -71,8 +72,8 @@ pub(super) enum DependencyLine<'a> {
 }
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
-/// the list of tasks it is `blocking` side by side, each under its underlined heading and
-/// `+ Add`.
+/// the list of tasks it is `blocking` side by side, each under its heading, a blank line,
+/// and `+ Add`.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
@@ -83,12 +84,13 @@ pub(super) fn dependency_lines<'a>(
     let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
     let ids = lists.map(id_width);
-    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold().underlined());
+    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold());
 
     let mut lines = vec![
         DependencyLine::Plain(title(width)),
         DependencyLine::Plain(Line::default()),
         DependencyLine::Plain(join(headings, widths, None)),
+        DependencyLine::Plain(Line::default()),
         DependencyLine::Row {
             cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
             slots: [Slot::Add; 2],
