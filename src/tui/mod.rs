@@ -24,7 +24,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 use crate::editor::TaskText;
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
@@ -195,21 +195,11 @@ impl TextEdit {
 /// [`Link`] is the task whose links are being edited, by picking tasks in the tasks panel.
 struct Link {
     key: String,
-    label: String,
     /// Whether the picked tasks are the ones this task is blocking, rather than depends on.
     blocking: bool,
 }
 
 impl Link {
-    /// Returns the words between this task and the picked ones.
-    fn relation(&self) -> &'static str {
-        if self.blocking {
-            "is blocking"
-        } else {
-            "depends on"
-        }
-    }
-
     /// Returns the keys of the tasks on the edited side of `detail`, this task's details.
     fn linked(&self, detail: &TaskDetail) -> Vec<String> {
         let side = if self.blocking {
@@ -419,7 +409,7 @@ impl Board {
             Constraint::Length(status_height),
         ])
         .areas(frame.area());
-        header::render(frame, top, self.link_hint());
+        header::render(frame, top);
         if let Some(error) = &self.error {
             frame.render_widget(Line::from(error.as_str()).fg(Color::Red), status);
         }
@@ -461,6 +451,7 @@ impl Board {
             self.draw_editing(frame, right);
         } else {
             let detail = shown_detail(&self.data, &self.tasks, self.link.as_ref());
+            self.details.edit_links(self.link.as_ref().map(|link| link.blocking));
             self.details
                 .render(frame, right, detail, self.focus == Focus::Details);
         }
@@ -706,7 +697,6 @@ impl Board {
         };
         self.link = Some(Link {
             key: row.key.clone(),
-            label: row.label.clone(),
             blocking: false,
         });
         self.focus = Focus::Tasks;
@@ -757,35 +747,30 @@ impl Board {
             .unwrap_or_default()
     }
 
-    /// Describes the dependencies being edited, as `Choose what #12 depends on`, with their
-    /// keys, for the header to show in place of the shortcuts.
-    fn link_hint(&self) -> Option<Line<'static>> {
-        let link = self.link.as_ref()?;
-        let switch = if link.blocking { "depends on" } else { "blocking" };
-        let mut line = Line::from(vec![
-            Span::raw("Choose what "),
-            Span::raw(link.label.clone()).bold(),
-            Span::raw(format!(" {}", link.relation())),
-        ]);
-        for (key, action) in [("Enter: ", "toggle"), ("Tab: ", switch), ("Esc: ", "done")] {
-            line.spans.push(Span::raw("   "));
-            line.spans.extend(header::shortcut(key, action));
-        }
-        Some(line)
-    }
-
     /// Clicks at `pointer`. A task row takes the tasks cursor, and while dependencies are
-    /// edited is linked or unlinked.
+    /// edited is linked or unlinked. While they are edited, a click on the left of the graph
+    /// edits what the task depends on, and on the right what it is blocking.
     fn click(&mut self, pointer: Position) -> Option<Command> {
-        if self.input.is_some() || self.editing.is_some() || !self.tasks.click(pointer) {
+        if self.input.is_some() || self.editing.is_some() {
             return None;
         }
-        let command = if self.link.is_some() {
-            self.toggle_link()
+        let mut command = None;
+        if self.tasks.click(pointer) {
+            if self.link.is_some() {
+                command = self.toggle_link();
+            } else {
+                self.focus = Focus::Tasks;
+            }
         } else {
-            self.focus = Focus::Tasks;
-            None
-        };
+            let side = self
+                .link
+                .as_ref()
+                .and_then(|link| self.data.get(&link.key))
+                .and_then(|detail| self.details.graph_side_at(detail, pointer));
+            if let (Some(blocking), Some(link)) = (side, self.link.as_mut()) {
+                link.blocking = blocking;
+            }
+        }
         self.sync_details();
         command
     }

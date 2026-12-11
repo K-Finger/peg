@@ -32,17 +32,21 @@ enum DetailLine<'a> {
     Text(Line<'static>),
     /// A line of the dependency graph naming a related task, which Enter jumps to.
     Task(Line<'static>, &'a TaskRow),
+    /// Any other line of the dependency graph, such as its headings.
+    Graph(Line<'static>),
 }
 
 impl DetailLine<'_> {
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        !matches!(self, Self::Decoration(_))
+        !matches!(self, Self::Decoration(_) | Self::Graph(_))
     }
 
     fn into_line(self) -> Line<'static> {
         match self {
-            Self::Text(line) | Self::Decoration(line) | Self::Task(line, _) => line,
+            Self::Text(line) | Self::Decoration(line) | Self::Graph(line) | Self::Task(line, _) => {
+                line
+            }
         }
     }
 }
@@ -57,6 +61,11 @@ pub struct TaskDetails {
     page: usize,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
+    /// The side of the dependency graph being edited, `true` for blocking, which shows the
+    /// graph even with nothing in it.
+    links: Option<bool>,
+    /// Inside of the panel at its last render, which `graph_side_at` maps clicks in.
+    body: Rect,
     /// Scroll position while the task's text is edited, which follows the text cursor.
     editing: ListState,
 }
@@ -152,6 +161,27 @@ impl TaskDetails {
         }
     }
 
+    /// Shows the dependency graph as edited on `side`, `true` for blocking, or as usual when
+    /// `None`.
+    pub fn edit_links(&mut self, side: Option<bool>) {
+        self.links = side;
+    }
+
+    /// Returns which side of `detail`'s graph `position` is on, `true` for blocking at the
+    /// right half of the panel and `false` for depends on at the left, or `None` off the graph.
+    pub fn graph_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
+        if !self.body.contains(position) {
+            return None;
+        }
+        let index = self.state.offset() + usize::from(position.y - self.body.y);
+        match self.lines(detail).get(index)? {
+            DetailLine::Graph(_) | DetailLine::Task(..) => {
+                Some(position.x >= self.body.x + self.body.width / 2)
+            }
+            _ => None,
+        }
+    }
+
     /// Draws the panel into `area`, highlighting the cursor line only while focused.
     pub fn render(
         &mut self,
@@ -164,6 +194,7 @@ impl TaskDetails {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
+        self.body = body;
         self.page = usize::from(body.height);
         let Some(detail) = detail else {
             return;
@@ -201,7 +232,8 @@ impl TaskDetails {
             Editing::Title(title) => {
                 let layout = title.layout(box_room(width), page);
                 let rows = title_box(layout.rows, width, Some(FOCUS));
-                let (lines, _) = assemble(detail, width, rows, shown_boxes(detail, width));
+                let boxes = shown_boxes(detail, width);
+                let (lines, _) = assemble(detail, width, rows, boxes, self.links);
                 // The title's text starts after the ID and status, a blank line, and the box's
                 // top border, and its border and padding come before the text.
                 (
@@ -219,7 +251,7 @@ impl TaskDetails {
                     boxed(BOX_TITLES[i], layout.rows, width, color, Style::new())
                 });
                 let title = shown_title(detail, width);
-                let (lines, starts) = assemble(detail, width, title, boxes);
+                let (lines, starts) = assemble(detail, width, title, boxes, self.links);
                 // The box's text starts on the line after its top border, and its border and
                 // padding come before the text.
                 (lines, starts[focused] + 1 + row, 2 + column)
@@ -237,7 +269,7 @@ impl TaskDetails {
 
     /// Lays out task details using the panel's last rendered width.
     fn lines<'a>(&self, detail: &'a TaskDetail) -> Vec<DetailLine<'a>> {
-        build_lines(detail, self.width.max(1))
+        build_lines(detail, self.width.max(1), self.links)
     }
 }
 
@@ -272,10 +304,11 @@ pub enum Editing<'a> {
 /// Titles of the boxes holding a task's text, description first.
 const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
-/// Lays out the whole panel for an inner width of `width` columns.
-fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
+/// Lays out the whole panel for an inner width of `width` columns, the dependency graph as
+/// edited on `links`.
+fn build_lines(detail: &TaskDetail, width: u16, links: Option<bool>) -> Vec<DetailLine<'_>> {
     let title = shown_title(detail, width);
-    assemble(detail, width, title, shown_boxes(detail, width)).0
+    assemble(detail, width, title, shown_boxes(detail, width), links).0
 }
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
@@ -315,13 +348,14 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
 const TITLE_START: usize = 2;
 
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
-/// dependency graph, and the criteria box, a blank line before each, skipping any that is
-/// empty. Returns the lines and the index of each box's top border.
+/// dependency graph as edited on `links`, and the criteria box, a blank line before each,
+/// skipping any that is empty. Returns the lines and the index of each box's top border.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
     title: Vec<DetailLine<'a>>,
     [description, criteria]: [Vec<DetailLine<'a>>; 2],
+    links: Option<bool>,
 ) -> (Vec<DetailLine<'a>>, [usize; 2]) {
     let mut lines = vec![
         top_line(&detail.row, detail.priority, width),
@@ -331,7 +365,7 @@ fn assemble<'a>(
     let mut starts = [0; 2];
     let sections = [
         (Some(0), description),
-        (None, dependency_graph(detail, width)),
+        (None, dependency_graph(detail, width, links)),
         (Some(1), criteria),
     ];
     for (box_index, section) in sections {
@@ -436,13 +470,24 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
 }
 
 /// Lays out the Dependencies section: what `detail` depends on and the tasks it blocks, each
-/// line naming a related task selectable.
-fn dependency_graph(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
-    graph_lines(&detail.row, &detail.dependencies, &detail.blocking, width)
+/// line naming a related task selectable. It is empty when the task has neither, unless
+/// `links` names the side being edited.
+fn dependency_graph(
+    detail: &TaskDetail,
+    width: u16,
+    links: Option<bool>,
+) -> Vec<DetailLine<'_>> {
+    graph_lines(
+        &detail.row,
+        &detail.dependencies,
+        &detail.blocking,
+        width,
+        links,
+    )
         .into_iter()
         .map(|graph| match graph.task {
             Some(task) => DetailLine::Task(graph.line, task),
-            None => DetailLine::Decoration(graph.line),
+            None => DetailLine::Graph(graph.line),
         })
         .collect()
 }

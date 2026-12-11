@@ -16,7 +16,9 @@
 //! ```
 //!
 //! Nodes on the two sides take turns down the rows, so each line names at most one related
-//! task for the details cursor to rest on and jump to.
+//! task for the details cursor to rest on and jump to. While the task's dependencies are
+//! edited, both sides show, the task in the middle, and the side being edited is headed in
+//! the focus color.
 
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
@@ -24,12 +26,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::task_details::HEADING;
 use super::view::TaskRow;
-use super::widgets::{MUTED, SELECTED, pad, status_color, truncate, truncate_spans};
+use super::widgets::{FOCUS, MUTED, SELECTED, pad, status_color, truncate, truncate_spans};
 
 /// Title of the section.
 const TITLE: &str = "Dependencies";
-/// What the section says for a task with no links.
-const EMPTY: &str = "None. Press b to edit.";
 /// Column headings, left to right.
 const HEADINGS: [&str; 3] = ["Depends on", "Selected", "Blocking"];
 /// The connector between a bus and a node or the selected task: `── `.
@@ -50,61 +50,65 @@ enum Side {
 
 /// Lays out `selected` between its `dependencies` and the tasks it is `blocking` in `width`
 /// columns under the section's title: a line of headings, a blank line, then one line per
-/// related task. A task with neither says so.
+/// related task. A task with neither has no section, unless `editing` names the side being
+/// edited, `true` for blocking: then both sides show, open for clicks, with the task centered
+/// between them.
 pub(super) fn graph_lines<'a>(
     selected: &TaskRow,
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
     width: u16,
+    editing: Option<bool>,
 ) -> Vec<GraphLine<'a>> {
-    let mut lines = vec![
-        GraphLine {
-            line: title(usize::from(width)),
-            task: None,
-        },
-        GraphLine {
-            line: Line::default(),
-            task: None,
-        },
-    ];
-    if dependencies.is_empty() && blocking.is_empty() {
-        lines.push(GraphLine {
-            line: Line::from(EMPTY).fg(MUTED),
-            task: None,
-        });
-        return lines;
+    if dependencies.is_empty() && blocking.is_empty() && editing.is_none() {
+        return Vec::new();
     }
     let rows = rows(dependencies, blocking);
-    let center = (rows.len() - 1) / 2;
-    let columns = Columns::fit(selected, dependencies, blocking, usize::from(width));
+    let center = rows.len().saturating_sub(1) / 2;
+    let columns = Columns::fit(selected, dependencies, blocking, usize::from(width), editing);
     let left_bus = bus_span(&rows, Side::Dependency, center);
     let right_bus = bus_span(&rows, Side::Blocking, center);
-
-    lines.push(GraphLine {
-        line: columns.headings(),
-        task: None,
-    });
-    lines.push(GraphLine {
+    let blank = || GraphLine {
         line: Line::default(),
         task: None,
-    });
-    for (r, &(side, task)) in rows.iter().enumerate() {
+    };
+
+    let mut lines = vec![
+        GraphLine {
+            line: title(usize::from(width), editing.is_some()),
+            task: None,
+        },
+        blank(),
+        GraphLine {
+            line: columns.headings(editing),
+            task: None,
+        },
+        blank(),
+    ];
+    // While editing, a task with no links still draws its own row.
+    for r in 0..rows.len().max(1) {
+        let entry = rows.get(r).copied();
         let mut spans = Vec::new();
-        if let Some(span) = left_bus {
-            match side {
-                Side::Dependency => {
+        if columns.sides.0 {
+            match entry {
+                Some((Side::Dependency, task)) => {
                     let shown = node(task, columns.left);
                     let fill = columns.left.saturating_sub(spans_width(&shown)) + 1;
                     spans.extend(shown);
                     spans.push(Span::raw(format!(" {}", "─".repeat(fill))).fg(MUTED));
                 }
-                Side::Blocking => spans.push(Span::raw(" ".repeat(columns.left + 2))),
+                _ => spans.push(Span::raw(" ".repeat(columns.left + 2))),
             }
-            spans.push(bus(span, r, side == Side::Dependency, r == center));
+            let joined = matches!(entry, Some((Side::Dependency, _)));
+            spans.push(match left_bus {
+                Some(span) => bus(span, r, joined, r == center),
+                None => Span::raw(" "),
+            });
         }
         if r == center {
-            if left_bus.is_some() {
-                spans.push(Span::raw(STUB).fg(MUTED));
+            if columns.sides.0 {
+                let stub = if left_bus.is_some() { STUB } else { "   " };
+                spans.push(Span::raw(stub).fg(MUTED));
             }
             let shown = node(selected, columns.center);
             // A cut before a wide character can leave a column, which keeps the bus aligned.
@@ -118,15 +122,16 @@ pub(super) fn graph_lines<'a>(
             spans.push(Span::raw(" ".repeat(columns.center_span())));
         }
         if let Some(span) = right_bus {
-            spans.push(bus(span, r, r == center, side == Side::Blocking));
-            if side == Side::Blocking {
+            let joined = matches!(entry, Some((Side::Blocking, _)));
+            spans.push(bus(span, r, r == center, joined));
+            if let Some((Side::Blocking, task)) = entry {
                 spans.push(Span::raw(STUB).fg(MUTED));
                 spans.extend(node(task, columns.right));
             }
         }
         lines.push(GraphLine {
             line: Line::from(spans),
-            task: Some(task),
+            task: entry.map(|(_, task)| task),
         });
     }
     lines
@@ -213,28 +218,47 @@ fn spans_width(spans: &[Span]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
-/// [`Columns`] holds the text width of each graph column, zero for a side with no tasks.
+/// [`Columns`] holds the text width of each graph column, zero for a side not shown.
 struct Columns {
     left: usize,
     center: usize,
     right: usize,
-    /// Whether each side has tasks, and so its connectors.
+    /// Whether each side shows, which it does with tasks or while editing.
     sides: (bool, bool),
 }
 
 impl Columns {
     /// Shares `width` among the columns after their connectors, each taking at most its
     /// widest task, so long titles are cut evenly and short ones leave room to the rest.
-    fn fit(selected: &TaskRow, dependencies: &[TaskRow], blocking: &[TaskRow], width: usize) -> Self {
-        let sides = (!dependencies.is_empty(), !blocking.is_empty());
+    /// While `editing`, both sides show and split what the task leaves evenly, centering it.
+    fn fit(
+        selected: &TaskRow,
+        dependencies: &[TaskRow],
+        blocking: &[TaskRow],
+        width: usize,
+        editing: Option<bool>,
+    ) -> Self {
+        let editing = editing.is_some();
+        let sides = (
+            editing || !dependencies.is_empty(),
+            editing || !blocking.is_empty(),
+        );
         // A dependency takes a space, a dash, and the bus after it, and the selected task's
         // stub before it; a blocked task takes the selected task's ` ──`, the bus, and a stub.
         let connectors = 6 * usize::from(sides.0) + 7 * usize::from(sides.1);
-        let widest = |tasks: &[TaskRow]| tasks.iter().map(node_width).max().unwrap_or(0);
-        let [left, center, right] = share(
-            [widest(dependencies), node_width(selected), widest(blocking)],
-            width.saturating_sub(connectors),
-        );
+        let room = width.saturating_sub(connectors);
+        let [left, center, right] = if editing {
+            // The task takes what it needs, and the sides split the rest evenly around it.
+            let center = node_width(selected).min(room);
+            let left = (room - center) / 2;
+            [left, center, room - center - left]
+        } else {
+            let widest = |tasks: &[TaskRow]| tasks.iter().map(node_width).max().unwrap_or(0);
+            share(
+                [widest(dependencies), node_width(selected), widest(blocking)],
+                room,
+            )
+        };
         Self {
             left,
             center,
@@ -249,14 +273,18 @@ impl Columns {
     }
 
     /// Lays out the column headings, each over the start of its column and cut short of the
-    /// next.
-    fn headings(&self) -> Line<'static> {
+    /// next, the side being edited in the focus color.
+    fn headings(&self, editing: Option<bool>) -> Line<'static> {
         let left_span = (self.left + 3) * usize::from(self.sides.0);
         let center_start = left_span + STUB.width() * usize::from(self.sides.0);
         let right_start = left_span + self.center_span() + 1 + STUB.width();
+        let color = |blocking: bool| match editing {
+            Some(edited) if edited == blocking => FOCUS,
+            _ => HEADING,
+        };
         let mut spans = Vec::new();
         if self.sides.0 {
-            spans.push(heading(HEADINGS[0], center_start));
+            spans.push(heading(HEADINGS[0], center_start).fg(color(false)));
         }
         let center_room = if self.sides.1 {
             right_start - center_start
@@ -265,19 +293,20 @@ impl Columns {
         };
         spans.push(heading(HEADINGS[1], center_room));
         if self.sides.1 {
-            spans.push(heading(HEADINGS[2], self.right));
+            spans.push(heading(HEADINGS[2], self.right).fg(color(true)));
         }
         Line::from(spans)
     }
 }
 
 /// Draws the section's title set into a grey rule across `width` columns, as the panel's
-/// other sections open.
-fn title(width: usize) -> Line<'static> {
+/// other sections open, the title in the focus color while `editing`.
+fn title(width: usize, editing: bool) -> Line<'static> {
     let rule = width.saturating_sub(TITLE.width() + 3);
+    let color = if editing { FOCUS } else { HEADING };
     Line::from(vec![
         Span::raw("─ ").fg(MUTED),
-        Span::raw(TITLE).fg(HEADING).bold(),
+        Span::raw(TITLE).fg(color).bold(),
         Span::raw(format!(" {}", "─".repeat(rule))).fg(MUTED),
     ])
 }

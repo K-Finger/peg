@@ -455,16 +455,11 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
-    // The Dependencies section comes between, even with nothing in it.
     assert_eq!(
         screen[top + 4],
-        format!("│ ─ Dependencies {} │", "─".repeat(11))
-    );
-    assert_eq!(
-        screen[top + 8],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 9], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 5], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -966,10 +961,7 @@ fn b_edits_what_the_task_depends_on_and_each_pick_links() {
     press(&mut b, "b");
     assert_eq!(b.focus(), Focus::Tasks);
     let screen = render_board(&mut b, 100, 12);
-    assert!(
-        inner(&screen[1]).starts_with("Choose what #1 depends on"),
-        "{screen:#?}"
-    );
+    assert!(inner(&screen[1]).starts_with("n: new"), "the header keeps its shortcuts");
     // #2 is two lines down, past the Ready header.
     press(&mut b, "jj");
     assert_eq!(press_enter(&mut b), link("#1", "#2"));
@@ -982,8 +974,6 @@ fn b_edits_what_the_task_depends_on_and_each_pick_links() {
     assert_eq!(selected_key(&b), Some("#1"));
     assert_eq!(b.focus(), Focus::Details);
     assert!(!b.should_quit(), "Esc ends editing rather than quitting");
-    let screen = render_board(&mut b, 100, 12);
-    assert!(inner(&screen[1]).starts_with("n: new"), "back to the shortcuts");
 }
 
 #[test]
@@ -991,18 +981,9 @@ fn tab_while_editing_dependencies_switches_to_what_the_task_is_blocking() {
     let mut b = three_section_board();
     press(&mut b, "2bjj");
     press_code(&mut b, KeyCode::Tab);
-    let screen = render_board(&mut b, 100, 12);
-    assert!(
-        inner(&screen[1]).starts_with("Choose what #1 is blocking"),
-        "{screen:#?}"
-    );
     assert_eq!(press_enter(&mut b), link("#2", "#1"));
     press_code(&mut b, KeyCode::Tab);
-    let screen = render_board(&mut b, 100, 12);
-    assert!(
-        inner(&screen[1]).starts_with("Choose what #1 depends on"),
-        "{screen:#?}"
-    );
+    assert_eq!(press_enter(&mut b), link("#1", "#2"));
 }
 
 #[test]
@@ -1043,15 +1024,37 @@ fn clicking_tasks_while_editing_dependencies_links_them() {
 }
 
 #[test]
-fn details_titles_the_dependencies_section_and_says_how_to_edit_it_when_empty() {
-    let d = detail(row(1, BoardStatus::Ready));
-    let screen = render_details(&d, 40, 14);
-    let top = screen
+fn dependencies_show_only_with_links_or_while_edited_with_the_task_in_the_middle() {
+    let mut b = three_section_board();
+    let screen = render_board(&mut b, 120, 16);
+    assert!(!screen.iter().any(|l| l.contains("Dependencies")), "{screen:#?}");
+
+    press(&mut b, "b");
+    let buffer = draw(120, 16, |f| b.draw(f));
+    let screen = lines(&buffer);
+    let title = screen
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    assert_eq!(inner(&screen[top]), format!("─ Dependencies {}", "─".repeat(21)));
-    assert_eq!(inner(&screen[top + 2]), "None. Press b to edit.", "{screen:#?}");
+    // The title and the side being edited take the focus color.
+    let x = char_column(&screen[title], "Dependencies") as u16;
+    assert_eq!(buffer[(x, title as u16)].fg, Color::Indexed(208));
+    let headings = title + 2;
+    let x = char_column(&screen[headings], "Depends on") as u16;
+    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
+    // Open space on both sides of the task.
+    let task = details_part(&screen[headings + 2]);
+    let left = task.len() - task.trim_start().len();
+    assert!(task.trim_start().starts_with("#1 Task 1"), "{screen:#?}");
+    assert!(left > 10, "the task sits away from the left: {screen:#?}");
+
+    // A click on the right of the graph edits what the task is blocking.
+    assert_eq!(click(&mut b, 115, headings), None);
+    let buffer = draw(120, 16, |f| b.draw(f));
+    let x = char_column(&lines(&buffer)[headings], "Blocking") as u16;
+    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
+    let row = task_line(&screen, "#2");
+    assert_eq!(click(&mut b, 6, row), link("#2", "#1"));
 }
 
 #[test]
