@@ -4,6 +4,8 @@
 //! places [`dependency_lines`] between the description and the criteria.
 //!
 //! ```text
+//! ─ Dependencies ───────────────────────────────
+//!
 //! ╭ Depends on… ───────╮  ╭ Blocks… ───────────╮
 //! │ + Add              │  │ + Add              │
 //! │ #4  Storage        │  │ #15 Tests          │
@@ -20,11 +22,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::task_details::HEADING;
 use super::view::TaskRow;
-use super::widgets::{id_width, task_row, truncate};
+use super::widgets::{MUTED, id_width, task_row, truncate};
 
-// The section's own title, left out while each list's box carries its heading.
-// /// Title of the section.
-// const TITLE: &str = "Dependencies";
+/// Title of the section.
+const TITLE: &str = "Dependencies";
 /// What starts each list, opening the picker that adds to it.
 const ADD: &str = "+ Add";
 /// Heading of each list: what the task depends on, then what it is blocking.
@@ -74,9 +75,9 @@ pub(super) enum DependencyLine<'a> {
     },
 }
 
-/// Lays out the section in `width` columns: the list of `dependencies` and the list of tasks
-/// it is `blocking` in two boxes side by side, each titled with its heading and starting with
-/// `+ Add`.
+/// Lays out the section in `width` columns: its title, then the list of `dependencies` and
+/// the list of tasks it is `blocking` in two boxes side by side, each titled with its heading
+/// and starting with `+ Add`.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
@@ -89,9 +90,8 @@ pub(super) fn dependency_lines<'a>(
     let ids = lists.map(id_width);
 
     let mut lines = vec![
-        // The section's own title, left out while each list's box carries its heading:
-        // DependencyLine::Plain(title(width)),
-        // DependencyLine::Plain(Line::default()),
+        DependencyLine::Plain(title(width)),
+        DependencyLine::Plain(Line::default()),
         DependencyLine::Plain(box_tops(widths)),
         DependencyLine::Row {
             cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
@@ -188,14 +188,13 @@ fn styled_spans(line: Line<'static>) -> Vec<Span<'static>> {
         .collect()
 }
 
-// The section's own title, left out while each list's box carries its heading.
-// /// Draws the section's title set into a grey rule across `width` columns, as the panel's
-// /// other sections open.
-// fn title(width: usize) -> Line<'static> {
-//     let rule = width.saturating_sub(TITLE.width() + 3);
-//     Line::from(vec![
-//         Span::raw("─ ").fg(MUTED),
-//         Span::raw(TITLE).fg(HEADING).bold(),
-//         Span::raw(format!(" {}", "─".repeat(rule))).fg(MUTED),
-//     ])
-// }
+/// Draws the section's title set into a grey rule across `width` columns, as the panel's
+/// other sections open.
+fn title(width: usize) -> Line<'static> {
+    let rule = width.saturating_sub(TITLE.width() + 3);
+    Line::from(vec![
+        Span::raw("─ ").fg(MUTED),
+        Span::raw(TITLE).fg(HEADING).bold(),
+        Span::raw(format!(" {}", "─".repeat(rule))).fg(MUTED),
+    ])
+}

@@ -417,13 +417,15 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
-    // The Dependencies boxes come between, even with nothing in them.
-    assert!(screen[top + 4].contains("╭ Depends"), "{screen:#?}");
+    // The Dependencies section comes between, its boxes under its title, even with nothing
+    // in them.
+    assert!(screen[top + 4].contains("─ Dependencies"), "{screen:#?}");
+    assert!(screen[top + 6].contains("╭ Depends"), "{screen:#?}");
     assert_eq!(
-        screen[top + 8],
+        screen[top + 10],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 9], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 11], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
