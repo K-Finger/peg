@@ -417,16 +417,13 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
-    // The Dependencies section comes between, saying None under each list.
+    // The Dependencies boxes come between, even with nothing in them.
+    assert!(screen[top + 4].contains("╭ Depends"), "{screen:#?}");
     assert_eq!(
-        screen[top + 4],
-        format!("│ ─ Dependencies {} │", "─".repeat(11))
-    );
-    assert_eq!(
-        screen[top + 10],
+        screen[top + 8],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 11], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 9], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -478,21 +475,19 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
     let screen = lines(&buffer);
     let top = screen
         .iter()
-        .position(|l| l.contains("─ Dependencies"))
+        .position(|l| l.contains("╭ Depends on…"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let list: Vec<&str> = screen[top..top + 8].iter().map(|l| panel_text(l)).collect();
-    // 56 columns inside make two lists of 27 with a gap of 2 between them.
+    let list: Vec<&str> = screen[top..top + 6].iter().map(|l| panel_text(l)).collect();
+    // 56 columns inside make two boxes of 27 with a gap of 2 between them.
     assert_eq!(
         list,
         [
-            format!("─ Dependencies {}", "─".repeat(41)).as_str(),
-            "",
-            "Depends on…                  Blocks…",
-            "",
-            "+ Add                        + Add",
-            "#4  Storage                  #15 Tests",
-            "#9  CLI parser               #16 Streaming",
-            "#25 Config",
+            "╭ Depends on… ────────────╮  ╭ Blocks… ────────────────╮",
+            "│ + Add                   │  │ + Add                   │",
+            "│ #4  Storage             │  │ #15 Tests               │",
+            "│ #9  CLI parser          │  │ #16 Streaming           │",
+            "│ #25 Config              │  │                         │",
+            "╰─────────────────────────╯  ╰─────────────────────────╯",
         ],
         "{screen:#?}"
     );
@@ -501,11 +496,12 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         let x = 2 + char_column(list[y], text);
         &buffer[(x as u16, (top + y) as u16)]
     };
-    assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
-    assert_eq!(cell("Blocks", 2).fg, Color::LightBlue);
-    assert_eq!(cell("#9", 6).fg, Color::Yellow, "IDs take their status color");
-    assert_eq!(cell("#15", 5).fg, Color::Red);
-    assert_eq!(cell("Storage", 5).fg, Color::DarkGray, "done tasks are grey");
+    assert_eq!(cell("Depends on", 0).fg, Color::LightBlue, "headings are blue");
+    assert_eq!(cell("Blocks", 0).fg, Color::LightBlue);
+    assert_eq!(cell("╭", 0).fg, Color::DarkGray, "the boxes are grey");
+    assert_eq!(cell("#9", 3).fg, Color::Yellow, "IDs take their status color");
+    assert_eq!(cell("#15", 2).fg, Color::Red);
+    assert_eq!(cell("Storage", 2).fg, Color::DarkGray, "done tasks are grey");
 }
 
 #[test]
@@ -529,19 +525,10 @@ fn each_dependency_list_starts_with_add_even_when_empty() {
         .iter()
         .position(|l| l.contains("Depends on"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
+    let rows: Vec<&str> = screen[top + 1..top + 4].iter().map(|l| panel_text(l)).collect();
     assert_eq!(
-        panel_text(&screen[top + 1]),
-        "",
-        "{screen:#?}"
-    );
-    assert_eq!(
-        panel_text(&screen[top + 2]),
-        "+ Add                        + Add",
-        "{screen:#?}"
-    );
-    assert_eq!(
-        panel_text(&screen[top + 3]),
-        "                             #2 Task 2",
+        rows,
+        ["│ + Add                   │  │ + Add                   │", "│                         │  │ #2 Task 2               │", "╰─────────────────────────╯  ╰─────────────────────────╯"],
         "{screen:#?}"
     );
 }
@@ -686,12 +673,13 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24), "nothing beside #3");
     press(&mut b, "kl");
     assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
-    // The mark runs across the whole Blocking list, which ends before the panel's padding
-    // and border at column 97.
+    // The mark runs across the inside of the Blocks box, which ends before its padding and
+    // side at column 95.
     let buffer = draw(100, 24, |f| b.draw(f));
     let screen = lines(&buffer);
     let y = screen.iter().position(|l| details_part(l).contains("#4 ")).unwrap() as u16;
-    assert_eq!(buffer[(97, y)].bg, Color::Indexed(24), "{screen:#?}");
+    assert_eq!(buffer[(95, y)].bg, Color::Indexed(24), "{screen:#?}");
+    assert_ne!(buffer[(97, y)].bg, Color::Indexed(24), "the box's side is not marked");
     assert_ne!(cell_bg(&mut b, "#2 "), Color::Indexed(24), "only its cell is marked");
     press_enter(&mut b);
     assert_eq!(selected_key(&b), Some("#4"));
