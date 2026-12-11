@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, List, ListState, Padding};
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::view::{TaskLink, TaskRow};
+use super::view::TaskRow;
 use crate::task::model::{BoardStatus, Priority};
 
 /// Border and title color of the focused panel.
@@ -26,13 +26,11 @@ pub const MARKED_SELECTED: Color = Color::LightBlue;
 pub const MUTED: Color = Color::DarkGray;
 /// Width of the ID column, enough for `#1234`.
 pub const ID_WIDTH: u16 = 6;
-/// Width of the assignee or prerequisites cue that ends a task row.
-const CUE_WIDTH: u16 = NAME_WIDTH as u16;
 /// Columns a worker's name takes at most before it is abbreviated.
 pub(super) const NAME_WIDTH: usize = 16;
 /// Columns of the end of an abbreviated name kept after its `…`.
 const TAIL_WIDTH: usize = 3;
-/// Columns kept for the title before the trailing cue can appear.
+/// Columns kept for the title before the assignee can appear.
 const MIN_TITLE_WIDTH: usize = 12;
 
 /// Draws single-line items, asking `rows` to format only the visible range. The viewport
@@ -75,9 +73,9 @@ pub fn panel(title: &str, focused: bool) -> Block<'_> {
         .title(Line::from(title).fg(color).bold())
 }
 
-/// Lays out a task row: the colored ID, the title, and a cue naming the assignee in grey or,
-/// after `waiting_prefix`, the unfinished prerequisites. Closed tasks draw grey.
-pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) -> Line<'static> {
+/// Lays out a task row: the colored ID, the title, and the assignee in grey when there is
+/// room. Closed tasks draw grey.
+pub fn task_row(row: &TaskRow, width: u16, indent: u16) -> Line<'static> {
     let finished = row.status.is_closed();
     let label_width = row.label.width().max(usize::from(ID_WIDTH));
     let room = usize::from(width).saturating_sub(usize::from(indent) + label_width);
@@ -85,52 +83,27 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
         pad("", indent),
         pad(&row.label, ID_WIDTH).fg(status_color(row.status)),
     ]);
-    let cue = if room >= MIN_TITLE_WIDTH + 1 + usize::from(CUE_WIDTH) {
-        match (&row.assignee, row.waiting_on.as_slice()) {
-            (Some(name), _) => {
-                vec![Span::raw(abbreviate(name, usize::from(CUE_WIDTH))).fg(MUTED)]
-            }
-            (None, deps) if !finished && !deps.is_empty() => waiting_cue(waiting_prefix, deps),
-            _ => Vec::new(),
+    let assignee = row
+        .assignee
+        .as_deref()
+        .filter(|_| room >= MIN_TITLE_WIDTH + 1 + NAME_WIDTH);
+    match assignee {
+        Some(name) => {
+            let title_width = room - NAME_WIDTH - 1;
+            line.spans.push(pad(
+                &truncate(&row.title, title_width),
+                title_width as u16 + 1,
+            ));
+            line.spans
+                .push(Span::raw(abbreviate(name, NAME_WIDTH)).fg(MUTED));
         }
-    } else {
-        Vec::new()
-    };
-    if cue.is_empty() {
-        line.spans.push(Span::raw(truncate(&row.title, room)));
-    } else {
-        let title_width = room - usize::from(CUE_WIDTH) - 1;
-        line.spans.push(pad(
-            &truncate(&row.title, title_width),
-            title_width as u16 + 1,
-        ));
-        line.spans
-            .extend(truncate_spans(cue, usize::from(CUE_WIDTH)));
+        None => line.spans.push(Span::raw(truncate(&row.title, room))),
     }
     if finished {
         let grey = Style::new().fg(status_color(row.status));
         line.spans.iter_mut().for_each(|span| span.style = grey);
     }
     line
-}
-
-/// Styles enough prerequisite IDs to fill the cue and detect overflow for the ellipsis.
-fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
-    let grey = Style::new().fg(MUTED);
-    let mut spans = vec![Span::styled(prefix.to_owned(), grey)];
-    let mut width = prefix.width();
-    for (i, dep) in deps.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(", ", grey));
-            width += 2;
-        }
-        spans.push(Span::raw(dep.label.clone()).fg(status_color(dep.status)));
-        width += dep.label.width();
-        if width > usize::from(CUE_WIDTH) {
-            break;
-        }
-    }
-    spans
 }
 
 /// Returns the section name displayed for a board status.

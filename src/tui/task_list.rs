@@ -13,7 +13,7 @@ use super::widgets::{
 };
 use crate::task::model::BoardStatus;
 
-pub use super::view::{TaskLink, TaskRow};
+pub use super::view::TaskRow;
 
 /// Indent of task rows under their section header.
 const ROW_INDENT: u16 = 3;
@@ -180,7 +180,7 @@ impl TaskList {
                         0 => section_header(section),
                         _ => {
                             let row = &section.rows[line - 1];
-                            let line = task_row(row, body.width, ROW_INDENT, "← ");
+                            let line = task_row(row, body.width, ROW_INDENT);
                             if is_marked(row) {
                                 line.bg(MARKED)
                             } else {

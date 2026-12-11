@@ -40,7 +40,7 @@ The [worker and reviewer guide](README.md) shows how to create a project, claim 
 │ ▼ Ready                               ││                                    │
 │    #24   ACP event listener           ││ Description                        │
 │ ▼ Blocked                             ││ Consume and normalize ACP events.  │
-│    #15   Integration tests  ← #8, #24 ││                                    │
+│    #15   Integration tests            ││                                    │
 │ ▼ Done                                ││ Blocking                           │
 │    #4    Storage layer                ││ #15   Integration tests            │
 ╰───────────────────────────────────────╯╰────────────────────────────────────╯

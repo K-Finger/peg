@@ -12,7 +12,7 @@ use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
 use crate::task::model::{BoardStatus, CreateTask, Priority, Task, TaskStatus, UpdateTask};
-use crate::tui::view::{ActivityEntry, BoardData, TaskDetail, TaskLink, TaskRow};
+use crate::tui::view::{ActivityEntry, BoardData, TaskDetail, TaskRow};
 use crate::tui::{self, Board, Command, Source, TaskEdit};
 
 /// Most events the Activity panel lists.
@@ -190,35 +190,17 @@ fn load(db: DbContext, project: &Project) -> error::Result<BoardData> {
             .copied()
             .unwrap_or(task.status.into())
     };
-    let row = |task: &Task, waiting_on: Vec<TaskLink>| TaskRow {
+    let row_of = |task: &Task| TaskRow {
         key: task.id.clone(),
         label: label(task),
         title: task.title.clone(),
         status: status(task),
         assignee: names.assignee(task),
-        waiting_on,
     };
     let rows: HashMap<&str, TaskRow> = contexts
         .iter()
-        .map(|c| {
-            let waiting_on = c
-                .prerequisites
-                .iter()
-                .filter(|dep| !dep.is_finished())
-                .map(|dep| TaskLink {
-                    label: label(dep),
-                    status: status(dep),
-                })
-                .collect();
-            (c.task.id.as_str(), row(&c.task, waiting_on))
-        })
+        .map(|c| (c.task.id.as_str(), row_of(&c.task)))
         .collect();
-    // A task from another project gets a row without its prerequisites.
-    let row_of = |task: &Task| {
-        rows.get(task.id.as_str())
-            .cloned()
-            .unwrap_or_else(|| row(task, Vec::new()))
-    };
 
     // The repository returns the newest first; the panel lists them as a log, oldest first.
     let activity = events
@@ -243,16 +225,7 @@ fn load(db: DbContext, project: &Project) -> error::Result<BoardData> {
     let tasks = contexts
         .iter()
         .map(|c| {
-            let own = label(&c.task);
-            let blocking = c
-                .dependents
-                .iter()
-                .map(|dependent| {
-                    let mut row = row_of(dependent);
-                    row.waiting_on.retain(|dep| dep.label != own);
-                    row
-                })
-                .collect();
+            let blocking = c.dependents.iter().map(row_of).collect();
             TaskDetail {
                 row: rows[c.task.id.as_str()].clone(),
                 priority: c.task.priority,

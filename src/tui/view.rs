@@ -1,4 +1,4 @@
-//! [`TaskRow`], [`TaskLink`], [`TaskDetail`], and [`ActivityEntry`] carry the display data for
+//! [`TaskRow`], [`TaskDetail`], and [`ActivityEntry`] carry the display data for
 //! the board panels, and [`BoardData`] bundles one load of them. The board command resolves
 //! database IDs before constructing these views.
 
@@ -16,15 +16,6 @@ pub struct TaskRow {
     pub status: BoardStatus,
     /// Name of the agent holding the task, if any.
     pub assignee: Option<String>,
-    /// Unfinished prerequisites, shown as `← #8, #24` when unassigned.
-    pub waiting_on: Vec<TaskLink>,
-}
-
-/// [`TaskLink`] names another task by label, colored by its status.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskLink {
-    pub label: String,
-    pub status: BoardStatus,
 }
 
 /// [`TaskDetail`] is everything the details panel shows about one task.
@@ -36,7 +27,7 @@ pub struct TaskDetail {
     pub acceptance_criteria: Option<String>,
     /// Prerequisites, unfinished first.
     pub dependencies: Vec<TaskRow>,
-    /// Tasks that depend on this one, each `waiting_on` its other unfinished prerequisites.
+    /// Tasks that depend on this one.
     pub blocking: Vec<TaskRow>,
 }
 

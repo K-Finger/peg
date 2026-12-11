@@ -4,7 +4,7 @@
 use peg::editor::TaskText;
 use peg::task::model::{BoardStatus, Priority, TaskStatus};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
-use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
+use peg::tui::task_list::{TaskList, TaskRow};
 use peg::tui::view::ActivityEntry;
 use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
@@ -22,14 +22,6 @@ fn row(seq: i64, status: BoardStatus) -> TaskRow {
         title: format!("Task {seq}"),
         status,
         assignee: None,
-        waiting_on: Vec::new(),
-    }
-}
-
-fn task_link(label: &str, status: BoardStatus) -> TaskLink {
-    TaskLink {
-        label: label.into(),
-        status,
     }
 }
 
@@ -179,52 +171,22 @@ fn starts_with_canceled_section_collapsed() {
 }
 
 #[test]
-fn cue_shows_assignee_else_unfinished_prerequisites_of_open_tasks_else_blank() {
+fn rows_end_with_the_assignee_or_nothing() {
     let mut assigned = row(1, BoardStatus::Active);
     assigned.assignee = Some("claude@devbox".into());
-    let mut waiting = row(2, BoardStatus::Blocked);
-    waiting.waiting_on = vec![
-        task_link("#1", BoardStatus::Active),
-        task_link("API-3", BoardStatus::Ready),
-    ];
-    let free = row(3, BoardStatus::Ready);
-    let mut done = row(4, BoardStatus::Done);
-    done.waiting_on = vec![task_link("#9", BoardStatus::Ready)];
-    let mut list = TaskList::new(vec![assigned, waiting, free, done]);
-    let screen = render_list(&mut list, 60, 12);
-    let assigned_line = screen.iter().find(|l| l.contains("#1 ")).unwrap();
-    let cue_column = char_column(assigned_line, "claude@devbox");
-    for (key, cue) in [
-        ("#1", "claude@devbox"),
-        ("#2", "← #1, API-3"),
-        ("#3", ""),
-        ("#4", ""),
-    ] {
-        // The trailing space skips `#1` inside the `← #1,` cue.
-        let line = screen
-            .iter()
-            .find(|l| l.contains(&format!("{key} ")))
-            .unwrap();
-        let rest: String = line.chars().skip(cue_column).collect();
-        assert_eq!(rest.trim_end_matches([' ', '│']), cue, "{key}");
-    }
-}
-
-#[test]
-fn cue_colors_each_waiting_id_by_its_status_after_a_grey_arrow() {
-    let mut waiting = row(1, BoardStatus::Blocked);
-    waiting.waiting_on = vec![
-        task_link("#8", BoardStatus::InReview),
-        task_link("#24", BoardStatus::Ready),
-    ];
-    let mut list = TaskList::new(vec![waiting]);
-    let buffer = draw(60, 4, |f| list.render(f, f.area(), true));
-    let line = &lines(&buffer)[2];
-    let color_of = |text: &str| buffer[(char_column(line, text) as u16, 2)].fg;
-    assert_eq!(color_of("←"), Color::DarkGray);
-    assert_eq!(color_of("#8"), Color::Magenta);
-    assert_eq!(color_of(","), Color::DarkGray);
-    assert_eq!(color_of("#24"), Color::Green);
+    let free = row(2, BoardStatus::Blocked);
+    let mut list = TaskList::new(vec![assigned, free]);
+    let screen = render_list(&mut list, 60, 8);
+    let line = |key: &str| {
+        let line = screen.iter().find(|l| l.contains(key)).unwrap();
+        line.trim_end_matches([' ', '│']).to_owned()
+    };
+    // 56 columns inside leave the title 31 after the indent and ID, then the assignee.
+    assert!(
+        line("#1").ends_with(&format!("#1    {:<31}claude@devbox", "Task 1")),
+        "{screen:#?}"
+    );
+    assert!(line("#2").ends_with("#2    Task 2"), "{screen:#?}");
 }
 
 #[test]

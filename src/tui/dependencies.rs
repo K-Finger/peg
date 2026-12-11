@@ -73,7 +73,7 @@ pub(super) fn dependency_lines<'a>(
     for r in 0..count {
         let tasks = lists.map(|list| list.get(r));
         let cells = [0, 1].map(|i| match tasks[i] {
-            Some(task) => task_row(task, [left, right][i] as u16, 0, "← "),
+            Some(task) => task_row(task, [left, right][i] as u16, 0),
             None if r == 0 => Line::from("None").fg(MUTED),
             None => Line::default(),
         });
