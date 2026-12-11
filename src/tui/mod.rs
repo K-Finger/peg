@@ -2,6 +2,7 @@
 //! sends edits to a [`Source`] and reloads the board when its data changes.
 
 mod activity;
+mod dependency_graph;
 mod header;
 mod prompt;
 mod runtime;

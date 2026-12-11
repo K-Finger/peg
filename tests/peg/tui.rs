@@ -389,22 +389,13 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("[ ] It works".into());
     d.blocking = vec![row(2, BoardStatus::Blocked)];
-    let screen = render_details(&d, 50, 16);
-    // A heading is a line of its own or the title in a box's top border.
-    let headings: Vec<&str> = screen
-        .iter()
-        .map(|l| inner(l).trim_matches(|c| "╭╮─ ".contains(c)))
-        .filter(|l| {
-            [
-                "Description",
-                "Dependencies",
-                "Blocking",
-                "Acceptance Criteria",
-            ]
-            .contains(l)
-        })
-        .collect();
-    assert_eq!(headings, ["Description", "Blocking", "Acceptance Criteria"]);
+    let screen = render_details(&d, 50, 18);
+    let line_of = |text: &str| screen.iter().position(|l| l.contains(text));
+    let description = line_of("╭ Description").expect("description box");
+    let graph = line_of("Blocking").expect("graph headings");
+    let criteria = line_of("╭ Acceptance Criteria").expect("criteria box");
+    assert!(description < graph && graph < criteria, "{screen:#?}");
+    assert_eq!(line_of("Dependencies"), None, "no prerequisites, so no column");
 }
 
 #[test]
@@ -455,16 +446,100 @@ fn boxed_row(text: &str) -> String {
     format!("│ │ {text:<22} │ │")
 }
 
+/// A task as the graph example in PEG-16 names it.
+fn titled(seq: i64, title: &str, status: BoardStatus) -> TaskRow {
+    TaskRow {
+        title: title.into(),
+        ..row(seq, status)
+    }
+}
+
+/// #24 with three prerequisites and two dependents, as in the PEG-16 example.
+fn graph_detail() -> TaskDetail {
+    TaskDetail {
+        dependencies: vec![
+            titled(4, "Storage", BoardStatus::Done),
+            titled(9, "CLI parser", BoardStatus::Active),
+            titled(25, "Config", BoardStatus::Ready),
+        ],
+        blocking: vec![
+            titled(15, "Tests", BoardStatus::Blocked),
+            titled(16, "Streaming", BoardStatus::Blocked),
+        ],
+        ..detail(titled(24, "ACP listener", BoardStatus::Ready))
+    }
+}
+
+/// A details panel line without its left border and padding or its right border, keeping
+/// the leading spaces that place graph columns.
+fn panel_text(line: &str) -> &str {
+    line.strip_prefix("│ ")
+        .unwrap_or(line)
+        .trim_end_matches('│')
+        .trim_end()
+}
+
 #[test]
-fn details_blocking_rows_name_other_prerequisites_without_an_arrow() {
-    let mut d = detail(row(24, BoardStatus::Ready));
-    let mut dependent = row(15, BoardStatus::Blocked);
-    dependent.waiting_on = vec![task_link("#8", BoardStatus::Active)];
-    d.blocking = vec![dependent, row(16, BoardStatus::Blocked)];
-    let screen = render_details(&d, 60, 12);
-    let line = screen.iter().find(|l| l.contains("#15")).unwrap();
-    assert!(inner(line).ends_with("also needs #8"), "{line}");
-    assert!(!screen.join("\n").contains('←'));
+fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
+    let d = graph_detail();
+    let buffer = draw(60, 16, |f| {
+        let mut panel = TaskDetails::new();
+        panel.show(Some(&d));
+        panel.render(f, f.area(), Some(&d), false)
+    });
+    let screen = lines(&buffer);
+    let top = screen
+        .iter()
+        .position(|l| l.contains("Dependencies"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    let graph: Vec<&str> = screen[top..top + 7].iter().map(|l| panel_text(l)).collect();
+    assert_eq!(
+        graph,
+        [
+            "Dependencies       Selected               Blocking",
+            "",
+            "#4 Storage ────┐",
+            "               │                      ┌── #15 Tests",
+            "#9 CLI parser ─┼── #24 ACP listener ──┤",
+            "               │                      └── #16 Streaming",
+            "#25 Config ────┘",
+        ],
+        "{screen:#?}"
+    );
+    // The panel's border and padding put graph column 0 at column 2.
+    let cell = |text: &str, y: usize| {
+        let x = 2 + char_column(graph[y], text);
+        &buffer[(x as u16, (top + y) as u16)]
+    };
+    assert_eq!(cell("┼", 4).fg, Color::DarkGray, "connectors are grey");
+    assert_eq!(cell("#24", 4).bg, Color::Indexed(24), "the task is selected");
+    assert_eq!(cell("#9", 4).fg, Color::Yellow, "IDs take their status color");
+    assert_eq!(cell("#15", 3).fg, Color::Red);
+    assert_eq!(cell("#4", 2).fg, Color::DarkGray);
+}
+
+#[test]
+fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
+    let d = graph_detail();
+    let screen = render_details(&d, 40, 16);
+    let top = screen.iter().position(|l| l.contains("Depend")).unwrap();
+    let graph: Vec<&str> = screen[top + 2..top + 7]
+        .iter()
+        .map(|l| panel_text(l))
+        .collect();
+    // 36 columns inside leave 23 after the connectors: 7 for dependencies, 8 for the task,
+    // and 8 for blocked tasks.
+    assert_eq!(
+        graph,
+        [
+            "#4 Sto… ─┐",
+            "         │              ┌── #15 Tes…",
+            "#9 CLI… ─┼── #24 ACP… ──┤",
+            "         │              └── #16 Str…",
+            "#25 Co… ─┘",
+        ],
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -540,8 +615,8 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     one.dependencies = vec![row(2, BoardStatus::Canceled)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
-    // The cursor visits the top line, the title, and the priority, skipping blank lines;
-    // the dependency row follows the blank line and heading.
+    // The cursor visits the top line and the title, skipping blank lines and borders; the
+    // dependency's graph row follows the graph's headings.
     press(&mut b, "2jjj");
     press_enter(&mut b);
     assert_eq!(

@@ -11,25 +11,26 @@ use super::Motion;
 use unicode_width::UnicodeWidthStr;
 
 use super::widgets::{
-    FOCUS, SELECTED, panel, priority_name, render_rows, status_color, status_label, task_row,
-    truncate,
+    FOCUS, SELECTED, panel, priority_name, render_rows, status_color, status_label, truncate,
 };
 use crate::task::model::Priority;
 
+use super::dependency_graph::graph_lines;
 use super::text_area::TextArea;
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
 
 /// Color of section headings.
-const HEADING: Color = Color::LightBlue;
+pub(super) const HEADING: Color = Color::LightBlue;
 /// Color of the border around the description and criteria, as on an unfocused edit box.
 const BOX_BORDER: Color = Color::DarkGray;
 
-/// [`DetailLine`] holds one display line. Related tasks are formatted when they scroll into view.
+/// [`DetailLine`] holds one display line.
 enum DetailLine<'a> {
     Decoration(Line<'static>),
     Text(Line<'static>),
-    Task(&'a TaskRow, &'static str),
+    /// A line of the dependency graph naming a related task, which Enter jumps to.
+    Task(Line<'static>, &'a TaskRow),
 }
 
 impl DetailLine<'_> {
@@ -38,10 +39,9 @@ impl DetailLine<'_> {
         !matches!(self, Self::Decoration(_))
     }
 
-    fn into_line(self, width: u16) -> Line<'static> {
+    fn into_line(self) -> Line<'static> {
         match self {
-            Self::Text(line) | Self::Decoration(line) => line,
-            Self::Task(row, prefix) => task_row(row, width, 0, prefix),
+            Self::Text(line) | Self::Decoration(line) | Self::Task(line, _) => line,
         }
     }
 }
@@ -84,7 +84,7 @@ impl TaskDetails {
         if let Some(i) = self
             .lines(after)
             .iter()
-            .position(|l| matches!(l, DetailLine::Task(row, _) if row.key == key))
+            .position(|l| matches!(l, DetailLine::Task(_, row) if row.key == key))
         {
             self.state.select(Some(i));
         }
@@ -110,7 +110,7 @@ impl TaskDetails {
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match lines.get(self.state.selected()?)? {
-            DetailLine::Task(row, _) => Some(row.key.clone()),
+            DetailLine::Task(_, row) => Some(row.key.clone()),
             _ => None,
         }
     }
@@ -216,7 +216,7 @@ fn render_lines(
             .into_iter()
             .skip(range.start)
             .take(range.len())
-            .map(|line| line.into_line(area.width))
+            .map(DetailLine::into_line)
     });
 }
 
@@ -277,8 +277,8 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
 const TITLE_START: usize = 2;
 
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
-/// dependency and blocking rows, and the criteria box, a blank line before each, skipping any
-/// that is empty. Returns the lines and the index of each box's top border.
+/// dependency graph, and the criteria box, a blank line before each, skipping any that is
+/// empty. Returns the lines and the index of each box's top border.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
@@ -293,8 +293,7 @@ fn assemble<'a>(
     let mut starts = [0; 2];
     let sections = [
         (Some(0), description),
-        (None, task_rows("Dependencies", &detail.dependencies, "← ")),
-        (None, task_rows("Blocking", &detail.blocking, "also needs ")),
+        (None, dependency_graph(detail, width)),
         (Some(1), criteria),
     ];
     for (box_index, section) in sections {
@@ -398,17 +397,15 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
     DetailLine::Text(Line::from(line))
 }
 
-/// Adds a heading and selectable task rows for a non-empty relationship section.
-fn task_rows<'a>(
-    title: &'static str,
-    rows: &'a [TaskRow],
-    prefix: &'static str,
-) -> Vec<DetailLine<'a>> {
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    std::iter::once(DetailLine::Decoration(Line::from(title).fg(HEADING).bold()))
-        .chain(rows.iter().map(|row| DetailLine::Task(row, prefix)))
+/// Lays out the graph of `detail`'s prerequisites and the tasks it blocks, each line naming a
+/// related task selectable. Empty when the task has neither.
+fn dependency_graph(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
+    graph_lines(&detail.row, &detail.dependencies, &detail.blocking, width)
+        .into_iter()
+        .map(|graph| match graph.task {
+            Some(task) => DetailLine::Task(graph.line, task),
+            None => DetailLine::Decoration(graph.line),
+        })
         .collect()
 }
 
