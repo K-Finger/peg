@@ -1551,7 +1551,7 @@ fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height(
     let screen = render_board(&mut b, 100, 24);
     // Seven rows above the bottom edge, the Activity panel's top border starts at column 0
     // and ends where the tasks panel's bottom border does.
-    assert!(screen[17].starts_with("╭Activity"), "{screen:#?}");
+    assert!(screen[17].starts_with("╭[3]-Activity"), "{screen:#?}");
     let tasks_end = screen[16].chars().position(|c| c == '╯');
     assert_eq!(screen[17].chars().position(|c| c == '╮'), tasks_end);
     assert_eq!(left_inner(&screen[18]), "22:15 codex #1 event 2");
@@ -1586,6 +1586,46 @@ fn the_wheel_over_the_activity_panel_scrolls_it_to_the_oldest_event() {
     assert_eq!(left_inner(&screen[18]), "22:18 codex #1 event 5");
     assert_eq!(left_inner(&screen[22]), "22:14 codex #1 event 1");
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
+}
+
+#[test]
+fn three_focuses_the_activity_panel_and_motions_then_scroll_it() {
+    let mut b = three_section_board();
+    b.set_activity(activity(8));
+    render_board(&mut b, 100, 24);
+    press(&mut b, "3");
+    assert_eq!(b.focus(), Focus::Activity);
+    let buffer = draw(100, 24, |f| b.draw(f));
+    assert_eq!(buffer[(0, 17)].fg, Color::Indexed(208), "its border takes focus");
+    assert_ne!(buffer[(0, 3)].fg, Color::Indexed(208), "the tasks border lets go");
+
+    press(&mut b, "G");
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[22]), "22:14 codex #1 event 1");
+    press(&mut b, "k");
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[22]), "22:15 codex #1 event 2");
+    assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
+
+    press(&mut b, "1j");
+    assert_eq!(b.focus(), Focus::Tasks);
+    assert_eq!(selected_key(&b), None, "j moves the tasks cursor again");
+}
+
+#[test]
+fn three_does_nothing_while_the_activity_panel_is_hidden() {
+    let mut b = three_section_board();
+    render_board(&mut b, 100, 24);
+    press(&mut b, "3");
+    assert_eq!(b.focus(), Focus::Tasks, "no events, so no panel");
+
+    // A panel that hides while focused hands its keys back to the tasks panel.
+    b.set_activity(activity(2));
+    render_board(&mut b, 100, 24);
+    press(&mut b, "3");
+    assert_eq!(b.focus(), Focus::Activity);
+    render_board(&mut b, 100, 12);
+    assert_eq!(b.focus(), Focus::Tasks);
 }
 
 #[test]

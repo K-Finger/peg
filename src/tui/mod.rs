@@ -105,28 +105,13 @@ impl Motion {
     }
 }
 
-/// [`Focus`] names the panel that receives navigation keys.
+/// [`Focus`] names a panel: the one that receives navigation keys, or the one under the
+/// mouse wheel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Tasks,
     Details,
-}
-
-/// [`Pane`] names a panel whose cursor motions and the mouse wheel move.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Tasks,
-    Details,
     Activity,
-}
-
-impl From<Focus> for Pane {
-    fn from(focus: Focus) -> Self {
-        match focus {
-            Focus::Tasks => Self::Tasks,
-            Focus::Details => Self::Details,
-        }
-    }
 }
 
 /// Keys the details panel shows while editing the description and criteria.
@@ -214,8 +199,9 @@ pub struct Board {
     input: Option<Prompt>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
     editing: Option<InPlace>,
-    /// Bounds of each scrollable panel from the last draw, which route wheel events.
-    panes: Vec<(Pane, Rect)>,
+    /// Bounds of each panel from the last draw, which route wheel events. A hidden panel's
+    /// bounds are empty.
+    panes: Vec<(Focus, Rect)>,
     /// A failure shown under the panels until `clear_error`.
     error: Option<String>,
     quit: bool,
@@ -318,23 +304,30 @@ impl Board {
             .panes
             .iter()
             .find(|(_, area)| area.contains(pointer))
-            .map_or(Pane::Tasks, |&(pane, _)| pane);
+            .map_or(Focus::Tasks, |&(pane, _)| pane);
         self.scroll(pane, motion);
         self.sync_details();
     }
 
-    /// Moves the cursor of `pane` by `motion`. The details panel moves only while it shows a
+    /// Moves the cursor of `panel` by `motion`. The details panel moves only while it shows a
     /// task.
-    fn scroll(&mut self, pane: Pane, motion: Motion) {
-        match pane {
-            Pane::Tasks => self.tasks.move_cursor(motion),
-            Pane::Details => {
+    fn scroll(&mut self, panel: Focus, motion: Motion) {
+        match panel {
+            Focus::Tasks => self.tasks.move_cursor(motion),
+            Focus::Details => {
                 if let Some(detail) = find_detail(&self.data, &self.tasks) {
                     self.details.move_cursor(motion, detail);
                 }
             }
-            Pane::Activity => self.activity.scroll(motion),
+            Focus::Activity => self.activity.scroll(motion),
         }
+    }
+
+    /// Returns whether the last draw showed `panel`, with room inside its border.
+    fn shows(&self, panel: Focus) -> bool {
+        self.panes
+            .iter()
+            .any(|&(shown, area)| shown == panel && !area.is_empty())
     }
 
     /// Returns the details of the selected task.
@@ -374,12 +367,16 @@ impl Board {
         ])
         .areas(left);
         self.panes = vec![
-            (Pane::Tasks, left),
-            (Pane::Details, right),
-            (Pane::Activity, activity),
+            (Focus::Tasks, left),
+            (Focus::Details, right),
+            (Focus::Activity, activity),
         ];
         if activity_height > 0 {
-            self.activity.render(frame, activity);
+            self.activity
+                .render(frame, activity, self.focus == Focus::Activity);
+        } else if self.focus == Focus::Activity {
+            // The panel hid, so its keys go back to the tasks panel.
+            self.focus = Focus::Tasks;
         }
         let editing = self.editing.is_some();
         self.tasks
@@ -423,7 +420,8 @@ impl Board {
     }
 
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
-    /// every key. Otherwise `1`/`2` switch focus, motions move the cursor, `za` or Enter
+    /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
+    /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
     /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
     /// details row jumps to that task. In either panel, `n` opens a prompt for a new Backlog
     /// task, `r` renames the selected task, `p` asks for its new priority, and `s` for its new
@@ -453,6 +451,7 @@ impl Board {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
+            KeyCode::Char('3') if self.shows(Focus::Activity) => self.focus = Focus::Activity,
             KeyCode::Char('n') => self.open_new_task(),
             KeyCode::Char('r') => self.open_rename(),
             KeyCode::Char('e') => self.open_text_edit(),
@@ -465,7 +464,7 @@ impl Board {
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
             code => match (self.focus, Motion::from_key(code)) {
-                (focus, Some(motion)) => self.scroll(focus.into(), motion),
+                (focus, Some(motion)) => self.scroll(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
                     (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
                         self.tasks.toggle_section()
@@ -479,6 +478,7 @@ impl Board {
                         self.jump_to_target();
                     }
                 }
+                (Focus::Activity, None) => {}
             },
         }
         self.sync_details();

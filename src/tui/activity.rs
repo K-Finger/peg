@@ -1,5 +1,6 @@
 //! `activity.rs` is the Activity panel under the `[1]` Tasks panel. [`Activity`] lists the
-//! project's latest events one per line, newest first, and scrolls with the mouse wheel.
+//! project's latest events one per line, newest first, and scrolls with the mouse wheel or,
+//! once `3` focuses it, the motion keys.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -49,9 +50,9 @@ impl Activity {
         };
     }
 
-    /// Draws the visible entries into `area`. The panel never takes focus.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let block = panel("Activity", false);
+    /// Draws the visible entries into `area`, the border in the focus color while `focused`.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let block = panel("[3]-Activity", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.page = usize::from(body.height);
