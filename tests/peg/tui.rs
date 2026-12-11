@@ -281,7 +281,7 @@ fn details_header_puts_id_and_status_left_priority_centered_and_assignee_right_o
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
     let screen = render_details(&d, 50, 8);
-    assert!(screen[0].contains("[2]-Task Details"));
+    assert!(screen[0].contains("<2> Task Details"));
     // 50 columns leave 46 inside; the 13-column priority starts at (46 - 13) / 2.
     assert_eq!(
         inner(&screen[1]),
@@ -404,7 +404,7 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("- [ ] It works".into());
-    let screen = render_details(&d, 30, 18);
+    let screen = render_details(&d, 30, 22);
     let top = screen
         .iter()
         .position(|l| l.contains("╭ Description"))
@@ -416,11 +416,16 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
+    // The Dependencies section comes between, saying None under each list.
     assert_eq!(
         screen[top + 4],
+        format!("│ ─ Dependencies {} │", "─".repeat(11))
+    );
+    assert_eq!(
+        screen[top + 9],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 5], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 10], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -794,10 +799,9 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
-    let hints = "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete";
-    assert!(inner(&screen[1]).starts_with(hints), "{screen:#?}");
-    assert!(inner(&screen[1]).ends_with("b: dependencies"), "{screen:#?}");
-    assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
+    let hints = "n: new   e: edit   E: editor   p: priority   s: status   d: delete";
+    assert_eq!(inner(&screen[1]), hints, "{screen:#?}");
+    assert!(screen[3].starts_with("╭<1>"), "{screen:#?}");
     let narrow = render_board(&mut b, 80, 12);
     assert!(inner(&narrow[1]).contains("d: delete"), "{narrow:#?}");
     let tiny = render_board(&mut b, 15, 12);
@@ -890,7 +894,9 @@ fn n_in_the_details_panel_creates_a_backlog_task() {
 #[test]
 fn n_types_into_an_open_edit_instead_of_starting_a_task() {
     let mut b = three_section_board();
-    press(&mut b, "jjrn");
+    press(&mut b, "jj");
+    start_rename(&mut b);
+    press(&mut b, "n");
     let screen = render_board(&mut b, 100, 12);
     assert!(
         !screen.iter().any(|l| l.contains("New task in")),
@@ -1044,9 +1050,10 @@ fn task_line(screen: &[String], label: &str) -> usize {
 }
 
 #[test]
-fn b_edits_what_the_task_depends_on_and_each_pick_links() {
+fn e_on_the_depends_on_list_edits_it_and_each_pick_links() {
     let mut b = three_section_board();
-    press(&mut b, "b");
+    // Down past the top line and title to the empty Depends on list.
+    press(&mut b, "2gjje");
     assert_eq!(b.focus(), Focus::Tasks);
     let screen = render_board(&mut b, 100, 12);
     assert!(inner(&screen[1]).starts_with("n: new"), "the header keeps its shortcuts");
@@ -1060,14 +1067,14 @@ fn b_edits_what_the_task_depends_on_and_each_pick_links() {
     assert_eq!(press_code(&mut b, KeyCode::Char(' ')), link("#1", "#3"));
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     assert_eq!(selected_key(&b), Some("#1"));
-    assert_eq!(b.focus(), Focus::Tasks, "back to the panel editing started from");
+    assert_eq!(b.focus(), Focus::Details, "back to the panel editing started from");
     assert!(!b.should_quit(), "Esc ends editing rather than quitting");
 }
 
 #[test]
 fn esc_returns_to_the_details_panel_when_editing_started_there() {
     let mut b = three_section_board();
-    press(&mut b, "2bjj");
+    press(&mut b, "2gjjejj");
     assert_eq!(b.focus(), Focus::Tasks, "editing picks in the tasks panel");
     press_code(&mut b, KeyCode::Esc);
     assert_eq!(selected_key(&b), Some("#1"));
@@ -1077,7 +1084,7 @@ fn esc_returns_to_the_details_panel_when_editing_started_there() {
 #[test]
 fn tab_while_editing_dependencies_switches_to_what_the_task_is_blocking() {
     let mut b = three_section_board();
-    press(&mut b, "2bjj");
+    press(&mut b, "2gjjejj");
     press_code(&mut b, KeyCode::Tab);
     assert_eq!(press_enter(&mut b), link("#2", "#1"));
     press_code(&mut b, KeyCode::Tab);
@@ -1089,7 +1096,8 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
-    press(&mut b, "b");
+    render_board(&mut b, 100, 12);
+    press(&mut b, "2gjje");
     let buffer = draw(100, 12, |f| b.draw(f));
     let screen = lines(&buffer);
     let y = task_line(&screen, "#2");
@@ -1112,7 +1120,7 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
 #[test]
 fn clicking_tasks_while_editing_dependencies_links_them() {
     let mut b = three_section_board();
-    press(&mut b, "b");
+    press(&mut b, "2gjje");
     let screen = render_board(&mut b, 100, 12);
     let task = task_line(&screen, "#3");
     assert_eq!(click(&mut b, 6, task), link("#1", "#3"));
@@ -1124,10 +1132,8 @@ fn clicking_tasks_while_editing_dependencies_links_them() {
 #[test]
 fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
     let mut b = three_section_board();
-    let screen = render_board(&mut b, 100, 18);
-    assert!(!screen.iter().any(|l| l.contains("Dependencies")), "{screen:#?}");
-
-    press(&mut b, "b");
+    render_board(&mut b, 100, 18);
+    press(&mut b, "2gjje");
     let buffer = draw(100, 18, |f| b.draw(f));
     let screen = lines(&buffer);
     let title = screen
@@ -1254,10 +1260,10 @@ fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
     let screen = render_board(&mut b, 100, 20);
     assert!(editing(&screen), "{screen:#?}");
     // Both panels keep their place and size.
-    assert!(screen[3].starts_with("╭[1]-Tasks"), "{screen:#?}");
+    assert!(screen[3].starts_with("╭<1> Tasks"), "{screen:#?}");
     assert_eq!(
-        char_column(&screen[3], "╭[2]-Task Details"),
-        char_column(&before[3], "╭[2]-Task Details"),
+        char_column(&screen[3], "╭<2> Task Details"),
+        char_column(&before[3], "╭<2> Task Details"),
         "{screen:#?}"
     );
     // Inside, every line is where it was, down to the boxes' borders and text. Only the
@@ -1370,12 +1376,19 @@ fn e_on_a_section_header_or_in_a_prompt_does_not_start_editing() {
     let screen = render_board(&mut b, 100, 12);
     assert!(!editing(&screen), "{screen:#?}");
 
-    press(&mut b, "jr");
+    press(&mut b, "j");
+    start_rename(&mut b);
     assert_eq!(press_code(&mut b, KeyCode::Char('e')), None, "e types");
     assert_eq!(
         press_enter(&mut b),
         edit("#1", TaskEdit::Title("Task 1e".into()))
     );
+}
+
+/// Starts renaming the selected task as a person does: into the details panel, up to its
+/// top, down to its title, and `e`.
+fn start_rename(b: &mut Board) {
+    press(b, "2gje");
 }
 
 /// Whether `screen` shows the details panel renaming a task.
@@ -1384,11 +1397,11 @@ fn renaming(screen: &[String]) -> bool {
 }
 
 #[test]
-fn r_renames_the_selected_task_in_place_starting_from_its_title() {
+fn e_on_the_title_renames_the_task_in_place_starting_from_its_title() {
     let mut b = three_section_board();
     press(&mut b, "jj");
     let before = render_board(&mut b, 100, 12);
-    press(&mut b, "r");
+    start_rename(&mut b);
     let screen = render_board(&mut b, 100, 12);
     assert!(renaming(&screen), "{screen:#?}");
     assert!(
@@ -1412,7 +1425,7 @@ fn r_renames_the_selected_task_in_place_starting_from_its_title() {
 #[test]
 fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
     let mut b = three_section_board();
-    press(&mut b, "r");
+    start_rename(&mut b);
     press(&mut b, " with a much longer name that keeps going");
     let screen = render_board(&mut b, 100, 12);
     // The details panel is 42 columns wide, leaving 38 inside it and 34 in the title's box.
@@ -1436,7 +1449,7 @@ fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
 #[test]
 fn rename_edits_at_the_cursor() {
     let mut b = three_section_board();
-    press(&mut b, "r");
+    start_rename(&mut b);
     press_code(&mut b, KeyCode::Home);
     press(&mut b, "My ");
     press_code(&mut b, KeyCode::End);
@@ -1456,7 +1469,7 @@ fn rename_edits_at_the_cursor() {
 #[test]
 fn rename_keeps_editing_on_blank_text_and_esc_cancels() {
     let mut b = three_section_board();
-    press(&mut b, "r");
+    start_rename(&mut b);
     for _ in "Task 1".chars() {
         press_code(&mut b, KeyCode::Backspace);
     }
@@ -1474,7 +1487,8 @@ fn rename_keeps_editing_on_blank_text_and_esc_cancels() {
 #[test]
 fn renaming_to_the_same_title_sends_nothing() {
     let mut b = three_section_board();
-    press(&mut b, "r ");
+    start_rename(&mut b);
+    press(&mut b, " ");
     assert_eq!(press_enter(&mut b), None);
     let screen = render_board(&mut b, 100, 12);
     assert!(!renaming(&screen), "{screen:#?}");
@@ -1627,9 +1641,9 @@ fn moving_a_claimed_task_asks_before_ending_its_lease() {
 }
 
 #[test]
-fn r_p_and_s_on_a_section_header_ask_nothing_and_esc_cancels_a_question() {
+fn p_and_s_on_a_section_header_ask_nothing_and_esc_cancels_a_question() {
     let mut b = three_section_board();
-    press(&mut b, "krps");
+    press(&mut b, "kps");
     let screen = render_board(&mut b, 100, 12);
     assert!(
         !screen
@@ -1848,14 +1862,14 @@ fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height(
     let screen = render_board(&mut b, 100, 24);
     // Seven rows above the bottom edge, the Activity panel's top border starts at column 0
     // and ends where the tasks panel's bottom border does.
-    assert!(screen[17].starts_with("╭[3]-Activity"), "{screen:#?}");
+    assert!(screen[17].starts_with("╭<3> Activity"), "{screen:#?}");
     let tasks_end = screen[16].chars().position(|c| c == '╯');
     assert_eq!(screen[17].chars().position(|c| c == '╮'), tasks_end);
     // Oldest first, so the newest event is the last line.
     assert_eq!(left_inner(&screen[18]), "22:14 codex #1 event 1");
     assert_eq!(left_inner(&screen[19]), "22:15 codex #1 event 2");
     // The details panel still runs from under the header to the bottom.
-    assert!(screen[3].contains("╭[2]-Task Details"), "{screen:#?}");
+    assert!(screen[3].contains("╭<2> Task Details"), "{screen:#?}");
     assert!(screen[23].ends_with('╯'), "{screen:#?}");
     assert_eq!(screen[23].matches('╯').count(), 2, "{screen:#?}");
 }

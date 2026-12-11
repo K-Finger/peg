@@ -1,4 +1,4 @@
-//! `task_details.rs` is the `[2]` Task Details panel. [`TaskDetails`] shows one `TaskDetail` as
+//! `task_details.rs` is the `<2>` Task Details panel. [`TaskDetails`] shows one `TaskDetail` as
 //! scrollable lines. `Board` selects the task named by the row under its cursor.
 
 use ratatui::Frame;
@@ -273,7 +273,7 @@ impl TaskDetails {
         detail: Option<&TaskDetail>,
         focused: bool,
     ) {
-        let block = panel("[2]-Task Details", focused);
+        let block = panel("<2> Task Details", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
@@ -303,7 +303,7 @@ impl TaskDetails {
         hint: &str,
     ) {
         let block =
-            panel("[2]-Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
+            panel("<2> Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
@@ -578,8 +578,7 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
 }
 
 /// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,
-/// each task a stop for the cursor. It is empty when the task has neither, unless `links`
-/// names the list being edited.
+/// each task a stop for the cursor, and `links` the list being edited.
 fn dependencies_section(
     detail: &TaskDetail,
     width: u16,

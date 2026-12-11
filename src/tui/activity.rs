@@ -1,4 +1,4 @@
-//! `activity.rs` is the Activity panel under the `[1]` Tasks panel. [`Activity`] lists the
+//! `activity.rs` is the Activity panel under the `<1>` Tasks panel. [`Activity`] lists the
 //! project's latest events one per line, newest at the bottom like a log, and scrolls with the
 //! mouse wheel or, once `3` focuses it, the motion keys.
 
@@ -60,7 +60,7 @@ impl Activity {
 
     /// Draws the visible entries into `area`, the border in the focus color while `focused`.
     pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
-        let block = panel("[3]-Activity", focused);
+        let block = panel("<3> Activity", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.page = usize::from(body.height);

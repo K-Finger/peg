@@ -1,4 +1,4 @@
-//! `task_list.rs` is the `[1]` Tasks panel. [`TaskList`] groups `TaskRow`s into collapsible
+//! `task_list.rs` is the `<1>` Tasks panel. [`TaskList`] groups `TaskRow`s into collapsible
 //! status sections. `cli::board` builds the rows.
 
 use ratatui::Frame;
@@ -155,7 +155,7 @@ impl TaskList {
 
     /// Draws the panel into `area`, scrolling so the cursor stays visible.
     pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
-        let block = panel("[1]-Tasks", focused);
+        let block = panel("<1> Tasks", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.body = body;

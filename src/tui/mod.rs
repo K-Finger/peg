@@ -490,13 +490,13 @@ impl Board {
 
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
     /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
-    /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
-    /// toggles a task section, and `d` asks to delete the task under the cursor. The details
-    /// panel is a grid: `h`/`l` move between its Depends on and Blocking lists, `e` edits the
-    /// field under the cursor, and Enter does too, or on a related task jumps to it. In either
-    /// panel, `n` opens a prompt for a new Backlog task, `r` renames the selected task, `p`
-    /// asks for its new priority, `s` for its new status, `e` edits its description and
-    /// criteria, and `b` starts editing its dependencies, which then takes every key.
+    /// motions move the focused panel's cursor or scroll the Activity panel. In the tasks
+    /// panel Enter opens the task under the cursor in the details panel, Enter or `za` on a
+    /// header folds its section, and `d` asks to delete the task under the cursor. The details panel is a grid: `h`/`l` move between
+    /// its Depends on and Blocking lists, `e` edits the field under the cursor, and Enter on
+    /// a related task jumps to it. In either panel, `n` opens a prompt for a new Backlog task,
+    /// `p` asks for the selected task's new priority, `s` for its new status, and `E` opens it
+    /// in the user's editor.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
@@ -527,7 +527,6 @@ impl Board {
             KeyCode::Char('2') => self.focus = Focus::Details,
             KeyCode::Char('3') if self.shows(Focus::Activity) => self.focus = Focus::Activity,
             KeyCode::Char('n') => self.open_new_task(),
-            KeyCode::Char('r') => self.open_rename(),
             KeyCode::Char('e') => self.edit_here(),
             KeyCode::Char('E') => {
                 let row = self.tasks.selected()?;
@@ -537,10 +536,13 @@ impl Board {
             }
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
-            KeyCode::Char('b') => self.open_link(false),
             code => match (self.focus, Motion::from_key(code)) {
                 (focus, Some(motion)) => self.move_cursor(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
+                    // Enter opens a task in the details panel, or folds a section.
+                    (_, KeyCode::Enter) if self.tasks.selected().is_some() => {
+                        self.focus = Focus::Details
+                    }
                     (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
                         self.tasks.toggle_section()
                     }
@@ -587,8 +589,8 @@ impl Board {
     }
 
     /// Edits the field under the details cursor: the title in place, the description or
-    /// criteria in their boxes, or what the task depends on or blocks. Anywhere else `e`
-    /// edits the description and criteria.
+    /// criteria in their boxes, or what the task depends on or blocks. Anywhere else, as in
+    /// the tasks panel or on the details' top line, `e` edits the description and criteria.
     fn edit_here(&mut self) {
         match self.field_here() {
             Some(Field::Title) => self.open_rename(),
@@ -599,16 +601,11 @@ impl Board {
         }
     }
 
-    /// Opens the field under the details cursor: Enter on a related task jumps to it, and
-    /// anywhere else edits the field, as on an empty dependency list.
+    /// Jumps to the related task under the details cursor, if any.
     fn open_here(&mut self) {
         let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
-        match (self.field_here(), target) {
-            (_, Some(key)) => {
-                self.tasks.select(&key);
-            }
-            (Some(_), None) => self.edit_here(),
-            (None, None) => {}
+        if let Some(key) = target {
+            self.tasks.select(&key);
         }
     }
 

@@ -1,4 +1,4 @@
-//! `dependencies.rs` lays out the Dependencies section of the `[2]` Task Details panel: the
+//! `dependencies.rs` lays out the Dependencies section of the `<2>` Task Details panel: the
 //! tasks a task depends on and the tasks it is blocking, as two lists side by side, each row
 //! drawn as the tasks panel draws it. `task_details.rs` places [`dependency_lines`] between
 //! the description and the criteria.
@@ -66,17 +66,14 @@ pub(super) enum DependencyLine<'a> {
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
 /// the list of tasks it is `blocking` side by side, each under its heading, an empty one
-/// saying so. The section is left out when both lists are empty, unless `editing`
-/// names the list being edited, `true` for blocking, whose heading takes the focus color.
+/// saying so, so either can be pointed at and edited. `editing` names the list being edited,
+/// `true` for blocking, whose heading takes the focus color.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
     width: u16,
     editing: Option<bool>,
 ) -> Vec<DependencyLine<'a>> {
-    if dependencies.is_empty() && blocking.is_empty() && editing.is_none() {
-        return Vec::new();
-    }
     let width = usize::from(width);
     let left = width.saturating_sub(GAP) / 2;
     let widths = [left, width.saturating_sub(GAP + left)];
