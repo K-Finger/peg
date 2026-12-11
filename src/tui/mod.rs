@@ -18,6 +18,7 @@ pub use runtime::run;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::io;
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -289,6 +290,12 @@ impl Board {
 
     pub fn should_quit(&self) -> bool {
         self.quit
+    }
+
+    /// Returns when the board next needs drawing without input, as when a flash in the picker
+    /// ends.
+    pub fn redraw_at(&self) -> Option<Instant> {
+        self.picker.as_ref()?.redraw_at()
     }
 
     /// Applies a mouse event and returns the change it asks for, if any. A left click goes to

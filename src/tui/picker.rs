@@ -5,6 +5,7 @@
 //! a task that would close a loop of dependencies shows but cannot be picked.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -17,7 +18,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::Command;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
-use super::widgets::{FOCUS, MUTED, task_row};
+use super::widgets::{MUTED, task_row};
 
 /// Keys the picker shows in its bottom border, and while searching.
 const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
@@ -38,6 +39,10 @@ const DEPENDS_ON_FADE: [Color; 5] = [
 ];
 /// Red of the same while picking what a task blocks.
 const BLOCKS: Color = Color::Indexed(160);
+/// How long a toggled task's bar flashes, and the bright backgrounds it flashes in.
+const FLASH: Duration = Duration::from_millis(150);
+const DEPENDS_ON_FLASH: Color = Color::Indexed(135);
+const BLOCKS_FLASH: Color = Color::Indexed(196);
 const BLOCKS_FADE: [Color; 5] = [
     Color::Indexed(160),
     Color::Indexed(124),
@@ -54,6 +59,16 @@ pub(super) enum Step {
     Done,
     /// Make this change and keep the picker open.
     Apply(Command),
+}
+
+/// [`Shade`] is how a choice's line is filled behind it.
+#[derive(Clone, Copy)]
+enum Shade<'a> {
+    Plain,
+    /// The highlighted choice: fading from the list's color through these backgrounds.
+    Fade(&'a [Color]),
+    /// The highlighted choice just toggled: one bright background across the line.
+    Flash(Color),
 }
 
 /// [`Choice`] is a task the picker lists, whether it is linked on the list being edited, and
@@ -79,6 +94,8 @@ pub(super) struct Picker {
     /// map onto.
     list: Rect,
     offset: usize,
+    /// When the highlighted task was last toggled, while its bar still flashes.
+    flash: Option<Instant>,
 }
 
 impl Picker {
@@ -93,6 +110,7 @@ impl Picker {
             cursor: 0,
             list: Rect::default(),
             offset: 0,
+            flash: None,
         }
     }
 
@@ -157,9 +175,14 @@ impl Picker {
         self.toggle(rows, data)
     }
 
-    /// Returns the change linking or unlinking the highlighted task, unless it would close a
-    /// loop.
-    fn toggle(&self, rows: &[&TaskRow], data: &HashMap<String, TaskDetail>) -> Step {
+    /// Returns when the picker next needs drawing on its own, as when a flash ends.
+    pub fn redraw_at(&self) -> Option<Instant> {
+        self.flash.map(|started| started + FLASH)
+    }
+
+    /// Returns the change linking or unlinking the highlighted task, flashing its bar, unless
+    /// it would close a loop.
+    fn toggle(&mut self, rows: &[&TaskRow], data: &HashMap<String, TaskDetail>) -> Step {
         let choices = self.choices(rows, data);
         let Some(choice) = choices.get(self.cursor).filter(|c| !c.loops) else {
             return Step::Stay;
@@ -170,7 +193,9 @@ impl Picker {
         } else {
             (self.key.clone(), picked)
         };
-        Step::Apply(if choice.linked {
+        let linked = choice.linked;
+        self.flash = Some(Instant::now());
+        Step::Apply(if linked {
             Command::Unlink { key, depends_on }
         } else {
             Command::Link { key, depends_on }
@@ -222,17 +247,21 @@ impl Picker {
     ) {
         let choices = self.choices(rows, data);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
-        let (relation, color, fade) = if self.blocking {
-            ("blocks", BLOCKS, &BLOCKS_FADE)
+        let (relation, color, fade, bright) = if self.blocking {
+            ("blocks", BLOCKS, &BLOCKS_FADE, BLOCKS_FLASH)
         } else {
-            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE)
+            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE, DEPENDS_ON_FLASH)
         };
+        // A flash that has run its course ends here, so `redraw_at` stops asking for frames.
+        if self.flash.is_some_and(|started| started.elapsed() >= FLASH) {
+            self.flash = None;
+        }
         let hint = if self.searching { SEARCH_HINT } else { HINT };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(FOCUS))
+            .border_style(Style::new().fg(color))
             .padding(Padding::horizontal(1))
-            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(FOCUS).bold())
+            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(color).bold())
             .title_bottom(Line::from(hint).fg(MUTED));
         let body = block.inner(area);
         frame.render_widget(Clear, area);
@@ -275,7 +304,11 @@ impl Picker {
                 .skip(self.offset)
                 .take(page)
                 .map(|(i, choice)| {
-                    let shade = (i == self.cursor).then_some((color, fade.as_slice()));
+                    let shade = match (i == self.cursor, self.flash) {
+                        (false, _) => Shade::Plain,
+                        (true, Some(_)) => Shade::Flash(bright),
+                        (true, None) => Shade::Fade(fade),
+                    };
                     choice_line(choice, room, color, shade)
                 })
                 .collect()
@@ -286,14 +319,10 @@ impl Picker {
 
 /// Draws a choice `width` columns wide: a bar in the list's `color` when linked, then the
 /// task as the tasks panel draws it, or dimmed and struck through with `↺` when linking it
-/// would close a loop. The highlighted choice, given `shade`, fades from the list's color
-/// behind its text into a dotted trail, or into a grey one when it cannot be picked.
-fn choice_line(
-    choice: &Choice,
-    width: usize,
-    color: Color,
-    shade: Option<(Color, &[Color])>,
-) -> Line<'static> {
+/// would close a loop. The highlighted choice fades from the list's color behind its text into
+/// a dotted trail, or into a grey one when it cannot be picked, and flashes bright across the
+/// line just after it is toggled.
+fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Line<'static> {
     let looping = choice.loops && !choice.linked;
     let mark = if choice.linked {
         Span::raw("▌ ").fg(color)
@@ -323,9 +352,15 @@ fn choice_line(
     let used: usize = spans.iter().map(Span::width).sum();
     let rest = width.saturating_sub(used);
     match shade {
-        None => spans.push(Span::raw(" ".repeat(rest))),
-        Some(_) if looping => spans.push(trail(rest, MUTED)),
-        Some((color, fade)) => {
+        Shade::Plain => spans.push(Span::raw(" ".repeat(rest))),
+        Shade::Flash(bright) => {
+            spans.push(Span::raw(" ".repeat(rest)));
+            for span in &mut spans {
+                span.style = span.style.bg(bright);
+            }
+        }
+        Shade::Fade(_) if looping => spans.push(trail(rest, MUTED)),
+        Shade::Fade(fade) => {
             spans = faded(spans, fade, used);
             spans.push(trail(rest, color));
         }

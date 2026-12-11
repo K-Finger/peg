@@ -1066,13 +1066,19 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     assert!(!screen.contains("#1    Task 1"), "the task itself is left out: {screen}");
     // The highlighted task, #2, fades from purple behind it into a dotted trail.
     let buffer = draw(100, 24, |f| b.draw(f));
-    let lines = lines(&buffer);
-    let y = lines.iter().position(|l| l.contains("▌ #2")).unwrap();
-    let x = char_column(&lines[y], "▌ #2") as u16;
-    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(92), "{lines:#?}");
-    assert!(lines[y].contains('░'), "{lines:#?}");
-    // The cursor starts on #2, which is linked, so Enter unlinks it.
+    let text = lines(&buffer);
+    let y = text.iter().position(|l| l.contains("▌ #2")).unwrap();
+    let x = char_column(&text[y], "▌ #2") as u16;
+    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(92), "{text:#?}");
+    assert!(text[y].contains('░'), "{text:#?}");
+    // The cursor starts on #2, which is linked, so Enter unlinks it, flashing its bar bright
+    // across the line until the board draws again once the flash ends.
     assert_eq!(press_enter(&mut b), unlink("#1", "#2"));
+    assert!(b.redraw_at().is_some(), "the flash asks for a frame when it ends");
+    let buffer = draw(100, 24, |f| b.draw(f));
+    // The picker covers the 58-column tasks panel; its line ends before padding and border.
+    let end = 55;
+    assert_eq!(buffer[(end, y as u16)].bg, Color::Indexed(135), "{:#?}", lines(&buffer));
     press_code(&mut b, KeyCode::Down);
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
 
