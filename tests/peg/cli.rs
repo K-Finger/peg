@@ -512,10 +512,10 @@ fn history_lists_a_tasks_events_with_their_actors_oldest_first() {
         lines,
         [
             "kieran     created \"parser\" P2",
-            "kieran     blocked by PEG-1",
+            "kieran     depends on PEG-1",
             "kieran     edited title",
             "kieran     priority P2 -> P0",
-            "kieran     no longer blocked by PEG-1",
+            "kieran     no longer depends on PEG-1",
             "claude     claimed for 60s",
             "claude     done",
         ]

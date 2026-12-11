@@ -18,7 +18,7 @@ peg board
 
 The binding contains the project prefix. Task data lives in `~/.peg/peg.db` on the planning machine. Set `PEG_DB` to use a different database. In the board, press `n` to add a task to Backlog, `e` to edit its description and criteria in place (Tab switches box, Ctrl+S saves, Esc leaves and asks whether to save any changes), `E` to edit its title, description, and criteria in your editor (`$PEG_EDITOR`, `$VISUAL`, or `$EDITOR` if set, else the first of `nvim`, `vim`, `nano`, `vi` you have, else Git's `core.editor`), `r` to rename it in place (Enter saves, Esc cancels), `p` then `1`-`4` to set its priority (1 is urgent), `s` then a letter to change its status, or `q` to exit. The Activity panel under the tasks lists the project's latest events (`1`, `2`, and `3` focus the tasks, details, and Activity panels), and the mouse wheel scrolls whichever panel it is over.
 
-To link tasks, press `b`, move to the task the selected one is blocked by, and press Enter; Tab switches to picking a task it is blocking, and Esc cancels. In the details panel, `d` on a task in the graph asks to remove that link.
+To link tasks, click the left of the graph in the details panel to choose what the task depends on, or the right to choose what it is blocking (`h` and `l` do the same from the keyboard). Then click tasks, or move to them and press Enter, to link or unlink each one; linked tasks show blue, Tab switches sides, and Esc finishes.
 
 ## Onboard a worker
 

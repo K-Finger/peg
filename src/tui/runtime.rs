@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton,
+    MouseEventKind,
 };
 use ratatui::crossterm::{execute, terminal};
 
@@ -24,7 +25,7 @@ const MAX_KEYS_PER_DRAW: usize = 1000;
 /// the board; only terminal errors end it. Ratatui restores the terminal on return and on
 /// panic.
 ///
-/// The board captures the mouse so the scroll wheel reaches it. Without that, terminals
+/// The board captures the mouse so the scroll wheel and clicks reach it. Without that, terminals
 /// turn the wheel into arrow keys only until a program such as an editor turns mouse input
 /// on, after which the wheel did nothing.
 pub fn run<S: Source>(board: Board, source: S) -> Result<(), S::Error> {
@@ -68,17 +69,23 @@ fn event_loop<S: Source>(
                 break;
             }
             wait = Duration::ZERO;
-            let key = match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => key,
+            let command = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if !reload_failed {
+                        board.clear_error();
+                    }
+                    board.handle_key(key)
+                }
+                // Pointer motion is ignored, so it neither redraws nor clears an error.
                 Event::Mouse(mouse)
                     if matches!(
                         mouse.kind,
-                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                        MouseEventKind::ScrollUp
+                            | MouseEventKind::ScrollDown
+                            | MouseEventKind::Down(MouseButton::Left)
                     ) =>
                 {
-                    board.handle_mouse(mouse);
-                    redraw = true;
-                    continue;
+                    board.handle_mouse(mouse)
                 }
                 Event::Resize(..) | Event::FocusGained => {
                     redraw = true;
@@ -87,10 +94,7 @@ fn event_loop<S: Source>(
                 _ => continue,
             };
             redraw = true;
-            if !reload_failed {
-                board.clear_error();
-            }
-            match board.handle_key(key) {
+            match command {
                 Some(Command::OpenEditor { key }) => {
                     edit_text(&mut terminal, &mut board, &mut source, &key)?;
                     next_reload = Instant::now();

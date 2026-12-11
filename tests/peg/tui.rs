@@ -9,7 +9,9 @@ use peg::tui::view::ActivityEntry;
 use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::style::Color;
 use ratatui::{Frame, Terminal};
 
@@ -414,7 +416,7 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     let graph = line_of("Blocking").expect("graph headings");
     let criteria = line_of("╭ Acceptance Criteria").expect("criteria box");
     assert!(description < graph && graph < criteria, "{screen:#?}");
-    assert_eq!(line_of("Blocked by"), None, "nothing blocks it, so no column");
+    assert_eq!(line_of("Depends on"), None, "it depends on nothing, so no column");
 }
 
 #[test]
@@ -441,7 +443,7 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("- [ ] It works".into());
-    let screen = render_details(&d, 30, 14);
+    let screen = render_details(&d, 30, 18);
     let top = screen
         .iter()
         .position(|l| l.contains("╭ Description"))
@@ -453,11 +455,13 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
+    // The graph's side headings come between, so either side can be clicked.
+    assert_eq!(screen[top + 4], format!("│ Depends on{}Blocking │", " ".repeat(8)));
     assert_eq!(
-        screen[top + 4],
+        screen[top + 6],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 5], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 7], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -509,13 +513,13 @@ fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
     let screen = lines(&buffer);
     let top = screen
         .iter()
-        .position(|l| l.contains("Blocked by"))
+        .position(|l| l.contains("Depends on"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
     let graph: Vec<&str> = screen[top..top + 7].iter().map(|l| panel_text(l)).collect();
     assert_eq!(
         graph,
         [
-            "Blocked by         Selected               Blocking",
+            "Depends on         Selected               Blocking",
             "",
             "#4 Storage ────┐",
             "               │                      ┌── #15 Tests",
@@ -541,7 +545,7 @@ fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
 fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
     let d = graph_detail();
     let screen = render_details(&d, 40, 16);
-    let top = screen.iter().position(|l| l.contains("Blocked")).unwrap();
+    let top = screen.iter().position(|l| l.contains("Depends")).unwrap();
     let graph: Vec<&str> = screen[top + 2..top + 7]
         .iter()
         .map(|l| panel_text(l))
@@ -924,82 +928,142 @@ fn d_on_a_section_header_or_in_details_asks_nothing() {
     assert_eq!(b.handle_key(KeyEvent::from(KeyCode::Char('y'))), None);
 }
 
-fn block(key: &str, blocked_by: &str) -> Option<Command> {
-    Some(Command::Block {
+fn link(key: &str, depends_on: &str) -> Option<Command> {
+    Some(Command::Link {
         key: key.into(),
-        blocked_by: blocked_by.into(),
+        depends_on: depends_on.into(),
     })
 }
 
+fn click(board: &mut Board, x: usize, y: usize) -> Option<Command> {
+    board.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x as u16,
+        row: y as u16,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// The details panel's part of a board row.
+fn details_part(line: &str) -> &str {
+    line.split("││").nth(1).unwrap_or_default()
+}
+
+/// The first row whose tasks panel part names `label`.
+fn task_line(screen: &[String], label: &str) -> usize {
+    screen
+        .iter()
+        .position(|l| l.chars().take(58).collect::<String>().contains(label))
+        .unwrap_or_else(|| panic!("no {label}: {screen:#?}"))
+}
+
 #[test]
-fn b_then_enter_blocks_the_task_by_the_picked_one_and_returns_to_it() {
+fn h_in_details_edits_what_the_task_depends_on_and_each_pick_links() {
     let mut b = three_section_board();
-    // The cursor starts on #1; #2 is two lines down, past the Ready header.
-    press(&mut b, "bjj");
+    press(&mut b, "2h");
+    assert_eq!(b.focus(), Focus::Tasks);
     let screen = render_board(&mut b, 100, 12);
-    assert!(inner(&screen[1]).starts_with("#1 is blocked by #2"), "{screen:#?}");
-    assert_eq!(press_enter(&mut b), block("#1", "#2"));
+    assert!(
+        inner(&screen[1]).starts_with("Choose what #1 depends on"),
+        "{screen:#?}"
+    );
+    // #2 is two lines down, past the Ready header.
+    press(&mut b, "jj");
+    assert_eq!(press_enter(&mut b), link("#1", "#2"));
+    // Still editing, and the details panel keeps showing #1 with the cursor on #2.
+    let screen = render_board(&mut b, 100, 12);
+    assert!(details_part(&screen[4]).contains("#1 In Progress"), "{screen:#?}");
+    press(&mut b, "jj");
+    assert_eq!(press_code(&mut b, KeyCode::Char(' ')), link("#1", "#3"));
+    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     assert_eq!(selected_key(&b), Some("#1"));
+    assert_eq!(b.focus(), Focus::Details);
+    assert!(!b.should_quit(), "Esc ends editing rather than quitting");
     let screen = render_board(&mut b, 100, 12);
     assert!(inner(&screen[1]).starts_with("n: new"), "back to the shortcuts");
 }
 
 #[test]
-fn tab_while_picking_switches_to_blocking() {
+fn l_in_details_edits_what_the_task_is_blocking_and_tab_switches_sides() {
     let mut b = three_section_board();
-    press(&mut b, "bjj");
+    press(&mut b, "2ljj");
+    let screen = render_board(&mut b, 100, 12);
+    assert!(
+        inner(&screen[1]).starts_with("Choose what #1 is blocking"),
+        "{screen:#?}"
+    );
+    assert_eq!(press_enter(&mut b), link("#2", "#1"));
     press_code(&mut b, KeyCode::Tab);
     let screen = render_board(&mut b, 100, 12);
-    assert!(inner(&screen[1]).starts_with("#1 is blocking #2"), "{screen:#?}");
-    assert_eq!(press_enter(&mut b), block("#2", "#1"));
+    assert!(
+        inner(&screen[1]).starts_with("Choose what #1 depends on"),
+        "{screen:#?}"
+    );
 }
 
 #[test]
-fn picking_ignores_the_task_itself_and_headers_and_esc_cancels() {
-    let mut b = three_section_board();
-    press(&mut b, "b");
-    assert_eq!(press_enter(&mut b), None, "the task itself");
-    press(&mut b, "j");
-    assert_eq!(press_enter(&mut b), None, "a section header");
-    // Still picking, so `d` asks nothing and Esc returns to the task.
-    press(&mut b, "d");
-    assert_eq!(press_code(&mut b, KeyCode::Esc), None);
-    assert_eq!(selected_key(&b), Some("#1"));
-    assert!(!b.should_quit(), "Esc cancels the pick rather than quitting");
-}
-
-#[test]
-fn d_on_a_graph_line_asks_to_unblock_either_side() {
+fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
-    render_board(&mut b, 100, 12);
-    // As in the jump test, `jjj` reaches the graph line naming #2.
-    press(&mut b, "2jjjd");
-    let screen = render_board(&mut b, 100, 12).join("\n");
-    assert!(screen.contains("Stop #1 being blocked by #2?"), "{screen}");
+    press(&mut b, "2h");
+    let buffer = draw(100, 12, |f| b.draw(f));
+    let screen = lines(&buffer);
+    let y = task_line(&screen, "#2");
+    let x = char_column(&screen[y], "#2") as u16;
+    assert_eq!(buffer[(x, y as u16)].bg, Color::Blue, "{screen:#?}");
+    // The edited task itself and headers are no pick.
+    assert_eq!(press_enter(&mut b), None);
+    press(&mut b, "j");
+    let buffer = draw(100, 12, |f| b.draw(f));
+    assert_eq!(buffer[(x, y as u16)].bg, Color::LightBlue, "the cursor on a linked task");
     assert_eq!(
-        press_code(&mut b, KeyCode::Char('y')),
-        Some(Command::Unblock {
+        press_enter(&mut b),
+        Some(Command::Unlink {
             key: "#1".into(),
-            blocked_by: "#2".into(),
+            depends_on: "#2".into(),
         })
     );
+}
 
-    let mut one = detail(row(1, BoardStatus::Ready));
-    one.blocking = vec![row(2, BoardStatus::Blocked)];
-    let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Blocked))]);
-    render_board(&mut b, 100, 12);
-    press(&mut b, "2jjjd");
-    let screen = render_board(&mut b, 100, 12).join("\n");
-    assert!(screen.contains("Stop #1 blocking #2?"), "{screen}");
-    assert_eq!(
-        press_code(&mut b, KeyCode::Char('y')),
-        Some(Command::Unblock {
-            key: "#2".into(),
-            blocked_by: "#1".into(),
-        })
+#[test]
+fn clicking_a_side_of_the_graph_edits_it_and_clicking_tasks_links_them() {
+    let mut b = three_section_board();
+    // Tall enough to show the graph's headings under #1's title.
+    let screen = render_board(&mut b, 100, 16);
+    let y = screen
+        .iter()
+        .position(|l| l.contains("Depends on"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert!(details_part(&screen[y]).trim_end_matches([' ', '│']).ends_with("Blocking"));
+    assert_eq!(click(&mut b, char_column(&screen[y], "Depends on"), y), None);
+    let screen = render_board(&mut b, 100, 16);
+    assert!(
+        inner(&screen[1]).starts_with("Choose what #1 depends on"),
+        "{screen:#?}"
     );
+    let task = task_line(&screen, "#3");
+    assert_eq!(click(&mut b, 6, task), link("#1", "#3"));
+    assert_eq!(selected_key(&b), Some("#3"));
+
+    press_code(&mut b, KeyCode::Esc);
+    let screen = render_board(&mut b, 100, 16);
+    assert_eq!(click(&mut b, char_column(&screen[y], "Blocking"), y), None);
+    let screen = render_board(&mut b, 100, 16);
+    assert!(
+        inner(&screen[1]).starts_with("Choose what #1 is blocking"),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn clicking_a_task_selects_it() {
+    let mut b = three_section_board();
+    let screen = render_board(&mut b, 100, 12);
+    press(&mut b, "2");
+    assert_eq!(click(&mut b, 6, task_line(&screen, "#2")), None);
+    assert_eq!(selected_key(&b), Some("#2"));
+    assert_eq!(b.focus(), Focus::Tasks);
 }
 
 fn edit(key: &str, edit: TaskEdit) -> Option<Command> {

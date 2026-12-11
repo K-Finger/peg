@@ -93,18 +93,18 @@ impl Source for Database<'_> {
                     .map_err(|e| self.explain(e))?;
                 Some(task.id)
             }
-            Command::Block { key, blocked_by } => {
+            Command::Link { key, depends_on } => {
                 self.db
                     .tasks()
-                    .add_dependency(&key, &blocked_by)
+                    .add_dependency(&key, &depends_on)
                     .map_err(|e| self.explain(e))?;
                 None
             }
-            Command::Unblock { key, blocked_by } => {
+            Command::Unlink { key, depends_on } => {
                 // A link already gone leaves nothing to do.
                 self.db
                     .tasks()
-                    .remove_dependency(&key, &blocked_by)
+                    .remove_dependency(&key, &depends_on)
                     .map_err(|e| self.explain(e))?;
                 None
             }

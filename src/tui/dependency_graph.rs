@@ -4,7 +4,7 @@
 //! between the description and the criteria.
 //!
 //! ```text
-//! Blocked by            Selected              Blocking
+//! Depends on            Selected              Blocking
 //!
 //! #4 Storage ──────┐
 //!                  │                      ┌── #15 Tests
@@ -25,7 +25,7 @@ use super::view::TaskRow;
 use super::widgets::{MUTED, SELECTED, pad, status_color, truncate, truncate_spans};
 
 /// Column headings, left to right.
-const HEADINGS: [&str; 3] = ["Blocked by", "Selected", "Blocking"];
+const HEADINGS: [&str; 3] = ["Depends on", "Selected", "Blocking"];
 /// The connector between a bus and a node or the selected task: `── `.
 const STUB: &str = "── ";
 
@@ -43,8 +43,8 @@ enum Side {
 }
 
 /// Lays out `selected` between its `dependencies` and the tasks it is `blocking` in `width`
-/// columns: a line of headings, a blank line, then one line per related task. Returns no
-/// lines when the task has no relationships.
+/// columns: a line of headings, a blank line, then one line per related task. A task with
+/// neither gets only the two sides' headings, so either side can still be clicked.
 pub(super) fn graph_lines<'a>(
     selected: &TaskRow,
     dependencies: &'a [TaskRow],
@@ -52,7 +52,10 @@ pub(super) fn graph_lines<'a>(
     width: u16,
 ) -> Vec<GraphLine<'a>> {
     if dependencies.is_empty() && blocking.is_empty() {
-        return Vec::new();
+        return vec![GraphLine {
+            line: side_headings(usize::from(width)),
+            task: None,
+        }];
     }
     let rows = rows(dependencies, blocking);
     let center = (rows.len() - 1) / 2;
@@ -251,6 +254,13 @@ impl Columns {
         }
         Line::from(spans)
     }
+}
+
+/// Lays out the two sides' headings alone: depends on at the left, blocking at the right.
+fn side_headings(width: usize) -> Line<'static> {
+    let right = HEADINGS[2];
+    let left = heading(HEADINGS[0], width.saturating_sub(right.width()));
+    Line::from(vec![left, Span::raw(right).fg(HEADING).bold()])
 }
 
 /// Draws `title` padded to `room` columns, leaving the last free when cut.

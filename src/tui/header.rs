@@ -12,7 +12,7 @@ use super::widgets::panel;
 /// Rows the header takes: the hint line between its borders.
 pub const HEIGHT: u16 = 3;
 /// The keys the hints list, each with what it does.
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 7] = [
     ("n: ", "new"),
     ("e: ", "edit"),
     ("E: ", "editor"),
@@ -20,12 +20,11 @@ const KEYS: [(&str, &str); 8] = [
     ("p: ", "priority"),
     ("s: ", "status"),
     ("d: ", "delete"),
-    ("b: ", "block"),
 ];
 /// Color of the key in a hint.
 const KEY: Color = Color::Indexed(33);
 
-/// Draws `line` when given, as while picking a task to link, or else as many whole shortcuts
+/// Draws `line` when given, as while editing a task's links, or else as many whole shortcuts
 /// as fit on one line, tightening the gaps when space is limited.
 pub fn render(frame: &mut Frame, area: Rect, line: Option<Line<'static>>) {
     let block = panel("", false);

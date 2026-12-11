@@ -698,9 +698,9 @@ impl HistoryEntry {
             EventType::TaskReleased => "released".to_owned(),
             EventType::TaskCompleted => "done".to_owned(),
             EventType::LeaseExpired => format!("lease expired ({})", field("agent")),
-            EventType::DependencyAdded => format!("blocked by {}", field("depends_on")),
+            EventType::DependencyAdded => format!("depends on {}", field("depends_on")),
             EventType::DependencyRemoved => {
-                format!("no longer blocked by {}", field("depends_on"))
+                format!("no longer depends on {}", field("depends_on"))
             }
             EventType::TaskDeleted => format!("deleted {}", self.detail["title"]),
             other => other.as_str().to_owned(),

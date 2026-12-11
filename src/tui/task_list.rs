@@ -2,13 +2,15 @@
 //! status sections. `cli::board` builds the rows.
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::ListState;
 
 use super::Motion;
-use super::widgets::{SELECTED, panel, render_rows, status_color, status_label, task_row};
+use super::widgets::{
+    MARKED, MARKED_SELECTED, SELECTED, panel, render_rows, status_color, status_label, task_row,
+};
 use crate::task::model::BoardStatus;
 
 pub use super::view::{TaskLink, TaskRow};
@@ -49,6 +51,10 @@ impl Section {
 pub struct TaskList {
     sections: Vec<Section>,
     state: ListState,
+    /// Keys of the tasks drawn in [`MARKED`] blue, as while editing a task's links.
+    marked: Vec<String>,
+    /// Inside of the panel at its last render, which `click` maps clicks in.
+    body: Rect,
 }
 
 impl TaskList {
@@ -63,6 +69,8 @@ impl TaskList {
         Self {
             sections,
             state: ListState::default().with_selected(Some(cursor)),
+            marked: Vec::new(),
+            body: Rect::default(),
         }
     }
 
@@ -116,6 +124,25 @@ impl TaskList {
         }));
     }
 
+    /// Draws the tasks with keys in `keys` in [`MARKED`] blue from the next render on.
+    pub fn mark(&mut self, keys: Vec<String>) {
+        self.marked = keys;
+    }
+
+    /// Moves the cursor to the line drawn at `position`. Returns false when that is no line
+    /// of the panel.
+    pub fn click(&mut self, position: Position) -> bool {
+        if !self.body.contains(position) {
+            return false;
+        }
+        let index = self.state.offset() + usize::from(position.y - self.body.y);
+        if index >= height(&self.sections) {
+            return false;
+        }
+        self.state.select(Some(index));
+        true
+    }
+
     /// Toggles the section under the cursor and moves the cursor to its header.
     pub fn toggle_section(&mut self) {
         let cursor = self.state.selected().unwrap_or(0);
@@ -131,20 +158,35 @@ impl TaskList {
         let block = panel("[1]-Tasks", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
+        self.body = body;
+        let is_marked = |row: &TaskRow| self.marked.contains(&row.key);
+        let cursor = if self.selected().is_some_and(is_marked) {
+            MARKED_SELECTED
+        } else {
+            SELECTED
+        };
 
         render_rows(
             frame,
             body,
             &mut self.state,
             height(&self.sections),
-            Style::new().bg(SELECTED),
+            Style::new().bg(cursor),
             |range| {
                 range.filter_map(|index| {
                     let (s, line) = entry_at(&self.sections, index)?;
                     let section = &self.sections[s];
                     Some(match line {
                         0 => section_header(section),
-                        _ => task_row(&section.rows[line - 1], body.width, ROW_INDENT, "← "),
+                        _ => {
+                            let row = &section.rows[line - 1];
+                            let line = task_row(row, body.width, ROW_INDENT, "← ");
+                            if is_marked(row) {
+                                line.bg(MARKED)
+                            } else {
+                                line
+                            }
+                        }
                     })
                 })
             },
