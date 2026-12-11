@@ -13,12 +13,12 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::Command;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
-use super::widgets::{MUTED, task_row};
+use super::widgets::{MUTED, SELECTED, task_row};
 
 /// Keys the picker shows in its bottom border, and while searching.
 const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
@@ -27,25 +27,11 @@ const SEARCH_HINT: &str = " Enter: keep  Esc: clear ";
 const MARK_WIDTH: usize = 2;
 /// What ends a task that linking would close a loop with.
 const LOOP: &str = " ↺";
-/// Violet of the box, the linked bar, and the highlighted task's trail while picking what a
-/// task depends on, and the backgrounds the highlighted task fades through from its left.
+/// Violet of the box, the linked bar, and the toggle flash while picking what a task depends
+/// on.
 const DEPENDS_ON: Color = Color::Indexed(141);
-const DEPENDS_ON_FADE: [Color; 5] = [
-    Color::Indexed(98),
-    Color::Indexed(97),
-    Color::Indexed(60),
-    Color::Indexed(54),
-    Color::Indexed(235),
-];
 /// Coral of the same while picking what a task blocks.
 const BLOCKS: Color = Color::Indexed(203);
-const BLOCKS_FADE: [Color; 5] = [
-    Color::Indexed(167),
-    Color::Indexed(131),
-    Color::Indexed(95),
-    Color::Indexed(52),
-    Color::Indexed(235),
-];
 /// How long a toggled task's bar flashes, in the list's own violet or coral.
 const FLASH: Duration = Duration::from_millis(150);
 
@@ -61,11 +47,11 @@ pub(super) enum Step {
 
 /// [`Shade`] is how a choice's line is filled behind it.
 #[derive(Clone, Copy)]
-enum Shade<'a> {
+enum Shade {
     Plain,
-    /// The highlighted choice: fading from the list's color through these backgrounds.
-    Fade(&'a [Color]),
-    /// The highlighted choice just toggled: one bright background across the line.
+    /// The highlighted choice, in the board's selection color.
+    Cursor,
+    /// The highlighted choice just toggled, in the list's color.
     Flash(Color),
 }
 
@@ -245,10 +231,10 @@ impl Picker {
     ) {
         let choices = self.choices(rows, data);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
-        let (relation, color, fade) = if self.blocking {
-            ("blocks", BLOCKS, &BLOCKS_FADE)
+        let (relation, color) = if self.blocking {
+            ("blocks", BLOCKS)
         } else {
-            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE)
+            ("depends on", DEPENDS_ON)
         };
         // A flash that has run its course ends here, so `redraw_at` stops asking for frames.
         if self.flash.is_some_and(|started| started.elapsed() >= FLASH) {
@@ -305,7 +291,7 @@ impl Picker {
                     let shade = match (i == self.cursor, self.flash) {
                         (false, _) => Shade::Plain,
                         (true, Some(_)) => Shade::Flash(color),
-                        (true, None) => Shade::Fade(fade),
+                        (true, None) => Shade::Cursor,
                     };
                     choice_line(choice, room, color, shade)
                 })
@@ -317,9 +303,8 @@ impl Picker {
 
 /// Draws a choice `width` columns wide: a bar in the list's `color` when linked, then the
 /// task as the tasks panel draws it, or dimmed and struck through with `↺` when linking it
-/// would close a loop. The highlighted choice fades from the list's color behind its text into
-/// a dotted trail, or into a grey one when it cannot be picked, and flashes bright across the
-/// line just after it is toggled.
+/// would close a loop. The highlighted choice takes the board's selection color across the
+/// line, or flashes in the list's color just after it is toggled.
 fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Line<'static> {
     let looping = choice.loops && !choice.linked;
     let mark = if choice.linked {
@@ -348,50 +333,16 @@ fn choice_line(choice: &Choice, width: usize, color: Color, shade: Shade) -> Lin
         spans.push(Span::raw(LOOP).fg(MUTED));
     }
     let used: usize = spans.iter().map(Span::width).sum();
-    let rest = width.saturating_sub(used);
-    match shade {
-        Shade::Plain => spans.push(Span::raw(" ".repeat(rest))),
-        Shade::Flash(bright) => {
-            spans.push(Span::raw(" ".repeat(rest)));
-            for span in &mut spans {
-                span.style = span.style.bg(bright);
-            }
-        }
-        Shade::Fade(_) if looping => spans.push(trail(rest, MUTED)),
-        Shade::Fade(fade) => {
-            spans = faded(spans, fade, used);
-            spans.push(trail(rest, color));
-        }
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    let background = match shade {
+        Shade::Plain => return Line::from(spans),
+        Shade::Cursor => SELECTED,
+        Shade::Flash(color) => color,
+    };
+    for span in &mut spans {
+        span.style = span.style.bg(background);
     }
     Line::from(spans)
-}
-
-/// Splits `spans` into one span per character, their backgrounds stepping through `fade`
-/// across `width` columns.
-fn faded(spans: Vec<Span<'static>>, fade: &[Color], width: usize) -> Vec<Span<'static>> {
-    let mut cells = Vec::new();
-    let mut column = 0;
-    for span in spans {
-        for c in span.content.chars() {
-            let step = (column * fade.len() / width.max(1)).min(fade.len() - 1);
-            cells.push(Span::styled(c.to_string(), span.style.bg(fade[step])));
-            column += c.width().unwrap_or(0);
-        }
-    }
-    cells
-}
-
-/// Draws `width` columns of dots in `color`, dense at the left and thinning out to the right.
-fn trail(width: usize, color: Color) -> Span<'static> {
-    let dots: String = (0..width)
-        .map(|i| match i * 3 / width.max(1) {
-            0 => '░',
-            1 if i % 2 == 0 => '·',
-            2 if i % 3 == 0 => '·',
-            _ => ' ',
-        })
-        .collect();
-    Span::raw(dots).fg(color)
 }
 
 /// Returns the keys of the tasks that linking to the task with key `key` would close a loop

@@ -1064,13 +1064,13 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     assert!(screen.contains("▌ #2"), "{screen}");
     assert!(screen.contains("#3    Task 3"), "{screen}");
     assert!(!screen.contains("#1    Task 1"), "the task itself is left out: {screen}");
-    // The highlighted task, #2, fades from violet behind it into a dotted trail.
+    // The highlighted task, #2, takes the selection color across its line.
     let buffer = draw(100, 24, |f| b.draw(f));
     let text = lines(&buffer);
     let y = text.iter().position(|l| l.contains("▌ #2")).unwrap();
     let x = char_column(&text[y], "▌ #2") as u16;
-    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(98), "{text:#?}");
-    assert!(text[y].contains('░'), "{text:#?}");
+    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(24), "{text:#?}");
+    assert!(!text[y].contains('░'), "no trail: {text:#?}");
     // The cursor starts on #2, which is linked, so Enter unlinks it, flashing its bar bright
     // across the line until the board draws again once the flash ends.
     assert_eq!(press_enter(&mut b), unlink("#1", "#2"));
