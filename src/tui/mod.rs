@@ -2,7 +2,7 @@
 //! sends edits to a [`Source`] and reloads the board when its data changes.
 
 mod activity;
-mod dependency_graph;
+mod dependencies;
 mod header;
 mod prompt;
 mod runtime;
@@ -492,7 +492,7 @@ impl Board {
     /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
     /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
-    /// details graph line jumps to that task. In either panel, `n` opens a prompt for a new
+    /// details Dependencies row jumps to that task. In either panel, `n` opens a prompt for a new
     /// Backlog task, `r` renames the selected task, `p` asks for its new priority, `s` for its
     /// new status, and `b` starts editing its dependencies, which then takes every key.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
@@ -751,8 +751,8 @@ impl Board {
     }
 
     /// Clicks at `pointer`. A task row takes the tasks cursor, and while dependencies are
-    /// edited is linked or unlinked. While they are edited, a click on the left of the graph
-    /// edits what the task depends on, and on the right what it is blocking.
+    /// edited is linked or unlinked. While they are edited, a click on the details panel's
+    /// Depends on or Blocking list chooses which of the two task clicks edit.
     fn click(&mut self, pointer: Position) -> Option<Command> {
         if self.input.is_some() || self.editing.is_some() {
             return None;
@@ -769,7 +769,7 @@ impl Board {
                 .link
                 .as_ref()
                 .and_then(|link| self.data.get(&link.key))
-                .and_then(|detail| self.details.graph_side_at(detail, pointer));
+                .and_then(|detail| self.details.dependency_side_at(detail, pointer));
             if let (Some(blocking), Some(link)) = (side, self.link.as_mut()) {
                 link.blocking = blocking;
             }

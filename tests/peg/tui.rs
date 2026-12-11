@@ -413,9 +413,9 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     let screen = render_details(&d, 50, 18);
     let line_of = |text: &str| screen.iter().position(|l| l.contains(text));
     let description = line_of("╭ Description").expect("description box");
-    let graph = line_of("Blocking").expect("graph headings");
+    let dependencies = line_of("Blocking").expect("dependencies");
     let criteria = line_of("╭ Acceptance Criteria").expect("criteria box");
-    assert!(description < graph && graph < criteria, "{screen:#?}");
+    assert!(description < dependencies && dependencies < criteria, "{screen:#?}");
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn boxed_row(text: &str) -> String {
     format!("│ │ {text:<22} │ │")
 }
 
-/// A task as the graph example in PEG-16 names it.
+/// A task as the dependencies example in PEG-16 names it.
 fn titled(seq: i64, title: &str, status: BoardStatus) -> TaskRow {
     TaskRow {
         title: title.into(),
@@ -491,7 +491,7 @@ fn graph_detail() -> TaskDetail {
 }
 
 /// A details panel line without its left border and padding or its right border, keeping
-/// the leading spaces that place graph columns.
+/// its leading spaces.
 fn panel_text(line: &str) -> &str {
     line.strip_prefix("│ ")
         .unwrap_or(line)
@@ -500,7 +500,7 @@ fn panel_text(line: &str) -> &str {
 }
 
 #[test]
-fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
+fn details_lists_what_the_task_depends_on_then_what_it_is_blocking() {
     let d = graph_detail();
     let buffer = draw(60, 16, |f| {
         let mut panel = TaskDetails::new();
@@ -510,56 +510,42 @@ fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
     let screen = lines(&buffer);
     let top = screen
         .iter()
-        .position(|l| l.contains("Depends on"))
+        .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let graph: Vec<&str> = screen[top..top + 7].iter().map(|l| panel_text(l)).collect();
+    let list: Vec<&str> = screen[top..top + 9].iter().map(|l| panel_text(l)).collect();
     assert_eq!(
-        graph,
+        list,
         [
-            "Depends on            Selected          Blocking",
+            format!("─ Dependencies {}", "─".repeat(41)).as_str(),
             "",
-            "#4 Storage ───────┐",
-            "                  │                  ┌── #15 Tests",
-            "#9 CLI parser ────┼── #24 ACP lis… ──┤",
-            "                  │                  └── #16 Streaming",
-            "#25 Config ───────┘",
+            "Depends on (3)",
+            "  #4    Storage",
+            "  #9    CLI parser",
+            "  #25   Config",
+            "Blocking (2)",
+            "  #15   Tests",
+            "  #16   Streaming",
         ],
         "{screen:#?}"
     );
-    // The panel's border and padding put graph column 0 at column 2.
+    // The panel's border and padding put the section's column 0 at column 2.
     let cell = |text: &str, y: usize| {
-        let x = 2 + char_column(graph[y], text);
+        let x = 2 + char_column(list[y], text);
         &buffer[(x as u16, (top + y) as u16)]
     };
-    assert_eq!(cell("┼", 4).fg, Color::DarkGray, "connectors are grey");
-    assert_eq!(cell("#24", 4).bg, Color::Indexed(24), "the task is selected");
+    assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
     assert_eq!(cell("#9", 4).fg, Color::Yellow, "IDs take their status color");
-    assert_eq!(cell("#15", 3).fg, Color::Red);
-    assert_eq!(cell("#4", 2).fg, Color::DarkGray);
+    assert_eq!(cell("#15", 7).fg, Color::Red);
+    assert_eq!(cell("Storage", 3).fg, Color::DarkGray, "done tasks are grey");
 }
 
 #[test]
-fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
-    let d = graph_detail();
-    let screen = render_details(&d, 40, 16);
-    let top = screen.iter().position(|l| l.contains("Depends")).unwrap();
-    let graph: Vec<&str> = screen[top + 2..top + 7]
-        .iter()
-        .map(|l| panel_text(l))
-        .collect();
-    // 36 columns inside make three columns of 12: 9 for a dependency, 6 for the task, and 8
-    // for a blocked task, after their connectors.
-    assert_eq!(
-        graph,
-        [
-            "#4 Stora… ─┐",
-            "           │            ┌── #15 Tes…",
-            "#9 CLI p… ─┼── #24 A… ──┤",
-            "           │            └── #16 Str…",
-            "#25 Conf… ─┘",
-        ],
-        "{screen:#?}"
-    );
+fn details_leaves_out_an_empty_dependency_list() {
+    let mut d = detail(row(1, BoardStatus::Ready));
+    d.blocking = vec![row(2, BoardStatus::Blocked)];
+    let screen = render_details(&d, 50, 18);
+    assert!(screen.iter().any(|l| l.contains("Blocking (1)")), "{screen:#?}");
+    assert!(!screen.iter().any(|l| l.contains("Depends on")), "{screen:#?}");
 }
 
 #[test]
@@ -636,7 +622,7 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
     // The cursor visits the top line and the title, skipping blank lines and borders; the
-    // dependency's graph row follows the graph's headings.
+    // dependency's row follows the Dependencies title and its list's heading.
     press(&mut b, "2jjj");
     press_enter(&mut b);
     assert_eq!(
@@ -1034,35 +1020,37 @@ fn clicking_tasks_while_editing_dependencies_links_them() {
 }
 
 #[test]
-fn dependencies_show_only_with_links_or_while_edited_with_the_task_in_the_middle() {
+fn editing_shows_both_dependency_lists_and_a_click_on_one_chooses_it() {
     let mut b = three_section_board();
-    let screen = render_board(&mut b, 120, 16);
+    let screen = render_board(&mut b, 100, 18);
     assert!(!screen.iter().any(|l| l.contains("Dependencies")), "{screen:#?}");
 
     press(&mut b, "b");
-    let buffer = draw(120, 16, |f| b.draw(f));
+    let buffer = draw(100, 18, |f| b.draw(f));
     let screen = lines(&buffer);
     let title = screen
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    // The title and the side being edited take the focus color.
-    let x = char_column(&screen[title], "Dependencies") as u16;
-    assert_eq!(buffer[(x, title as u16)].fg, Color::Indexed(208));
-    let headings = title + 2;
-    let x = char_column(&screen[headings], "Depends on") as u16;
-    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
-    // Open space on both sides of the task.
-    let task = details_part(&screen[headings + 2]);
-    let left = task.len() - task.trim_start().len();
-    assert!(task.trim_start().starts_with("#1 Task 1"), "{screen:#?}");
-    assert!(left > 10, "the task sits away from the left: {screen:#?}");
+    let rows: Vec<&str> = screen[title + 2..title + 6]
+        .iter()
+        .map(|l| details_part(l).trim_matches([' ', '│']))
+        .collect();
+    assert_eq!(rows, ["Depends on (0)", "None", "Blocking (0)", "None"]);
+    // The title and the list being edited take the focus color.
+    let focus = |text: &str, y: usize| {
+        let x = char_column(&screen[y], text) as u16;
+        buffer[(x, y as u16)].fg == Color::Indexed(208)
+    };
+    assert!(focus("Dependencies", title));
+    assert!(focus("Depends on", title + 2));
+    assert!(!focus("Blocking", title + 4));
 
-    // A click on the right of the graph edits what the task is blocking.
-    assert_eq!(click(&mut b, 115, headings), None);
-    let buffer = draw(120, 16, |f| b.draw(f));
-    let x = char_column(&lines(&buffer)[headings], "Blocking") as u16;
-    assert_eq!(buffer[(x, headings as u16)].fg, Color::Indexed(208));
+    // A click on the Blocking list edits what the task is blocking.
+    assert_eq!(click(&mut b, 70, title + 4), None);
+    let buffer = draw(100, 18, |f| b.draw(f));
+    let x = char_column(&screen[title + 4], "Blocking") as u16;
+    assert_eq!(buffer[(x, (title + 4) as u16)].fg, Color::Indexed(208));
     let row = task_line(&screen, "#2");
     assert_eq!(click(&mut b, 6, row), link("#2", "#1"));
 }

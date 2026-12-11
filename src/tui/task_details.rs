@@ -16,7 +16,7 @@ use super::widgets::{
 };
 use crate::task::model::Priority;
 
-use super::dependency_graph::graph_lines;
+use super::dependencies::dependency_lines;
 use super::text_area::TextArea;
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
@@ -30,23 +30,25 @@ const BOX_BORDER: Color = Color::DarkGray;
 enum DetailLine<'a> {
     Decoration(Line<'static>),
     Text(Line<'static>),
-    /// A line of the dependency graph naming a related task, which Enter jumps to.
+    /// A line of the Dependencies section naming a related task, which Enter jumps to.
     Task(Line<'static>, &'a TaskRow),
-    /// Any other line of the dependency graph, such as its headings.
-    Graph(Line<'static>),
+    /// Any other line of the Dependencies section, with the list it belongs to, `true` for
+    /// blocking, if any.
+    Dependency(Line<'static>, Option<bool>),
 }
 
 impl DetailLine<'_> {
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        !matches!(self, Self::Decoration(_) | Self::Graph(_))
+        !matches!(self, Self::Decoration(_) | Self::Dependency(..))
     }
 
     fn into_line(self) -> Line<'static> {
         match self {
-            Self::Text(line) | Self::Decoration(line) | Self::Graph(line) | Self::Task(line, _) => {
-                line
-            }
+            Self::Text(line)
+            | Self::Decoration(line)
+            | Self::Dependency(line, _)
+            | Self::Task(line, _) => line,
         }
     }
 }
@@ -61,10 +63,10 @@ pub struct TaskDetails {
     page: usize,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
     shown: Option<String>,
-    /// The side of the dependency graph being edited, `true` for blocking, which shows the
-    /// graph even with nothing in it.
+    /// The dependency list being edited, `true` for blocking, which shows the Dependencies
+    /// section even with nothing in it.
     links: Option<bool>,
-    /// Inside of the panel at its last render, which `graph_side_at` maps clicks in.
+    /// Inside of the panel at its last render, which `dependency_side_at` maps clicks in.
     body: Rect,
     /// Scroll position while the task's text is edited, which follows the text cursor.
     editing: ListState,
@@ -161,23 +163,22 @@ impl TaskDetails {
         }
     }
 
-    /// Shows the dependency graph as edited on `side`, `true` for blocking, or as usual when
-    /// `None`.
+    /// Shows the Dependencies section with the list `side` being edited, `true` for blocking,
+    /// or as usual when `None`.
     pub fn edit_links(&mut self, side: Option<bool>) {
         self.links = side;
     }
 
-    /// Returns which side of `detail`'s graph `position` is on, `true` for blocking at the
-    /// right half of the panel and `false` for depends on at the left, or `None` off the graph.
-    pub fn graph_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
+    /// Returns which of `detail`'s dependency lists the line at `position` belongs to, `true`
+    /// for blocking, or `None` off both lists.
+    pub fn dependency_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
         if !self.body.contains(position) {
             return None;
         }
         let index = self.state.offset() + usize::from(position.y - self.body.y);
         match self.lines(detail).get(index)? {
-            DetailLine::Graph(_) | DetailLine::Task(..) => {
-                Some(position.x >= self.body.x + self.body.width / 2)
-            }
+            DetailLine::Dependency(_, side) => *side,
+            DetailLine::Task(_, row) => Some(detail.blocking.iter().any(|t| t.key == row.key)),
             _ => None,
         }
     }
@@ -304,8 +305,8 @@ pub enum Editing<'a> {
 /// Titles of the boxes holding a task's text, description first.
 const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
-/// Lays out the whole panel for an inner width of `width` columns, the dependency graph as
-/// edited on `links`.
+/// Lays out the whole panel for an inner width of `width` columns, the dependency list
+/// `links` being edited.
 fn build_lines(detail: &TaskDetail, width: u16, links: Option<bool>) -> Vec<DetailLine<'_>> {
     let title = shown_title(detail, width);
     assemble(detail, width, title, shown_boxes(detail, width), links).0
@@ -348,8 +349,9 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
 const TITLE_START: usize = 2;
 
 /// Puts the ID, status, assignee, and priority over `title`, then the description box, the
-/// dependency graph as edited on `links`, and the criteria box, a blank line before each,
-/// skipping any that is empty. Returns the lines and the index of each box's top border.
+/// Dependencies section with the list `links` being edited, and the criteria box, a blank
+/// line before each, skipping any that is empty. Returns the lines and the index of each
+/// box's top border.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
@@ -365,7 +367,7 @@ fn assemble<'a>(
     let mut starts = [0; 2];
     let sections = [
         (Some(0), description),
-        (None, dependency_graph(detail, width, links)),
+        (None, dependencies_section(detail, width, links)),
         (Some(1), criteria),
     ];
     for (box_index, section) in sections {
@@ -471,23 +473,17 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
 
 /// Lays out the Dependencies section: what `detail` depends on and the tasks it blocks, each
 /// line naming a related task selectable. It is empty when the task has neither, unless
-/// `links` names the side being edited.
-fn dependency_graph(
+/// `links` names the list being edited.
+fn dependencies_section(
     detail: &TaskDetail,
     width: u16,
     links: Option<bool>,
 ) -> Vec<DetailLine<'_>> {
-    graph_lines(
-        &detail.row,
-        &detail.dependencies,
-        &detail.blocking,
-        width,
-        links,
-    )
+    dependency_lines(&detail.dependencies, &detail.blocking, width, links)
         .into_iter()
-        .map(|graph| match graph.task {
-            Some(task) => DetailLine::Task(graph.line, task),
-            None => DetailLine::Graph(graph.line),
+        .map(|dependency| match dependency.task {
+            Some(task) => DetailLine::Task(dependency.line, task),
+            None => DetailLine::Dependency(dependency.line, dependency.blocking),
         })
         .collect()
 }
