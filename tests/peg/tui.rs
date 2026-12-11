@@ -1965,6 +1965,48 @@ fn three_does_nothing_while_the_activity_panel_is_hidden() {
     assert_eq!(b.focus(), Focus::Tasks);
 }
 
+/// The tasks panel's part of each row of `screen`, which ends at column 58.
+fn tasks_part(screen: &[String]) -> String {
+    screen
+        .iter()
+        .map(|l| l.chars().take(58).collect::<String>() + "\n")
+        .collect()
+}
+
+#[test]
+fn slash_searches_the_task_list_and_esc_clears_it() {
+    let mut b = three_section_board();
+    press(&mut b, "/task 2");
+    let tasks = tasks_part(&render_board(&mut b, 100, 12));
+    assert!(tasks.contains("/task 2"), "{tasks}");
+    assert!(tasks.contains("#2 Task 2"), "{tasks}");
+    assert!(!tasks.contains("Task 1") && !tasks.contains("Task 3"), "{tasks}");
+    assert!(!tasks.contains("In Progress"), "empty sections hide: {tasks}");
+
+    // Enter keeps the search, and the cursor rests on what it shows.
+    press_enter(&mut b);
+    assert_eq!(selected_key(&b), Some("#2"));
+    let tasks = tasks_part(&render_board(&mut b, 100, 12));
+    assert!(tasks.contains("/task 2"), "kept: {tasks}");
+
+    // Esc brings every task back, the cursor staying on #2.
+    press_code(&mut b, KeyCode::Esc);
+    let tasks = tasks_part(&render_board(&mut b, 100, 12));
+    assert!(tasks.contains("Task 1") && tasks.contains("Task 3"), "{tasks}");
+    assert!(!tasks.contains("/task"), "{tasks}");
+    assert_eq!(selected_key(&b), Some("#2"));
+}
+
+#[test]
+fn q_types_into_the_task_search() {
+    let mut b = three_section_board();
+    press(&mut b, "/q");
+    assert!(!b.should_quit());
+    press_code(&mut b, KeyCode::Esc);
+    press(&mut b, "q");
+    assert!(b.should_quit());
+}
+
 #[test]
 fn q_quits_from_anywhere_but_typing() {
     // From the details panel, the picker, and a yes-or-no question.

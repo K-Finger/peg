@@ -465,7 +465,8 @@ impl Board {
     /// it. Otherwise Esc returns to the tasks panel, `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel. In the tasks
     /// panel Enter opens the task under the cursor in the details panel, Enter or `za` on a
-    /// header folds its section, and `d` asks to delete the task under the cursor. The details
+    /// header folds its section, `/` searches it, and `d` asks to delete the task under the
+    /// cursor. The details
     /// panel is a grid: `h`/`l` move between its Depends on and Blocking lists, and Enter edits
     /// what is under the cursor or jumps to a related task. In either panel, `n` opens a prompt
     /// for a new Backlog task, `p` asks for the selected task's new priority, `s` for its new
@@ -474,7 +475,8 @@ impl Board {
         // `q` quits from anywhere keys are not typing text.
         let typing = self.editing.is_some()
             || self.input.as_ref().is_some_and(Prompt::takes_text)
-            || self.picker.as_ref().is_some_and(Picker::takes_text);
+            || self.picker.as_ref().is_some_and(Picker::takes_text)
+            || self.tasks.typing();
         if key.code == KeyCode::Char('q') && !typing {
             self.quit = true;
             return None;
@@ -503,9 +505,20 @@ impl Board {
             let step = picker.handle_key(key, &rows, &self.data);
             return self.finish(step);
         }
+        if self.tasks.typing() {
+            self.tasks.search_key(key);
+            self.sync_details();
+            return None;
+        }
         let chord = self.pending.take();
         match key.code {
-            KeyCode::Esc => self.focus = Focus::Tasks,
+            KeyCode::Esc => {
+                // Back in the tasks panel, Esc drops its search.
+                if self.focus == Focus::Tasks {
+                    self.tasks.clear_search();
+                }
+                self.focus = Focus::Tasks;
+            }
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
             KeyCode::Char('3') if self.shows(Focus::Activity) => self.focus = Focus::Activity,
@@ -528,6 +541,7 @@ impl Board {
                     (Some('z'), KeyCode::Char('a')) | (_, KeyCode::Enter) => {
                         self.tasks.toggle_section()
                     }
+                    (_, KeyCode::Char('/')) => self.tasks.start_search(),
                     (_, KeyCode::Char('z')) => self.pending = Some('z'),
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
