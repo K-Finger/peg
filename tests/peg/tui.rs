@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ratatui::{Frame, Terminal};
 
 fn row(seq: i64, status: BoardStatus) -> TaskRow {
@@ -423,10 +423,10 @@ fn details_draws_the_description_and_criteria_in_boxes() {
         format!("│ ─ Dependencies {} │", "─".repeat(11))
     );
     assert_eq!(
-        screen[top + 10],
+        screen[top + 9],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 11], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 10], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -480,7 +480,7 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         .iter()
         .position(|l| l.contains("─ Dependencies"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    let list: Vec<&str> = screen[top..top + 8].iter().map(|l| panel_text(l)).collect();
+    let list: Vec<&str> = screen[top..top + 7].iter().map(|l| panel_text(l)).collect();
     // 56 columns inside make two lists of 27 with a gap of 2 between them.
     assert_eq!(
         list,
@@ -488,7 +488,6 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
             format!("─ Dependencies {}", "─".repeat(41)).as_str(),
             "",
             "Depends on…                  Blocks…",
-            "───────────────────────────  ───────────────────────────",
             "+ Add                        + Add",
             "#4  Storage                  #15 Tests",
             "#9  CLI parser               #16 Streaming",
@@ -503,10 +502,11 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
     };
     assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
     assert_eq!(cell("Blocks", 2).fg, Color::LightBlue);
-    assert_eq!(cell("─", 3).fg, Color::DarkGray, "the rule under the headings is grey");
-    assert_eq!(cell("#9", 6).fg, Color::Yellow, "IDs take their status color");
-    assert_eq!(cell("#15", 5).fg, Color::Red);
-    assert_eq!(cell("Storage", 5).fg, Color::DarkGray, "done tasks are grey");
+    let underlined = |text: &str| cell(text, 2).modifier.contains(Modifier::UNDERLINED);
+    assert!(underlined("Depends on") && underlined("Blocks"), "headings are underlined");
+    assert_eq!(cell("#9", 5).fg, Color::Yellow, "IDs take their status color");
+    assert_eq!(cell("#15", 4).fg, Color::Red);
+    assert_eq!(cell("Storage", 4).fg, Color::DarkGray, "done tasks are grey");
 }
 
 #[test]
@@ -531,12 +531,12 @@ fn each_dependency_list_starts_with_add_even_when_empty() {
         .position(|l| l.contains("Depends on"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
     assert_eq!(
-        panel_text(&screen[top + 2]),
+        panel_text(&screen[top + 1]),
         "+ Add                        + Add",
         "{screen:#?}"
     );
     assert_eq!(
-        panel_text(&screen[top + 3]),
+        panel_text(&screen[top + 2]),
         "                             #2 Task 2",
         "{screen:#?}"
     );

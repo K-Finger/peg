@@ -7,7 +7,6 @@
 //! ─ Dependencies ──────────────────────────
 //!
 //! Depends on…           Blocks…
-//! ────────────────────  ────────────────────
 //! + Add                 + Add
 //! #4    Storage         #15   Tests
 //! #9    CLI parser
@@ -72,7 +71,7 @@ pub(super) enum DependencyLine<'a> {
 }
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
-/// the list of tasks it is `blocking` side by side, each under its heading, a rule, and
+/// the list of tasks it is `blocking` side by side, each under its underlined heading and
 /// `+ Add`.
 pub(super) fn dependency_lines<'a>(
     dependencies: &'a [TaskRow],
@@ -84,13 +83,12 @@ pub(super) fn dependency_lines<'a>(
     let widths = [left, width.saturating_sub(GAP + left)];
     let lists = [dependencies, blocking];
     let ids = lists.map(id_width);
-    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold());
+    let headings = HEADINGS.map(|heading| Line::from(heading).fg(HEADING).bold().underlined());
 
     let mut lines = vec![
         DependencyLine::Plain(title(width)),
         DependencyLine::Plain(Line::default()),
         DependencyLine::Plain(join(headings, widths, None)),
-        DependencyLine::Plain(join(widths.map(rule), widths, None)),
         DependencyLine::Row {
             cells: [0, 1].map(|_| Line::from(ADD).fg(HEADING)),
             slots: [Slot::Add; 2],
@@ -147,11 +145,6 @@ fn styled_spans(line: Line<'static>) -> Vec<Span<'static>> {
             span.style(patched)
         })
         .collect()
-}
-
-/// Draws a grey rule `width` columns wide, under a list's heading.
-fn rule(width: usize) -> Line<'static> {
-    Line::from("─".repeat(width)).fg(MUTED)
 }
 
 /// Draws the section's title set into a grey rule across `width` columns, as the panel's
