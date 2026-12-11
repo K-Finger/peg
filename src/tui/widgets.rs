@@ -24,9 +24,9 @@ pub const MUTED: Color = Color::DarkGray;
 pub const ID_WIDTH: u16 = 6;
 /// Width of the assignee or prerequisites cue that ends a task row.
 const CUE_WIDTH: u16 = NAME_WIDTH as u16;
-/// Columns a worker's name takes at most before it is cut.
+/// Columns a worker's name takes at most before it is abbreviated.
 pub(super) const NAME_WIDTH: usize = 16;
-/// Columns of the end of a cut text kept after its `…`.
+/// Columns of the end of an abbreviated name kept after its `…`.
 const TAIL_WIDTH: usize = 3;
 /// Columns kept for the title before the trailing cue can appear.
 const MIN_TITLE_WIDTH: usize = 12;
@@ -83,7 +83,9 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
     ]);
     let cue = if room >= MIN_TITLE_WIDTH + 1 + usize::from(CUE_WIDTH) {
         match (&row.assignee, row.waiting_on.as_slice()) {
-            (Some(name), _) => vec![Span::raw(name.clone()).fg(MUTED)],
+            (Some(name), _) => {
+                vec![Span::raw(abbreviate(name, usize::from(CUE_WIDTH))).fg(MUTED)]
+            }
             (None, deps) if !finished && !deps.is_empty() => waiting_cue(waiting_prefix, deps),
             _ => Vec::new(),
         }
@@ -108,15 +110,21 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
     line
 }
 
-/// Styles every prerequisite ID, so a cut cue still ends with the last one.
+/// Styles enough prerequisite IDs to fill the cue and detect overflow for the ellipsis.
 fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
     let grey = Style::new().fg(MUTED);
     let mut spans = vec![Span::styled(prefix.to_owned(), grey)];
+    let mut width = prefix.width();
     for (i, dep) in deps.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(", ", grey));
+            width += 2;
         }
         spans.push(Span::raw(dep.label.clone()).fg(status_color(dep.status)));
+        width += dep.label.width();
+        if width > usize::from(CUE_WIDTH) {
+            break;
+        }
     }
     spans
 }
@@ -163,22 +171,13 @@ pub fn pad(text: &str, width: u16) -> Span<'static> {
     Span::raw(format!("{text}{}", " ".repeat(gap)))
 }
 
-/// Shortens `spans` to `width` columns like [`truncate`], each kept piece in the style of the
-/// span it came from and the `…` in the style of the span it cuts.
+/// Shortens `spans` to `width` columns, ending in `…` when cut.
 pub(super) fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     let total: usize = spans.iter().map(|s| s.content.width()).sum();
     if total <= width {
         return spans;
     }
-    let mut tail = tail_spans(&spans, TAIL_WIDTH);
-    let tail_width: usize = tail.iter().map(|s| s.content.width()).sum();
-    let mut room = match head_room(width, tail_width) {
-        Some(room) => room,
-        None => {
-            tail.clear();
-            width.saturating_sub(1)
-        }
-    };
+    let mut room = width.saturating_sub(1);
     let mut kept = Vec::new();
     for span in spans {
         let len = span.content.width();
@@ -193,13 +192,10 @@ pub(super) fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Spa
         ));
         break;
     }
-    kept.extend(tail);
     kept
 }
 
-/// Shortens `text` to `width` columns. A cut keeps the last [`TAIL_WIDTH`] columns after the
-/// `…`, as in `worker-14326…349`, so names differing only at the end stay apart; a width too
-/// narrow for that ends in the `…` instead.
+/// Shortens `text` to `width` columns, ending in `…` when cut.
 pub fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -207,17 +203,21 @@ pub fn truncate(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
-    let tail = last_columns(text, TAIL_WIDTH);
-    match head_room(width, tail.width()) {
-        Some(room) => format!("{}…{tail}", take_columns(text, room)),
-        None => format!("{}…", take_columns(text, width - 1)),
-    }
+    format!("{}…", take_columns(text, width.saturating_sub(1)))
 }
 
-/// Returns the columns left for the start of a cut text that keeps `tail_width` columns of
-/// its end, or `None` when the `…` and the tail leave none.
-fn head_room(width: usize, tail_width: usize) -> Option<usize> {
-    width.checked_sub(tail_width + 1).filter(|&room| room > 0)
+/// Shortens a name that only needs telling apart, such as a worker, to `width` columns. Unlike
+/// [`truncate`], a cut keeps the last [`TAIL_WIDTH`] columns after the `…`, as in
+/// `worker-14326…349`, since names often differ only at the end. A width too narrow to keep
+/// a column before the `…` cuts as `truncate` does.
+pub(super) fn abbreviate(name: &str, width: usize) -> String {
+    let tail = last_columns(name, TAIL_WIDTH);
+    match width.checked_sub(tail.width() + 1) {
+        Some(room) if room > 0 && name.width() > width => {
+            format!("{}…{tail}", take_columns(name, room))
+        }
+        _ => truncate(name, width),
+    }
 }
 
 /// Returns the longest prefix of `text` that fits in `width` columns.
@@ -242,22 +242,4 @@ fn last_columns(text: &str, width: usize) -> &str {
         }
     }
     text
-}
-
-/// Returns the last `width` columns of `spans`, each piece keeping its span's style.
-fn tail_spans(spans: &[Span<'static>], width: usize) -> Vec<Span<'static>> {
-    let mut room = width;
-    let mut tail = Vec::new();
-    for span in spans.iter().rev() {
-        let end = last_columns(&span.content, room);
-        room -= end.width();
-        if !end.is_empty() {
-            tail.push(Span::styled(end.to_owned(), span.style));
-        }
-        if room == 0 || end.len() < span.content.len() {
-            break;
-        }
-    }
-    tail.reverse();
-    tail
 }

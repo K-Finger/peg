@@ -551,11 +551,11 @@ fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
     assert_eq!(
         graph,
         [
-            "#4 …age ─┐",
-            "         │              ┌── #15 …sts",
-            "#9 …ser ─┼── #24 …ner ──┤",
-            "         │              └── #16 …ing",
-            "#25…fig ─┘",
+            "#4 Sto… ─┐",
+            "         │              ┌── #15 Tes…",
+            "#9 CLI… ─┼── #24 ACP… ──┤",
+            "         │              └── #16 Str…",
+            "#25 Co… ─┘",
         ],
         "{screen:#?}"
     );
