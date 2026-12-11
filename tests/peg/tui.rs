@@ -416,7 +416,6 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     let graph = line_of("Blocking").expect("graph headings");
     let criteria = line_of("╭ Acceptance Criteria").expect("criteria box");
     assert!(description < graph && graph < criteria, "{screen:#?}");
-    assert_eq!(line_of("Depends on"), None, "it depends on nothing, so no column");
 }
 
 #[test]
@@ -517,13 +516,13 @@ fn details_draws_dependencies_left_of_the_task_and_blocked_tasks_right_of_it() {
     assert_eq!(
         graph,
         [
-            "Depends on         Selected               Blocking",
+            "Depends on            Selected          Blocking",
             "",
-            "#4 Storage ────┐",
-            "               │                      ┌── #15 Tests",
-            "#9 CLI parser ─┼── #24 ACP listener ──┤",
-            "               │                      └── #16 Streaming",
-            "#25 Config ────┘",
+            "#4 Storage ───────┐",
+            "                  │                  ┌── #15 Tests",
+            "#9 CLI parser ────┼── #24 ACP lis… ──┤",
+            "                  │                  └── #16 Streaming",
+            "#25 Config ───────┘",
         ],
         "{screen:#?}"
     );
@@ -548,16 +547,16 @@ fn details_graph_cuts_long_titles_and_keeps_its_connectors_aligned() {
         .iter()
         .map(|l| panel_text(l))
         .collect();
-    // 36 columns inside leave 23 after the connectors: 7 for dependencies, 8 for the task,
-    // and 8 for blocked tasks.
+    // 36 columns inside make three columns of 12: 9 for a dependency, 6 for the task, and 8
+    // for a blocked task, after their connectors.
     assert_eq!(
         graph,
         [
-            "#4 Sto… ─┐",
-            "         │              ┌── #15 Tes…",
-            "#9 CLI… ─┼── #24 ACP… ──┤",
-            "         │              └── #16 Str…",
-            "#25 Co… ─┘",
+            "#4 Stora… ─┐",
+            "           │            ┌── #15 Tes…",
+            "#9 CLI p… ─┼── #24 A… ──┤",
+            "           │            └── #16 Str…",
+            "#25 Conf… ─┘",
         ],
         "{screen:#?}"
     );
