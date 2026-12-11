@@ -11,7 +11,7 @@
 //! #9    CLI parser
 //! ```
 
-use ratatui::style::{Color, Stylize};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
@@ -26,11 +26,17 @@ const HEADINGS: [&str; 2] = ["Depends on", "Blocking"];
 /// Columns between the two lists.
 const GAP: usize = 2;
 
-/// [`DependencyLine`] is one line of the section and the tasks it names in each list, what
-/// the task depends on first.
-pub(super) struct DependencyLine<'a> {
-    pub line: Line<'static>,
-    pub tasks: [Option<&'a TaskRow>; 2],
+/// [`DependencyLine`] is one line of the section.
+pub(super) enum DependencyLine<'a> {
+    /// A line naming no task, such as a heading.
+    Plain(Line<'static>),
+    /// A row of the two lists: each list's cell and the task it names, what the task depends
+    /// on first, and the width of the first list, which [`join`] lays them out with.
+    Row {
+        cells: [Line<'static>; 2],
+        tasks: [Option<&'a TaskRow>; 2],
+        left: usize,
+    },
 }
 
 /// Lays out the section in `width` columns: its title, then the list of `dependencies` and
@@ -50,10 +56,6 @@ pub(super) fn dependency_lines<'a>(
     let left = width.saturating_sub(GAP) / 2;
     let right = width.saturating_sub(GAP + left);
     let lists = [dependencies, blocking];
-    let plain = |line| DependencyLine {
-        line,
-        tasks: [None, None],
-    };
     let color = |i: usize| {
         if editing == Some(i == 1) {
             FOCUS
@@ -64,9 +66,9 @@ pub(super) fn dependency_lines<'a>(
     let headings = [0, 1].map(|i| Line::from(HEADINGS[i]).fg(color(i)).bold());
 
     let mut lines = vec![
-        plain(title(width, editing.is_some())),
-        plain(Line::default()),
-        plain(side_by_side(headings, left)),
+        DependencyLine::Plain(title(width, editing.is_some())),
+        DependencyLine::Plain(Line::default()),
+        DependencyLine::Plain(join(headings, left, None)),
     ];
     // An empty list still takes a row to say so.
     let count = dependencies.len().max(blocking.len()).max(1);
@@ -77,20 +79,40 @@ pub(super) fn dependency_lines<'a>(
             None if r == 0 => Line::from("None").fg(MUTED),
             None => Line::default(),
         });
-        lines.push(DependencyLine {
-            line: side_by_side(cells, left),
-            tasks,
+        lines.push(match tasks {
+            [None, None] => DependencyLine::Plain(join(cells, left, None)),
+            tasks => DependencyLine::Row { cells, tasks, left },
         });
     }
     lines
 }
 
 /// Joins `cells` into one line, the first padded to `left` columns and the gap after it.
-fn side_by_side([first, second]: [Line<'static>; 2], left: usize) -> Line<'static> {
-    let fill = (left + GAP).saturating_sub(first.width());
-    let mut spans = styled_spans(first);
-    spans.push(Span::raw(" ".repeat(fill)));
-    spans.extend(styled_spans(second));
+/// `highlight` names a cell to draw in a style, as the details cursor marks it, the first
+/// across all its `left` columns.
+pub(super) fn join(
+    [first, second]: [Line<'static>; 2],
+    left: usize,
+    highlight: Option<(usize, Style)>,
+) -> Line<'static> {
+    let mut first_spans = styled_spans(first);
+    let mut second_spans = styled_spans(second);
+    let used: usize = first_spans.iter().map(Span::width).sum();
+    first_spans.push(Span::raw(" ".repeat(left.saturating_sub(used))));
+    if let Some((column, style)) = highlight {
+        let cell = if column == 0 {
+            &mut first_spans
+        } else {
+            &mut second_spans
+        };
+        for span in cell.iter_mut() {
+            span.style = span.style.patch(style);
+        }
+    }
+    let mut spans = first_spans;
+    // A first cell wider than its list eats into the gap.
+    spans.push(Span::raw(" ".repeat((left + GAP).saturating_sub(used.max(left)))));
+    spans.extend(second_spans);
     Line::from(spans)
 }
 

@@ -16,7 +16,7 @@ use super::widgets::{
 };
 use crate::task::model::Priority;
 
-use super::dependencies::dependency_lines;
+use super::dependencies::{DependencyLine, dependency_lines, join};
 use super::text_area::TextArea;
 pub use super::view::TaskDetail;
 use super::view::TaskRow;
@@ -30,27 +30,51 @@ const BOX_BORDER: Color = Color::DarkGray;
 enum DetailLine<'a> {
     Decoration(Line<'static>),
     Text(Line<'static>),
-    /// A row of the Dependencies section naming a task in either list, what the task depends
-    /// on first. Enter jumps to the first it names.
-    Task(Line<'static>, [Option<&'a TaskRow>; 2]),
+    /// A row of the Dependencies section: each list's cell and the task it names, what the
+    /// task depends on first, and the first list's width. The cursor rests on each task.
+    Task {
+        cells: [Line<'static>; 2],
+        tasks: [Option<&'a TaskRow>; 2],
+        left: usize,
+    },
     /// Any other line of the Dependencies section, such as its headings.
     Dependency(Line<'static>),
 }
 
 impl DetailLine<'_> {
-    /// Returns whether the details cursor can rest on this line.
-    fn selectable(&self) -> bool {
-        !matches!(self, Self::Decoration(_) | Self::Dependency(_))
-    }
-
-    fn into_line(self) -> Line<'static> {
+    /// Draws the line, `highlight` naming the cell of a Dependencies row to mark.
+    fn into_line(self, highlight: Option<(usize, Style)>) -> Line<'static> {
         match self {
-            Self::Text(line)
-            | Self::Decoration(line)
-            | Self::Dependency(line)
-            | Self::Task(line, _) => line,
+            Self::Text(line) | Self::Decoration(line) | Self::Dependency(line) => line,
+            Self::Task { cells, left, .. } => join(cells, left, highlight),
         }
     }
+}
+
+/// [`Stop`] is a place the details cursor rests: a line, and the list of a Dependencies row,
+/// `0` for what the task depends on and on any other line.
+type Stop = (usize, usize);
+
+/// Returns where the cursor rests in `lines`, in the order it moves: each text line, and in
+/// the Dependencies section what the task depends on, top to bottom, then what it blocks.
+fn stops(lines: &[DetailLine]) -> Vec<Stop> {
+    let mut stops = Vec::new();
+    let mut blocking = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        match line {
+            DetailLine::Task { tasks, .. } => {
+                stops.extend(tasks[0].map(|_| (i, 0)));
+                blocking.extend(tasks[1].map(|_| (i, 1)));
+            }
+            DetailLine::Text(_) => {
+                stops.append(&mut blocking);
+                stops.push((i, 0));
+            }
+            DetailLine::Decoration(_) | DetailLine::Dependency(_) => stops.append(&mut blocking),
+        }
+    }
+    stops.append(&mut blocking);
+    stops
 }
 
 /// [`TaskDetails`] is the details panel's cursor and scroll position for one task.
@@ -68,6 +92,8 @@ pub struct TaskDetails {
     links: Option<bool>,
     /// Inside of the panel at its last render, which `dependency_side_at` maps clicks in.
     body: Rect,
+    /// The list of the Dependencies row the cursor is on, `0` on any other line.
+    column: usize,
     /// Scroll position while the task's text is edited, which follows the text cursor.
     editing: ListState,
 }
@@ -86,56 +112,60 @@ impl TaskDetails {
         }
         self.shown = key.map(str::to_owned);
         self.state = ListState::default();
-        self.state.select(Some(0));
+        self.place(Some((0, 0)));
     }
 
-    /// Keeps the cursor on the task row it named before `before` was reloaded as `after`,
-    /// wherever that row moved. A cursor on any other line keeps its index.
+    /// Puts the cursor at `stop`, or removes it with `None`.
+    fn place(&mut self, stop: Option<Stop>) {
+        self.state.select(stop.map(|(line, _)| line));
+        self.column = stop.map_or(0, |(_, column)| column);
+    }
+
+    /// Keeps the cursor on the task it named before `before` was reloaded as `after`,
+    /// wherever that task moved. A cursor on any other line keeps its index.
     pub fn reanchor(&mut self, before: &TaskDetail, after: &TaskDetail) {
         let Some(key) = self.target(before) else {
             return;
         };
-        if let Some(i) = self
-            .lines(after)
-            .iter()
-            .position(|l| match l {
-                DetailLine::Task(_, tasks) => tasks.iter().flatten().any(|row| row.key == key),
-                _ => false,
-            })
-        {
-            self.state.select(Some(i));
+        let lines = self.lines(after);
+        let found = stops(&lines).into_iter().find(|&(line, column)| match &lines[line] {
+            DetailLine::Task { tasks, .. } => tasks[column].is_some_and(|row| row.key == key),
+            _ => false,
+        });
+        if found.is_some() {
+            self.place(found);
         }
     }
 
-    /// Moves the cursor over `detail`'s selectable lines, staying put at either end. With no
-    /// cursor, after scrolling past every selectable line, it lands on the first selectable
-    /// line from the top of the view, else the last one above it.
+    /// Moves the cursor over `detail`'s stops, staying put at either end. With no cursor,
+    /// after scrolling past every stop, it lands on the first stop from the top of the view,
+    /// else the last one above it.
     pub fn move_cursor(&mut self, motion: Motion, detail: &TaskDetail) {
-        let lines = self.lines(detail);
+        let stops = stops(&self.lines(detail));
         let Some(current) = self.state.selected() else {
-            let top = self.state.offset().min(lines.len());
-            let target = (top..lines.len())
-                .find(|&i| lines[i].selectable())
-                .or_else(|| (0..top).rev().find(|&i| lines[i].selectable()));
-            self.state.select(target);
+            let top = self.state.offset();
+            let target = stops.iter().find(|s| s.0 >= top);
+            self.place(target.or_else(|| stops.last()).copied());
             return;
         };
-        // A reload can shrink the details before the next draw clamps the cursor.
-        let current = current.min(lines.len());
-        let target = match motion {
-            Motion::Next => (current + 1..lines.len()).find(|&i| lines[i].selectable()),
-            Motion::Previous => (0..current).rev().find(|&i| lines[i].selectable()),
-            Motion::First => lines.iter().position(DetailLine::selectable),
-            Motion::Last => lines.iter().rposition(DetailLine::selectable),
+        // A reload can move the stops; then the cursor moves from the nearest line.
+        let here = stops.iter().position(|&s| s == (current, self.column));
+        let index = match (motion, here) {
+            (Motion::First, _) => Some(0),
+            (Motion::Last, _) => stops.len().checked_sub(1),
+            (Motion::Next, Some(i)) => Some(i + 1),
+            (Motion::Next, None) => stops.iter().position(|s| s.0 > current),
+            (Motion::Previous, Some(i)) => i.checked_sub(1),
+            (Motion::Previous, None) => stops.iter().rposition(|s| s.0 < current),
         };
-        if target.is_some() {
-            self.state.select(target);
+        if let Some(&stop) = index.and_then(|i| stops.get(i)) {
+            self.place(Some(stop));
         }
     }
 
     /// Scrolls `detail`'s lines one line, or to either end, as the mouse wheel does, whether
-    /// or not the cursor would move. A cursor scrolled out of view moves to the nearest
-    /// selectable line in view, or to none while no such line is in view.
+    /// or not the cursor would move. A cursor scrolled out of view moves to the nearest stop
+    /// in view, or to none while no stop is in view.
     pub fn scroll(&mut self, motion: Motion, detail: &TaskDetail) {
         let lines = self.lines(detail);
         let last = lines.len().saturating_sub(self.page);
@@ -148,20 +178,20 @@ impl TaskDetails {
         };
         *self.state.offset_mut() = offset;
         let view = offset..(offset + self.page).min(lines.len());
-        let cursor = match self.state.selected() {
-            Some(cursor) if view.contains(&cursor) => Some(cursor),
-            // Off the top, the first line in view is nearest; off the bottom, the last.
-            Some(cursor) if cursor < offset => view.clone().find(|&i| lines[i].selectable()),
-            _ => view.clone().rev().find(|&i| lines[i].selectable()),
-        };
-        self.state.select(cursor);
+        let in_view = stops(&lines).into_iter().filter(|s| view.contains(&s.0));
+        match self.state.selected() {
+            Some(cursor) if view.contains(&cursor) => {}
+            // Off the top, the first stop in view is nearest; off the bottom, the last.
+            Some(cursor) if cursor < offset => self.place(in_view.clone().next()),
+            _ => self.place(in_view.last()),
+        }
     }
 
     /// Returns the key of the task the cursor line names.
     pub fn target(&self, detail: &TaskDetail) -> Option<String> {
         let lines = self.lines(detail);
         match lines.get(self.state.selected()?)? {
-            DetailLine::Task(_, [first, second]) => first.or(*second).map(|row| row.key.clone()),
+            DetailLine::Task { tasks, .. } => tasks[self.column].map(|row| row.key.clone()),
             _ => None,
         }
     }
@@ -196,7 +226,7 @@ impl TaskDetails {
         }
         let index = self.state.offset() + usize::from(position.y - self.body.y);
         let tasks = match self.lines(detail).get(index)? {
-            DetailLine::Task(_, tasks) => *tasks,
+            DetailLine::Task { tasks, .. } => *tasks,
             DetailLine::Dependency(_) => [None, None],
             _ => return None,
         };
@@ -226,7 +256,7 @@ impl TaskDetails {
         } else {
             Style::new()
         };
-        render_lines(frame, body, lines, &mut self.state, highlight);
+        render_lines(frame, body, lines, &mut self.state, highlight, self.column);
     }
 
     /// Draws the panel as [`TaskDetails::render`] does while `editing` changes some of its
@@ -280,7 +310,7 @@ impl TaskDetails {
         };
         // Selecting the cursor line, with no highlight, scrolls the list to keep it in view.
         self.editing.select(Some(line));
-        render_lines(frame, body, lines, &mut self.editing, Style::new());
+        render_lines(frame, body, lines, &mut self.editing, Style::new(), 0);
         let y = line.saturating_sub(self.editing.offset());
         if y < body.height as usize {
             let x = body.x + column.min(usize::from(body.width - 1)) as u16;
@@ -294,20 +324,30 @@ impl TaskDetails {
     }
 }
 
-/// Draws the visible lines and records the first line for cursor placement.
+/// Draws the visible lines and records the first line for cursor placement. The cursor's
+/// line takes `highlight`, or on a Dependencies row only its cell in list `column` does.
 fn render_lines(
     frame: &mut Frame,
     area: Rect,
     lines: Vec<DetailLine<'_>>,
     state: &mut ListState,
     highlight: Style,
+    column: usize,
 ) {
-    render_rows(frame, area, state, lines.len(), highlight, |range| {
+    let cursor = state.selected();
+    let on_row = matches!(cursor.and_then(|i| lines.get(i)), Some(DetailLine::Task { .. }));
+    let (line_highlight, cell) = if on_row {
+        (Style::new(), Some((column, highlight)))
+    } else {
+        (highlight, None)
+    };
+    render_rows(frame, area, state, lines.len(), line_highlight, |range| {
         lines
             .into_iter()
+            .enumerate()
             .skip(range.start)
             .take(range.len())
-            .map(DetailLine::into_line)
+            .map(move |(i, line)| line.into_line(cell.filter(|_| Some(i) == cursor)))
     });
 }
 
@@ -491,9 +531,9 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
     DetailLine::Text(Line::from(line))
 }
 
-/// Lays out the Dependencies section: what `detail` depends on and the tasks it blocks, each
-/// line naming a related task selectable. It is empty when the task has neither, unless
-/// `links` names the list being edited.
+/// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,
+/// each task a stop for the cursor. It is empty when the task has neither, unless `links`
+/// names the list being edited.
 fn dependencies_section(
     detail: &TaskDetail,
     width: u16,
@@ -501,9 +541,9 @@ fn dependencies_section(
 ) -> Vec<DetailLine<'_>> {
     dependency_lines(&detail.dependencies, &detail.blocking, width, links)
         .into_iter()
-        .map(|dependency| match dependency.tasks {
-            [None, None] => DetailLine::Dependency(dependency.line),
-            tasks => DetailLine::Task(dependency.line, tasks),
+        .map(|dependency| match dependency {
+            DependencyLine::Plain(line) => DetailLine::Dependency(line),
+            DependencyLine::Row { cells, tasks, left } => DetailLine::Task { cells, tasks, left },
         })
         .collect()
 }

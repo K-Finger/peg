@@ -630,6 +630,36 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
 }
 
 #[test]
+fn the_details_cursor_visits_what_the_task_depends_on_then_what_it_blocks() {
+    let mut one = detail(row(1, BoardStatus::Ready));
+    one.dependencies = vec![row(2, BoardStatus::Ready), row(3, BoardStatus::Ready)];
+    one.blocking = vec![row(4, BoardStatus::Ready)];
+    let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
+    let mut b = Board::new(std::iter::once(one).chain(others).collect());
+    render_board(&mut b, 100, 18);
+    // After the top line and the title come #2 and #3, then #4 beside #2.
+    let cell_bg = |b: &mut Board, label: &str| {
+        let buffer = draw(100, 18, |f| b.draw(f));
+        let screen = lines(&buffer);
+        let y = screen
+            .iter()
+            .position(|l| details_part(l).contains(label))
+            .unwrap_or_else(|| panic!("{screen:#?}"));
+        let x = char_column(&screen[y], label) as u16;
+        buffer[(x, y as u16)].bg
+    };
+    press(&mut b, "2jj");
+    assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
+    press(&mut b, "j");
+    assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
+    press(&mut b, "j");
+    assert_eq!(cell_bg(&mut b, "#4 "), Color::Indexed(24), "the blocked task");
+    assert_ne!(cell_bg(&mut b, "#2 "), Color::Indexed(24), "only its cell is marked");
+    press_enter(&mut b);
+    assert_eq!(selected_key(&b), Some("#4"));
+}
+
+#[test]
 fn update_keeps_the_selected_task_and_details_cursor() {
     let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     render_board(&mut b, 100, 12);
