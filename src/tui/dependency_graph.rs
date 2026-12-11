@@ -1,9 +1,11 @@
-//! `dependency_graph.rs` lays out the dependency graph in the `[2]` Task Details panel: a
-//! task's prerequisites on the left, the task in the middle, and the tasks it blocks on the
+//! `dependency_graph.rs` lays out the Dependencies section of the `[2]` Task Details panel:
+//! what a task depends on on the left, the task in the middle, and the tasks it blocks on the
 //! right, joined by thin box-drawing connectors. `task_details.rs` places [`graph_lines`]
 //! between the description and the criteria.
 //!
 //! ```text
+//! ─ Dependencies ──────────────────────────────────────
+//!
 //! Depends on            Selected              Blocking
 //!
 //! #4 Storage ──────┐
@@ -24,6 +26,10 @@ use super::task_details::HEADING;
 use super::view::TaskRow;
 use super::widgets::{MUTED, SELECTED, pad, status_color, truncate, truncate_spans};
 
+/// Title of the section.
+const TITLE: &str = "Dependencies";
+/// What the section says for a task with no links.
+const EMPTY: &str = "None. Press b to edit.";
 /// Column headings, left to right.
 const HEADINGS: [&str; 3] = ["Depends on", "Selected", "Blocking"];
 /// The connector between a bus and a node or the selected task: `── `.
@@ -43,29 +49,17 @@ enum Side {
 }
 
 /// Lays out `selected` between its `dependencies` and the tasks it is `blocking` in `width`
-/// columns: a line of headings, a blank line, then one line per related task. A task with
-/// neither gets only the two sides' headings, so either side can still be clicked.
+/// columns under the section's title: a line of headings, a blank line, then one line per
+/// related task. A task with neither says so.
 pub(super) fn graph_lines<'a>(
     selected: &TaskRow,
     dependencies: &'a [TaskRow],
     blocking: &'a [TaskRow],
     width: u16,
 ) -> Vec<GraphLine<'a>> {
-    if dependencies.is_empty() && blocking.is_empty() {
-        return vec![GraphLine {
-            line: side_headings(usize::from(width)),
-            task: None,
-        }];
-    }
-    let rows = rows(dependencies, blocking);
-    let center = (rows.len() - 1) / 2;
-    let columns = Columns::fit(selected, dependencies, blocking, usize::from(width));
-    let left_bus = bus_span(&rows, Side::Dependency, center);
-    let right_bus = bus_span(&rows, Side::Blocking, center);
-
     let mut lines = vec![
         GraphLine {
-            line: columns.headings(),
+            line: title(usize::from(width)),
             task: None,
         },
         GraphLine {
@@ -73,6 +67,27 @@ pub(super) fn graph_lines<'a>(
             task: None,
         },
     ];
+    if dependencies.is_empty() && blocking.is_empty() {
+        lines.push(GraphLine {
+            line: Line::from(EMPTY).fg(MUTED),
+            task: None,
+        });
+        return lines;
+    }
+    let rows = rows(dependencies, blocking);
+    let center = (rows.len() - 1) / 2;
+    let columns = Columns::fit(selected, dependencies, blocking, usize::from(width));
+    let left_bus = bus_span(&rows, Side::Dependency, center);
+    let right_bus = bus_span(&rows, Side::Blocking, center);
+
+    lines.push(GraphLine {
+        line: columns.headings(),
+        task: None,
+    });
+    lines.push(GraphLine {
+        line: Line::default(),
+        task: None,
+    });
     for (r, &(side, task)) in rows.iter().enumerate() {
         let mut spans = Vec::new();
         if let Some(span) = left_bus {
@@ -256,11 +271,15 @@ impl Columns {
     }
 }
 
-/// Lays out the two sides' headings alone: depends on at the left, blocking at the right.
-fn side_headings(width: usize) -> Line<'static> {
-    let right = HEADINGS[2];
-    let left = heading(HEADINGS[0], width.saturating_sub(right.width()));
-    Line::from(vec![left, Span::raw(right).fg(HEADING).bold()])
+/// Draws the section's title set into a grey rule across `width` columns, as the panel's
+/// other sections open.
+fn title(width: usize) -> Line<'static> {
+    let rule = width.saturating_sub(TITLE.width() + 3);
+    Line::from(vec![
+        Span::raw("─ ").fg(MUTED),
+        Span::raw(TITLE).fg(HEADING).bold(),
+        Span::raw(format!(" {}", "─".repeat(rule))).fg(MUTED),
+    ])
 }
 
 /// Draws `title` padded to `room` columns, leaving the last free when cut.

@@ -498,11 +498,10 @@ impl Board {
     /// Applies one key press and returns the change it asks for, if any. An open prompt takes
     /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
-    /// toggles a task section, `d` asks to delete the task under the cursor, Enter on a details
-    /// graph line jumps to that task, and in the details panel `h` or Left starts editing what
-    /// the task depends on and `l` or Right what it is blocking, which then takes every key. In
-    /// either panel, `n` opens a prompt for a new Backlog task, `r` renames the selected task,
-    /// `p` asks for its new priority, and `s` for its new status.
+    /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
+    /// details graph line jumps to that task. In either panel, `n` opens a prompt for a new
+    /// Backlog task, `r` renames the selected task, `p` asks for its new priority, `s` for its
+    /// new status, and `b` starts editing its dependencies, which then takes every key.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
@@ -543,6 +542,7 @@ impl Board {
             }
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
+            KeyCode::Char('b') => self.open_link(),
             code => match (self.focus, Motion::from_key(code)) {
                 (focus, Some(motion)) => self.move_cursor(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
@@ -553,12 +553,11 @@ impl Board {
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
                 },
-                (Focus::Details, None) => match code {
-                    KeyCode::Enter => self.jump_to_target(),
-                    KeyCode::Char('h') | KeyCode::Left => self.open_link(false),
-                    KeyCode::Char('l') | KeyCode::Right => self.open_link(true),
-                    _ => {}
-                },
+                (Focus::Details, None) => {
+                    if code == KeyCode::Enter {
+                        self.jump_to_target();
+                    }
+                }
                 (Focus::Activity, None) => {}
             },
         }
@@ -699,16 +698,16 @@ impl Board {
         self.input = Some(Prompt::confirm(label, Answer::Apply(command)));
     }
 
-    /// Starts editing what the selected task depends on, or with `blocking` the tasks it
-    /// blocks, by picking them in the tasks panel. A section header has no task to link.
-    fn open_link(&mut self, blocking: bool) {
+    /// Starts editing the selected task's dependencies, first what it depends on, by picking
+    /// tasks in the tasks panel. A section header has no task to link.
+    fn open_link(&mut self) {
         let Some(row) = self.tasks.selected() else {
             return;
         };
         self.link = Some(Link {
             key: row.key.clone(),
             label: row.label.clone(),
-            blocking,
+            blocking: false,
         });
         self.focus = Focus::Tasks;
     }
@@ -758,8 +757,8 @@ impl Board {
             .unwrap_or_default()
     }
 
-    /// Describes the links being edited, as `Choose what #12 depends on`, with their keys,
-    /// for the header to show in place of the shortcuts.
+    /// Describes the dependencies being edited, as `Choose what #12 depends on`, with their
+    /// keys, for the header to show in place of the shortcuts.
     fn link_hint(&self) -> Option<Line<'static>> {
         let link = self.link.as_ref()?;
         let switch = if link.blocking { "depends on" } else { "blocking" };
@@ -775,27 +774,18 @@ impl Board {
         Some(line)
     }
 
-    /// Clicks at `pointer`. A task row takes the tasks cursor, and while links are edited is
-    /// linked or unlinked. Otherwise a click on the details graph edits the side clicked:
-    /// what the task depends on at the left, what it blocks at the right.
+    /// Clicks at `pointer`. A task row takes the tasks cursor, and while dependencies are
+    /// edited is linked or unlinked.
     fn click(&mut self, pointer: Position) -> Option<Command> {
-        if self.input.is_some() || self.editing.is_some() {
+        if self.input.is_some() || self.editing.is_some() || !self.tasks.click(pointer) {
             return None;
         }
-        let mut command = None;
-        if self.tasks.click(pointer) {
-            if self.link.is_some() {
-                command = self.toggle_link();
-            } else {
-                self.focus = Focus::Tasks;
-            }
-        } else if self.link.is_none() {
-            let side = find_detail(&self.data, &self.tasks)
-                .and_then(|detail| self.details.graph_side_at(detail, pointer));
-            if let Some(blocking) = side {
-                self.open_link(blocking);
-            }
-        }
+        let command = if self.link.is_some() {
+            self.toggle_link()
+        } else {
+            self.focus = Focus::Tasks;
+            None
+        };
         self.sync_details();
         command
     }

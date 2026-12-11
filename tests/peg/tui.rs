@@ -455,13 +455,16 @@ fn details_draws_the_description_and_criteria_in_boxes() {
     );
     assert_eq!(screen[top + 1], boxed_row("Does a thing."));
     assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
-    // The graph's side headings come between, so either side can be clicked.
-    assert_eq!(screen[top + 4], format!("│ Depends on{}Blocking │", " ".repeat(8)));
+    // The Dependencies section comes between, even with nothing in it.
     assert_eq!(
-        screen[top + 6],
+        screen[top + 4],
+        format!("│ ─ Dependencies {} │", "─".repeat(11))
+    );
+    assert_eq!(
+        screen[top + 8],
         format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
     );
-    assert_eq!(screen[top + 7], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 9], boxed_row("- [ ] It works"));
 }
 
 /// A text row inside a box in a 30-column details panel.
@@ -958,9 +961,9 @@ fn task_line(screen: &[String], label: &str) -> usize {
 }
 
 #[test]
-fn h_in_details_edits_what_the_task_depends_on_and_each_pick_links() {
+fn b_edits_what_the_task_depends_on_and_each_pick_links() {
     let mut b = three_section_board();
-    press(&mut b, "2h");
+    press(&mut b, "b");
     assert_eq!(b.focus(), Focus::Tasks);
     let screen = render_board(&mut b, 100, 12);
     assert!(
@@ -984,9 +987,10 @@ fn h_in_details_edits_what_the_task_depends_on_and_each_pick_links() {
 }
 
 #[test]
-fn l_in_details_edits_what_the_task_is_blocking_and_tab_switches_sides() {
+fn tab_while_editing_dependencies_switches_to_what_the_task_is_blocking() {
     let mut b = three_section_board();
-    press(&mut b, "2ljj");
+    press(&mut b, "2bjj");
+    press_code(&mut b, KeyCode::Tab);
     let screen = render_board(&mut b, 100, 12);
     assert!(
         inner(&screen[1]).starts_with("Choose what #1 is blocking"),
@@ -1006,7 +1010,7 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
     let mut one = detail(row(1, BoardStatus::Ready));
     one.dependencies = vec![row(2, BoardStatus::Ready)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Ready))]);
-    press(&mut b, "2h");
+    press(&mut b, "b");
     let buffer = draw(100, 12, |f| b.draw(f));
     let screen = lines(&buffer);
     let y = task_line(&screen, "#2");
@@ -1027,33 +1031,27 @@ fn editing_links_draws_linked_tasks_blue_and_a_pick_unlinks_them() {
 }
 
 #[test]
-fn clicking_a_side_of_the_graph_edits_it_and_clicking_tasks_links_them() {
+fn clicking_tasks_while_editing_dependencies_links_them() {
     let mut b = three_section_board();
-    // Tall enough to show the graph's headings under #1's title.
-    let screen = render_board(&mut b, 100, 16);
-    let y = screen
-        .iter()
-        .position(|l| l.contains("Depends on"))
-        .unwrap_or_else(|| panic!("{screen:#?}"));
-    assert!(details_part(&screen[y]).trim_end_matches([' ', '│']).ends_with("Blocking"));
-    assert_eq!(click(&mut b, char_column(&screen[y], "Depends on"), y), None);
-    let screen = render_board(&mut b, 100, 16);
-    assert!(
-        inner(&screen[1]).starts_with("Choose what #1 depends on"),
-        "{screen:#?}"
-    );
+    press(&mut b, "b");
+    let screen = render_board(&mut b, 100, 12);
     let task = task_line(&screen, "#3");
     assert_eq!(click(&mut b, 6, task), link("#1", "#3"));
     assert_eq!(selected_key(&b), Some("#3"));
+    let screen = render_board(&mut b, 100, 12);
+    assert!(details_part(&screen[4]).contains("#1 In Progress"), "{screen:#?}");
+}
 
-    press_code(&mut b, KeyCode::Esc);
-    let screen = render_board(&mut b, 100, 16);
-    assert_eq!(click(&mut b, char_column(&screen[y], "Blocking"), y), None);
-    let screen = render_board(&mut b, 100, 16);
-    assert!(
-        inner(&screen[1]).starts_with("Choose what #1 is blocking"),
-        "{screen:#?}"
-    );
+#[test]
+fn details_titles_the_dependencies_section_and_says_how_to_edit_it_when_empty() {
+    let d = detail(row(1, BoardStatus::Ready));
+    let screen = render_details(&d, 40, 14);
+    let top = screen
+        .iter()
+        .position(|l| l.contains("─ Dependencies"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert_eq!(inner(&screen[top]), format!("─ Dependencies {}", "─".repeat(21)));
+    assert_eq!(inner(&screen[top + 2]), "None. Press b to edit.", "{screen:#?}");
 }
 
 #[test]

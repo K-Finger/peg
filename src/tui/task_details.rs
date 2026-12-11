@@ -32,21 +32,17 @@ enum DetailLine<'a> {
     Text(Line<'static>),
     /// A line of the dependency graph naming a related task, which Enter jumps to.
     Task(Line<'static>, &'a TaskRow),
-    /// Any other line of the dependency graph, such as its headings.
-    Graph(Line<'static>),
 }
 
 impl DetailLine<'_> {
     /// Returns whether the details cursor can rest on this line.
     fn selectable(&self) -> bool {
-        !matches!(self, Self::Decoration(_) | Self::Graph(_))
+        !matches!(self, Self::Decoration(_))
     }
 
     fn into_line(self) -> Line<'static> {
         match self {
-            Self::Text(line) | Self::Decoration(line) | Self::Graph(line) | Self::Task(line, _) => {
-                line
-            }
+            Self::Text(line) | Self::Decoration(line) | Self::Task(line, _) => line,
         }
     }
 }
@@ -57,8 +53,6 @@ pub struct TaskDetails {
     state: ListState,
     /// Inner width from the last render, which `move_cursor` and `target` wrap to.
     width: u16,
-    /// Inside of the panel at its last render, which `graph_side_at` maps clicks in.
-    body: Rect,
     /// Lines the panel showed at its last render, which bounds `scroll`.
     page: usize,
     /// Key of the shown task, so `show` resets the cursor only on a new task.
@@ -158,21 +152,6 @@ impl TaskDetails {
         }
     }
 
-    /// Returns which side of `detail`'s graph `position` is on, `true` for blocking at the
-    /// right half of the panel and `false` for depends on at the left, or `None` off the graph.
-    pub fn graph_side_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
-        if !self.body.contains(position) {
-            return None;
-        }
-        let index = self.state.offset() + usize::from(position.y - self.body.y);
-        match self.lines(detail).get(index)? {
-            DetailLine::Graph(_) | DetailLine::Task(..) => {
-                Some(position.x >= self.body.x + self.body.width / 2)
-            }
-            _ => None,
-        }
-    }
-
     /// Draws the panel into `area`, highlighting the cursor line only while focused.
     pub fn render(
         &mut self,
@@ -185,7 +164,6 @@ impl TaskDetails {
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
-        self.body = body;
         self.page = usize::from(body.height);
         let Some(detail) = detail else {
             return;
@@ -457,14 +435,14 @@ fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static
     DetailLine::Text(Line::from(line))
 }
 
-/// Lays out the graph of what `detail` depends on and the tasks it blocks, each line naming a
-/// related task selectable.
+/// Lays out the Dependencies section: what `detail` depends on and the tasks it blocks, each
+/// line naming a related task selectable.
 fn dependency_graph(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
     graph_lines(&detail.row, &detail.dependencies, &detail.blocking, width)
         .into_iter()
         .map(|graph| match graph.task {
             Some(task) => DetailLine::Task(graph.line, task),
-            None => DetailLine::Graph(graph.line),
+            None => DetailLine::Decoration(graph.line),
         })
         .collect()
 }
