@@ -109,7 +109,7 @@ pub(super) fn dependency_lines<'a>(
         let cells = [0, 1].map(|i| match slots[i] {
             Slot::Task(task) => task_row(task, widths[i] as u16, 0),
             Slot::Empty => Line::from("None").fg(MUTED),
-            Slot::Blank => Line::default(),
+            Slot::Heading | Slot::Blank => Line::default(),
         });
         lines.push(DependencyLine::Row {
             cells,
