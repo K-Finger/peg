@@ -93,6 +93,21 @@ impl Source for Database<'_> {
                     .map_err(|e| self.explain(e))?;
                 Some(task.id)
             }
+            Command::Block { key, blocked_by } => {
+                self.db
+                    .tasks()
+                    .add_dependency(&key, &blocked_by)
+                    .map_err(|e| self.explain(e))?;
+                None
+            }
+            Command::Unblock { key, blocked_by } => {
+                // A link already gone leaves nothing to do.
+                self.db
+                    .tasks()
+                    .remove_dependency(&key, &blocked_by)
+                    .map_err(|e| self.explain(e))?;
+                None
+            }
             // The board loop runs the editor and sends its result as a text edit.
             Command::OpenEditor { .. } => return Ok(None),
         };

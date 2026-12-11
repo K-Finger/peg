@@ -22,7 +22,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::editor::TaskText;
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
@@ -52,6 +52,10 @@ pub enum Command {
     /// since the editor takes over the terminal, and sends the result as a
     /// [`TaskEdit::Text`].
     OpenEditor { key: String },
+    /// Make the task with key `key` blocked by the task with key `blocked_by`.
+    Block { key: String, blocked_by: String },
+    /// Stop the task with key `key` being blocked by the task with key `blocked_by`.
+    Unblock { key: String, blocked_by: String },
 }
 
 /// [`TaskEdit`] is the new value of one task field.
@@ -186,6 +190,40 @@ impl TextEdit {
     }
 }
 
+/// [`Link`] is a task waiting for the user to pick the task it is blocked by, or blocking.
+struct Link {
+    key: String,
+    label: String,
+    /// Whether the picked task is the one this task blocks, rather than is blocked by.
+    blocking: bool,
+}
+
+impl Link {
+    /// Returns the words between this task and the picked one.
+    fn relation(&self) -> &'static str {
+        if self.blocking {
+            "is blocking"
+        } else {
+            "is blocked by"
+        }
+    }
+
+    /// Returns the command linking this task to the picked task with key `picked`.
+    fn command(self, picked: String) -> Command {
+        if self.blocking {
+            Command::Block {
+                key: picked,
+                blocked_by: self.key,
+            }
+        } else {
+            Command::Block {
+                key: self.key,
+                blocked_by: picked,
+            }
+        }
+    }
+}
+
 /// [`Board`] is the whole TUI state.
 pub struct Board {
     pub tasks: TaskList,
@@ -199,6 +237,8 @@ pub struct Board {
     input: Option<Prompt>,
     /// Text being edited in the details panel, which takes every key the prompt does not.
     editing: Option<InPlace>,
+    /// A task being linked, while the user picks the other task in the tasks panel.
+    link: Option<Link>,
     /// Bounds of each panel from the last draw, which route wheel events. A hidden panel's
     /// bounds are empty.
     panes: Vec<(Focus, Rect)>,
@@ -219,6 +259,7 @@ impl Board {
             pending: None,
             input: None,
             editing: None,
+            link: None,
             panes: Vec::new(),
             error: None,
             quit: false,
@@ -359,7 +400,7 @@ impl Board {
             Constraint::Length(status_height),
         ])
         .areas(frame.area());
-        header::render(frame, top);
+        header::render(frame, top, self.link_hint());
         if let Some(error) = &self.error {
             frame.render_widget(Line::from(error.as_str()).fg(Color::Red), status);
         }
@@ -437,9 +478,10 @@ impl Board {
     /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel, `za` or Enter
     /// toggles a task section, `d` asks to delete the task under the cursor, and Enter on a
-    /// details row jumps to that task. In either panel, `n` opens a prompt for a new Backlog
-    /// task, `r` renames the selected task, `p` asks for its new priority, and `s` for its new
-    /// status.
+    /// details graph line jumps to that task while `d` asks to unlink it. In either panel, `n`
+    /// opens a prompt for a new Backlog task, `r` renames the selected task, `p` asks for its
+    /// new priority, `s` for its new status, and `b` starts picking the task it is blocked by,
+    /// which then takes every key.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         if let Some(prompt) = &mut self.input {
             let answer = prompt.handle_key(key)?;
@@ -460,6 +502,9 @@ impl Board {
             Some(InPlace::Text(_)) => return self.handle_editing_key(key),
             None => {}
         }
+        if self.link.is_some() {
+            return self.handle_link_key(key);
+        }
         let chord = self.pending.take();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
@@ -477,6 +522,7 @@ impl Board {
             }
             KeyCode::Char('p') => self.input = self.tasks.selected().map(Prompt::priority),
             KeyCode::Char('s') => self.input = self.tasks.selected().map(Prompt::status),
+            KeyCode::Char('b') => self.open_link(),
             code => match (self.focus, Motion::from_key(code)) {
                 (focus, Some(motion)) => self.move_cursor(focus, motion),
                 (Focus::Tasks, None) => match (chord, code) {
@@ -487,11 +533,11 @@ impl Board {
                     (_, KeyCode::Char('d')) => self.open_delete_task(),
                     _ => {}
                 },
-                (Focus::Details, None) => {
-                    if code == KeyCode::Enter {
-                        self.jump_to_target();
-                    }
-                }
+                (Focus::Details, None) => match code {
+                    KeyCode::Enter => self.jump_to_target(),
+                    KeyCode::Char('d') => self.open_unlink(),
+                    _ => {}
+                },
                 (Focus::Activity, None) => {}
             },
         }
@@ -628,6 +674,105 @@ impl Board {
         let label = format!("Delete {} {}?", row.label, row.title);
         let command = Command::DeleteTask {
             key: row.key.clone(),
+        };
+        self.input = Some(Prompt::confirm(label, Answer::Apply(command)));
+    }
+
+    /// Starts picking the task the selected task is blocked by, in the tasks panel. A section
+    /// header has no task to link.
+    fn open_link(&mut self) {
+        let Some(row) = self.tasks.selected() else {
+            return;
+        };
+        self.link = Some(Link {
+            key: row.key.clone(),
+            label: row.label.clone(),
+            blocking: false,
+        });
+        self.focus = Focus::Tasks;
+    }
+
+    /// Applies a key while picking the task to link: motions move the tasks cursor, Tab
+    /// switches between blocked by and blocking, Enter links the task under the cursor, and
+    /// Esc cancels. Either way the cursor returns to the task being linked.
+    fn handle_link_key(&mut self, key: KeyEvent) -> Option<Command> {
+        let link = self.link.as_mut()?;
+        let mut command = None;
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab => link.blocking = !link.blocking,
+            KeyCode::Enter => {
+                // The task itself and section headers are no pick.
+                let picked = self.tasks.selected().filter(|row| row.key != link.key)?;
+                let picked = picked.key.clone();
+                let link = self.link.take()?;
+                self.tasks.select(&link.key);
+                command = Some(link.command(picked));
+            }
+            KeyCode::Esc => {
+                let link = self.link.take()?;
+                self.tasks.select(&link.key);
+            }
+            code => {
+                if let Some(motion) = Motion::from_key(code) {
+                    self.tasks.move_cursor(motion);
+                }
+            }
+        }
+        self.sync_details();
+        command
+    }
+
+    /// Describes the link being picked, as `#12 is blocked by #24`, with its keys, for the
+    /// header to show in place of the shortcuts.
+    fn link_hint(&self) -> Option<Line<'static>> {
+        let link = self.link.as_ref()?;
+        let picked = self
+            .tasks
+            .selected()
+            .filter(|row| row.key != link.key)
+            .map_or("…", |row| row.label.as_str());
+        let switch = if link.blocking { "blocked by" } else { "blocking" };
+        let mut line = Line::from(vec![
+            Span::raw(link.label.clone()).bold(),
+            Span::raw(format!(" {} ", link.relation())),
+            Span::raw(picked.to_owned()).bold(),
+        ]);
+        for (key, action) in [("Enter: ", "link"), ("Tab: ", switch), ("Esc: ", "cancel")] {
+            line.spans.push(Span::raw("   "));
+            line.spans.extend(header::shortcut(key, action));
+        }
+        Some(line)
+    }
+
+    /// Asks to unlink the selected task from the task on the details graph line under the
+    /// cursor. Other details lines have nothing to unlink.
+    fn open_unlink(&mut self) {
+        let Some(detail) = find_detail(&self.data, &self.tasks) else {
+            return;
+        };
+        let Some(other) = self.details.target(detail) else {
+            return;
+        };
+        let row = &detail.row;
+        // A task cannot be on both sides, as that would be a cycle.
+        let blocked_by = detail.dependencies.iter().find(|t| t.key == other);
+        let blocking = detail.blocking.iter().find(|t| t.key == other);
+        let (command, label) = match (blocked_by, blocking) {
+            (Some(by), _) => (
+                Command::Unblock {
+                    key: row.key.clone(),
+                    blocked_by: other,
+                },
+                format!("Stop {} being blocked by {}?", row.label, by.label),
+            ),
+            (None, Some(blocked)) => (
+                Command::Unblock {
+                    key: other,
+                    blocked_by: row.key.clone(),
+                },
+                format!("Stop {} blocking {}?", row.label, blocked.label),
+            ),
+            (None, None) => return,
         };
         self.input = Some(Prompt::confirm(label, Answer::Apply(command)));
     }

@@ -4,7 +4,7 @@
 //! between the description and the criteria.
 //!
 //! ```text
-//! Dependencies          Selected              Blocking
+//! Blocked by            Selected              Blocking
 //!
 //! #4 Storage ──────┐
 //!                  │                      ┌── #15 Tests
@@ -25,7 +25,7 @@ use super::view::TaskRow;
 use super::widgets::{MUTED, SELECTED, pad, status_color, truncate, truncate_spans};
 
 /// Column headings, left to right.
-const HEADINGS: [&str; 3] = ["Dependencies", "Selected", "Blocking"];
+const HEADINGS: [&str; 3] = ["Blocked by", "Selected", "Blocking"];
 /// The connector between a bus and a node or the selected task: `── `.
 const STUB: &str = "── ";
 
