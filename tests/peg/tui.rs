@@ -964,28 +964,38 @@ fn saving_or_leaving_without_changes_sends_nothing() {
 }
 
 #[test]
-fn esc_after_changes_asks_before_discarding_them() {
+fn esc_after_changes_asks_whether_to_save_them() {
     let mut b = described_board();
     press(&mut b, "ex");
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     let screen = render_board(&mut b, 100, 20);
     assert!(
-        screen.iter().any(|l| l.contains("Discard changes to #1?")),
+        screen.iter().any(|l| l.contains("Save changes to #1?")),
         "{screen:#?}"
     );
 
-    // No keeps editing, with the change intact.
-    press(&mut b, "n");
+    // Esc keeps editing, with the change intact.
+    press_code(&mut b, KeyCode::Esc);
     press(&mut b, "y");
     assert_eq!(
         b.handle_key(ctrl('s')),
         saved(Some("Old descriptionxy"), Some("- [ ] old"))
     );
 
-    // Yes throws the change away.
+    // Yes saves the change and stops editing.
     press(&mut b, "ex");
     press_code(&mut b, KeyCode::Esc);
-    press(&mut b, "y");
+    assert_eq!(
+        press_code(&mut b, KeyCode::Char('y')),
+        saved(Some("Old descriptionx"), Some("- [ ] old"))
+    );
+    let screen = render_board(&mut b, 100, 20);
+    assert!(!editing(&screen), "{screen:#?}");
+
+    // No throws the change away.
+    press(&mut b, "ex");
+    press_code(&mut b, KeyCode::Esc);
+    assert_eq!(press_code(&mut b, KeyCode::Char('n')), None);
     let screen = render_board(&mut b, 100, 20);
     assert!(!editing(&screen), "{screen:#?}");
     assert_eq!(b.handle_key(ctrl('s')), None, "nothing left to save");

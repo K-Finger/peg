@@ -367,6 +367,7 @@ impl Board {
             self.input = None;
             return match answer {
                 Answer::Cancel => None,
+                Answer::SaveEdit => self.save_text_edit(),
                 Answer::DiscardEdit => {
                     self.editing = None;
                     None
@@ -440,39 +441,22 @@ impl Board {
         )));
     }
 
-    /// Applies a key to the text being edited. Ctrl+S saves both boxes, Esc cancels and asks
-    /// first when that would lose changes, Tab and Shift+Tab switch boxes, and the focused box
-    /// takes every other key.
+    /// Applies a key to the text being edited. Ctrl+S saves both boxes, Esc leaves and first
+    /// asks whether to save when there are changes, Tab and Shift+Tab switch boxes, and the
+    /// focused box takes every other key.
     fn handle_editing_key(&mut self, key: KeyEvent) -> Option<Command> {
         let Some(InPlace::Text(editing)) = &mut self.editing else {
             return None;
         };
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Char('s') if control => {
-                let Some(InPlace::Text(editing)) = self.editing.take() else {
-                    return None;
-                };
-                if !editing.changed() {
-                    return None;
-                }
-                return Some(Command::EditTask {
-                    edit: TaskEdit::Text {
-                        edited: editing.edited(),
-                        started: editing.started,
-                    },
-                    key: editing.key,
-                });
-            }
+            KeyCode::Char('s') if control => return self.save_text_edit(),
             KeyCode::Esc if editing.changed() => {
                 let label = self
                     .data
                     .get(&editing.key)
                     .map_or_else(|| "this task".to_owned(), |d| d.row.label.clone());
-                self.input = Some(Prompt::confirm(
-                    format!("Discard changes to {label}?"),
-                    Answer::DiscardEdit,
-                ));
+                self.input = Some(Prompt::save_changes(format!("Save changes to {label}?")));
             }
             KeyCode::Esc => self.editing = None,
             KeyCode::Tab | KeyCode::BackTab => editing.focused = 1 - editing.focused,
@@ -481,6 +465,24 @@ impl Board {
             }
         }
         None
+    }
+
+    /// Stops editing the description and criteria and returns the command saving them, or
+    /// `None` when nothing changed.
+    fn save_text_edit(&mut self) -> Option<Command> {
+        let Some(InPlace::Text(editing)) = self.editing.take() else {
+            return None;
+        };
+        if !editing.changed() {
+            return None;
+        }
+        Some(Command::EditTask {
+            edit: TaskEdit::Text {
+                edited: editing.edited(),
+                started: editing.started,
+            },
+            key: editing.key,
+        })
     }
 
     /// Starts editing the selected task's title where the details panel shows it, with the

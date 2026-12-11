@@ -26,6 +26,9 @@ pub(super) enum Answer {
     Cancel,
     Apply(Command),
     Move { key: String, status: TaskStatus },
+    /// Save the text being edited in the details panel and stop editing.
+    SaveEdit,
+    /// Drop the text being edited in the details panel and stop editing.
     DiscardEdit,
 }
 
@@ -145,6 +148,19 @@ impl Prompt {
             field: Field::Question {
                 hint: vec![Line::from("y: yes   n: no")],
                 answers: vec![('y', yes), ('n', Answer::Cancel)],
+            },
+        }
+    }
+
+    /// Asks whether to save edits before leaving them: `y` saves, `n` discards, and Esc
+    /// keeps editing.
+    pub(super) fn save_changes(label: String) -> Self {
+        Self {
+            label,
+            color: Color::Yellow,
+            field: Field::Question {
+                hint: vec![Line::from("y: yes   n: no")],
+                answers: vec![('y', Answer::SaveEdit), ('n', Answer::DiscardEdit)],
             },
         }
     }
