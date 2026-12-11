@@ -499,8 +499,8 @@ fn details_lists_what_the_task_depends_on_beside_what_it_is_blocking() {
         let x = 2 + char_column(list[y], text);
         &buffer[(x as u16, (top + y) as u16)]
     };
-    assert_eq!(cell("Depends on", 2).fg, Color::LightBlue, "headings are blue");
-    assert_eq!(cell("Blocking", 2).fg, Color::LightBlue);
+    assert_eq!(cell("Depends on", 2).fg, Color::Indexed(141), "depends on is violet");
+    assert_eq!(cell("Blocking", 2).fg, Color::Indexed(203), "blocking is coral");
     assert_eq!(cell("#9", 5).fg, Color::Yellow, "IDs take their status color");
     assert_eq!(cell("#15", 4).fg, Color::Red);
     assert_eq!(cell("Storage", 4).fg, Color::DarkGray, "done tasks are grey");
@@ -1060,10 +1060,17 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
     let mut b = picker_board();
     start_depends_on(&mut b);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(screen.contains(" #1 depends on "), "{screen}");
-    assert!(screen.contains("[x] #2"), "{screen}");
-    assert!(screen.contains("[ ] #3"), "{screen}");
-    assert!(!screen.contains("] #1 "), "the task itself is left out: {screen}");
+    assert!(screen.contains(" #1 depends on… "), "{screen}");
+    assert!(screen.contains("▌ #2"), "{screen}");
+    assert!(screen.contains("#3    Task 3"), "{screen}");
+    assert!(!screen.contains("#1    Task 1"), "the task itself is left out: {screen}");
+    // The highlighted task, #2, fades from violet behind it into a dotted trail.
+    let buffer = draw(100, 24, |f| b.draw(f));
+    let lines = lines(&buffer);
+    let y = lines.iter().position(|l| l.contains("▌ #2")).unwrap();
+    let x = char_column(&lines[y], "▌ #2") as u16;
+    assert_eq!(buffer[(x, y as u16)].bg, Color::Indexed(98), "{lines:#?}");
+    assert!(lines[y].contains('░'), "{lines:#?}");
     // The cursor starts on #2, which is linked, so Enter unlinks it.
     assert_eq!(press_enter(&mut b), unlink("#1", "#2"));
     press_code(&mut b, KeyCode::Down);
@@ -1071,7 +1078,7 @@ fn enter_on_a_dependency_heading_opens_a_picker_that_links_and_unlinks() {
 
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(!screen.contains(" #1 depends on "), "closed: {screen}");
+    assert!(!screen.contains(" #1 depends on… "), "closed: {screen}");
     assert_eq!(b.focus(), Focus::Details);
     assert!(!b.should_quit(), "Esc closes the picker rather than quitting");
 }
@@ -1084,8 +1091,8 @@ fn slash_in_the_picker_searches_tasks_by_id_or_title() {
     press(&mut b, "/task 3");
     let screen = render_board(&mut b, 100, 24).join("\n");
     assert!(screen.contains("/task 3"), "{screen}");
-    assert!(screen.contains("[ ] #3"), "{screen}");
-    assert!(!screen.contains("[x] #2"), "{screen}");
+    assert!(screen.contains("#3    Task 3"), "{screen}");
+    assert!(!screen.contains("▌ #2"), "{screen}");
     assert_eq!(press_enter(&mut b), None, "Enter keeps the search");
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
 
@@ -1093,8 +1100,8 @@ fn slash_in_the_picker_searches_tasks_by_id_or_title() {
     press(&mut b, "/zzz");
     press_code(&mut b, KeyCode::Esc);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(screen.contains("[x] #2"), "{screen}");
-    assert!(screen.contains(" #1 depends on "), "still open: {screen}");
+    assert!(screen.contains("▌ #2"), "{screen}");
+    assert!(screen.contains(" #1 depends on… "), "still open: {screen}");
 }
 
 #[test]
@@ -1112,8 +1119,8 @@ fn the_picker_moves_with_j_and_k_and_leaves_out_finished_tasks() {
     render_board(&mut b, 100, 24);
     start_depends_on(&mut b);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(!screen.contains("] #4"), "canceled and unlinked: {screen}");
-    assert!(screen.contains("[x] #5"), "done but linked, so it can be unlinked: {screen}");
+    assert!(!screen.contains("#4    Task 4"), "canceled and unlinked: {screen}");
+    assert!(screen.contains("▌ #5"), "done but linked, so it can be unlinked: {screen}");
     // The cursor starts on #2; j moves to #3, j to #5, and k back to #3.
     press(&mut b, "jjk");
     assert_eq!(press_enter(&mut b), link("#1", "#3"));
@@ -1125,9 +1132,9 @@ fn tab_in_the_picker_switches_to_blocking_and_greys_tasks_that_would_loop() {
     start_depends_on(&mut b);
     press_code(&mut b, KeyCode::Tab);
     let screen = render_board(&mut b, 100, 24).join("\n");
-    assert!(screen.contains(" #1 is blocking "), "{screen}");
+    assert!(screen.contains(" #1 blocks… "), "{screen}");
     // #1 depends on #2, so #2 depending on #1 would close a loop.
-    assert!(screen.contains("[-] #2"), "{screen}");
+    assert!(screen.contains("↺"), "{screen}");
     assert_eq!(press_enter(&mut b), None, "a loop cannot be picked");
     press_code(&mut b, KeyCode::Down);
     assert_eq!(press_enter(&mut b), link("#3", "#1"));
@@ -1140,9 +1147,10 @@ fn clicking_a_task_in_the_picker_toggles_it() {
     let screen = render_board(&mut b, 100, 24);
     let y = screen
         .iter()
-        .position(|l| l.contains("[ ] #3"))
+        .position(|l| l.contains("#3    Task 3"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    assert_eq!(click(&mut b, char_column(&screen[y], "[ ] #3"), y), link("#1", "#3"));
+    let x = char_column(&screen[y], "#3    Task 3");
+    assert_eq!(click(&mut b, x, y), link("#1", "#3"));
 }
 
 #[test]

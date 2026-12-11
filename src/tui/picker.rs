@@ -9,20 +9,38 @@ use std::collections::{HashMap, HashSet};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Command;
 use super::text_area::TextArea;
 use super::view::{TaskDetail, TaskRow};
-use super::widgets::{FOCUS, MUTED, SELECTED, task_row};
+use super::widgets::{BLOCKS, DEPENDS_ON, MUTED, task_row};
 
 /// Keys the picker shows in its bottom border, and while searching.
 const HINT: &str = " j/k: move  Enter: toggle  /: search  Tab: switch  Esc: done ";
 const SEARCH_HINT: &str = " Enter: keep  Esc: clear ";
-/// Columns the check mark and its space take before each task.
-const MARK_WIDTH: usize = 4;
+/// Columns the linked bar and its space take before each task.
+const MARK_WIDTH: usize = 2;
+/// What ends a task that linking would close a loop with.
+const LOOP: &str = " ↺";
+/// Backgrounds the highlighted task fades through from its left, for each list.
+const DEPENDS_ON_FADE: [Color; 5] = [
+    Color::Indexed(98),
+    Color::Indexed(97),
+    Color::Indexed(60),
+    Color::Indexed(54),
+    Color::Indexed(235),
+];
+const BLOCKS_FADE: [Color; 5] = [
+    Color::Indexed(167),
+    Color::Indexed(131),
+    Color::Indexed(95),
+    Color::Indexed(52),
+    Color::Indexed(235),
+];
 
 /// [`Step`] is what a key or click in the picker asks of the board.
 pub(super) enum Step {
@@ -200,17 +218,17 @@ impl Picker {
     ) {
         let choices = self.choices(rows, data);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
-        let relation = if self.blocking {
-            "is blocking"
+        let (relation, color, fade) = if self.blocking {
+            ("blocks", BLOCKS, &BLOCKS_FADE)
         } else {
-            "depends on"
+            ("depends on", DEPENDS_ON, &DEPENDS_ON_FADE)
         };
         let hint = if self.searching { SEARCH_HINT } else { HINT };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(FOCUS))
+            .border_style(Style::new().fg(color))
             .padding(Padding::horizontal(1))
-            .title(Line::from(format!(" {} {relation} ", self.label)).fg(FOCUS).bold())
+            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(color).bold())
             .title_bottom(Line::from(hint).fg(MUTED));
         let body = block.inner(area);
         frame.render_widget(Clear, area);
@@ -252,38 +270,91 @@ impl Picker {
                 .enumerate()
                 .skip(self.offset)
                 .take(page)
-                .map(|(i, choice)| choice_line(choice, room, i == self.cursor))
+                .map(|(i, choice)| {
+                    let shade = (i == self.cursor).then_some((color, fade.as_slice()));
+                    choice_line(choice, room, color, shade)
+                })
                 .collect()
         };
         frame.render_widget(Paragraph::new(lines), self.list);
     }
 }
 
-/// Draws a choice `width` columns wide: its check mark, then the task as the tasks panel draws
-/// it, grey when linking it would close a loop, and on `highlighted` the cursor's background
-/// across the whole line.
-fn choice_line(choice: &Choice, width: usize, highlighted: bool) -> Line<'static> {
-    let mark = match (choice.linked, choice.loops) {
-        (true, _) => "[x] ",
-        (false, true) => "[-] ",
-        (false, false) => "[ ] ",
+/// Draws a choice `width` columns wide: a bar in the list's `color` when linked, then the
+/// task as the tasks panel draws it, or dimmed and struck through with `↺` when linking it
+/// would close a loop. The highlighted choice, given `shade`, fades from the list's color
+/// behind its text into a dotted trail, or into a grey one when it cannot be picked.
+fn choice_line(
+    choice: &Choice,
+    width: usize,
+    color: Color,
+    shade: Option<(Color, &[Color])>,
+) -> Line<'static> {
+    let looping = choice.loops && !choice.linked;
+    let mark = if choice.linked {
+        Span::raw("▌ ").fg(color)
+    } else {
+        Span::raw("  ")
     };
-    let row = task_row(choice.row, width.saturating_sub(MARK_WIDTH) as u16, 0);
-    let mut spans = vec![Span::raw(mark)];
-    spans.extend(row.spans);
-    if choice.loops && !choice.linked {
-        for span in &mut spans {
-            span.style = Style::new().fg(MUTED);
+    let suffix = if looping { LOOP.width() } else { 0 };
+    let room = width.saturating_sub(MARK_WIDTH + suffix) as u16;
+    let mut row = task_row(choice.row, room, 0).spans;
+    if choice.linked {
+        // The row starts with its indent, then the ID.
+        if let Some(id) = row.get_mut(1) {
+            id.style = id.style.bold();
         }
     }
+    if looping {
+        let struck = Style::new().fg(MUTED).add_modifier(Modifier::DIM | Modifier::CROSSED_OUT);
+        for span in &mut row {
+            span.style = struck;
+        }
+    }
+    let mut spans = vec![mark];
+    spans.extend(row);
+    if looping {
+        spans.push(Span::raw(LOOP).fg(MUTED));
+    }
     let used: usize = spans.iter().map(Span::width).sum();
-    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
-    if highlighted {
-        for span in &mut spans {
-            span.style = span.style.bg(SELECTED);
+    let rest = width.saturating_sub(used);
+    match shade {
+        None => spans.push(Span::raw(" ".repeat(rest))),
+        Some(_) if looping => spans.push(trail(rest, MUTED)),
+        Some((color, fade)) => {
+            spans = faded(spans, fade, used);
+            spans.push(trail(rest, color));
         }
     }
     Line::from(spans)
+}
+
+/// Splits `spans` into one span per character, their backgrounds stepping through `fade`
+/// across `width` columns.
+fn faded(spans: Vec<Span<'static>>, fade: &[Color], width: usize) -> Vec<Span<'static>> {
+    let mut cells = Vec::new();
+    let mut column = 0;
+    for span in spans {
+        for c in span.content.chars() {
+            let step = (column * fade.len() / width.max(1)).min(fade.len() - 1);
+            cells.push(Span::styled(c.to_string(), span.style.bg(fade[step])));
+            column += c.width().unwrap_or(0);
+        }
+    }
+    cells
+}
+
+/// Draws `width` columns of dots in `color`, dense at the left and thinning out to the right.
+fn trail(width: usize, color: Color) -> Span<'static> {
+    let dots: String = (0..width)
+        .map(|i| match i * 3 / width.max(1) {
+            0 => '░',
+            1 if i % 2 == 0 => '·',
+            2 if i % 3 == 0 => '·',
+            _ => ' ',
+        })
+        .collect();
+    Span::raw(dots).fg(color)
 }
 
 /// Returns the keys of the tasks that linking to the task with key `key` would close a loop
