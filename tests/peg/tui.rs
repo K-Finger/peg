@@ -1269,10 +1269,10 @@ fn s_then_a_letter_moves_the_selected_task() {
         &screen,
         "Move #2",
         &[
-            "b  Backlog",
+            "v  Review",
             "r  Ready",
             "l  Blocked",
-            "v  Review",
+            "b  Backlog",
             "d  Done",
             "x  Canceled",
         ],

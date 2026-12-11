@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+use super::task_list::SECTIONS;
 use super::text_area::TextArea;
 use super::view::TaskRow;
 use super::widgets::{priority_name, status_color, status_label};
@@ -91,25 +92,19 @@ impl Prompt {
         Self::choices(format!("Priority of {}", row.label), row.status, options)
     }
 
-    /// Asks for a status a person can set, each named in the color of its section in the
-    /// tasks panel. Only claiming a task sets it to active.
+    /// Asks for a status a person can set, listed in the order of the tasks panel's sections
+    /// and named in their colors.
     pub(super) fn status(row: &TaskRow) -> Self {
-        let options = [
-            ('b', "Backlog", TaskStatus::Backlog),
-            ('r', "Ready", TaskStatus::Ready),
-            ('l', "Blocked", TaskStatus::Blocked),
-            ('v', "Review", TaskStatus::InReview),
-            ('d', "Done", TaskStatus::Done),
-            ('x', "Canceled", TaskStatus::Canceled),
-        ]
-        .map(|(key, name, status)| Choice {
-            key,
-            name,
-            color: Some(status_color(status.into())),
-            answer: Answer::Move {
-                key: row.key.clone(),
-                status,
-            },
+        let options = SECTIONS.iter().filter_map(|&(status, _)| {
+            Some(Choice {
+                key: move_key(status)?,
+                name: status_label(status),
+                color: Some(status_color(status)),
+                answer: Answer::Move {
+                    key: row.key.clone(),
+                    status: status.into(),
+                },
+            })
         });
         Self::choices(format!("Move {}", row.label), row.status, options)
     }
@@ -244,6 +239,20 @@ impl Prompt {
                 ));
             }
         }
+    }
+}
+
+/// Returns the key that moves a task to `status`, or `None` for active, which only claiming a
+/// task sets.
+fn move_key(status: BoardStatus) -> Option<char> {
+    match status {
+        BoardStatus::InReview => Some('v'),
+        BoardStatus::Active => None,
+        BoardStatus::Ready => Some('r'),
+        BoardStatus::Blocked => Some('l'),
+        BoardStatus::Backlog => Some('b'),
+        BoardStatus::Done => Some('d'),
+        BoardStatus::Canceled => Some('x'),
     }
 }
 

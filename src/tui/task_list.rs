@@ -17,7 +17,7 @@ pub use super::view::{TaskLink, TaskRow};
 const ROW_INDENT: u16 = 3;
 
 /// Status sections in display order, with whether each starts collapsed.
-const SECTIONS: [(BoardStatus, bool); 7] = [
+pub(super) const SECTIONS: [(BoardStatus, bool); 7] = [
     (BoardStatus::InReview, false),
     (BoardStatus::Active, false),
     (BoardStatus::Ready, false),
