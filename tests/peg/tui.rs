@@ -366,64 +366,70 @@ fn details_shows_sections_in_order_and_hides_empty_ones() {
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("[ ] It works".into());
     d.blocking = vec![row(2, BoardStatus::Blocked)];
-    let screen = render_details(&d, 50, 18);
+    let screen = render_details(&d, 50, 24);
     let line_of = |text: &str| screen.iter().position(|l| l.contains(text));
-    let description = line_of("╭ Description").expect("description box");
+    // The description and criteria open with their title set into a separator, as does the
+    // Dependencies section.
+    let description = line_of("─ Description ─").expect("description separator");
     let dependencies = line_of("Blocks").expect("dependencies");
-    let criteria = line_of("╭ Acceptance Criteria").expect("criteria box");
+    let criteria = line_of("─ Acceptance Criteria ─").expect("criteria separator");
     assert!(description < dependencies && dependencies < criteria, "{screen:#?}");
 }
 
 #[test]
-fn details_wraps_the_title_and_the_description_to_their_boxes_as_the_editor_does() {
+fn details_wraps_the_title_and_the_description_as_the_editor_does() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.row.title = "Consume and normalize every agent event".into();
     d.description = Some("- one two three four five six".into());
     let screen = render_details(&d, 30, 16);
-    // 30 columns leave 26 inside the panel, and 22 inside each box.
-    assert_eq!(screen[4], boxed_row("Consume and normalize"), "{screen:#?}");
-    assert_eq!(screen[5], boxed_row("every agent event"), "{screen:#?}");
+    // 30 columns leave 26 inside the panel and 25 for text, one kept for the cursor past a
+    // full line.
+    // The title wraps beside the ID, in the 15 columns after the labels and gutter.
+    assert_eq!(panel_text(&screen[1]), "      #1   Consume and", "{screen:#?}");
+    assert!(
+        panel_text(&screen[2]).starts_with("           normalize"),
+        "{screen:#?}"
+    );
     let bullet = screen.iter().position(|l| l.contains("- one")).unwrap();
     assert_eq!(
         screen[bullet],
-        boxed_row("- one two three four"),
+        section_row("- one two three four"),
         "{screen:#?}"
     );
     // No hanging indent, so the text does not move when editing starts.
-    assert_eq!(screen[bullet + 1], boxed_row("five six"), "{screen:#?}");
+    assert_eq!(screen[bullet + 1], section_row("five six"), "{screen:#?}");
 }
 
 #[test]
-fn details_draws_the_description_and_criteria_in_boxes() {
+fn details_draws_the_description_and_criteria_under_separators() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.description = Some("Does a thing.".into());
     d.acceptance_criteria = Some("- [ ] It works".into());
     let screen = render_details(&d, 30, 22);
     let top = screen
         .iter()
-        .position(|l| l.contains("╭ Description"))
+        .position(|l| l.contains("─ Description"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
-    // Each box spans the panel's 26 inner columns and holds 22 columns of text.
-    assert_eq!(
-        screen[top],
-        format!("│ ╭ Description {}╮ │", "─".repeat(11))
-    );
-    assert_eq!(screen[top + 1], boxed_row("Does a thing."));
-    assert_eq!(screen[top + 2], format!("│ ╰{}╯ │", "─".repeat(24)));
-    // The Dependencies section comes between, its boxes under its title, even with nothing
-    // in them.
+    // Each separator spans the panel's 26 inner columns, with a blank line under it and no
+    // box around the text. The Dependencies section comes between, its boxes under its
+    // title, even with nothing in them.
+    assert_eq!(screen[top], format!("│ ─ Description {} │", "─".repeat(12)));
+    assert_eq!(screen[top + 1], section_row(""));
+    assert_eq!(screen[top + 2], section_row("Does a thing."));
+    assert_eq!(screen[top + 3], section_row(""));
     assert!(screen[top + 4].contains("─ Dependencies"), "{screen:#?}");
     assert!(screen[top + 6].contains("╭ Depends"), "{screen:#?}");
     assert_eq!(
         screen[top + 10],
-        format!("│ ╭ Acceptance Criteria {}╮ │", "─".repeat(3))
+        format!("│ ─ Acceptance Criteria {} │", "─".repeat(4))
     );
-    assert_eq!(screen[top + 11], boxed_row("- [ ] It works"));
+    assert_eq!(screen[top + 11], section_row(""));
+    assert_eq!(screen[top + 12], section_row("- [ ] It works"));
 }
 
-/// A text row inside a box in a 30-column details panel.
-fn boxed_row(text: &str) -> String {
-    format!("│ │ {text:<22} │ │")
+/// A text row under a separator in a 30-column details panel.
+fn section_row(text: &str) -> String {
+    format!("│ {text:<26} │")
 }
 
 /// A task as the dependencies example in PEG-16 names it.

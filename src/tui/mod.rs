@@ -124,7 +124,7 @@ pub enum Focus {
 }
 
 /// Keys the details panel shows while editing the description and criteria.
-const EDIT_HINT: &str = " Tab: box  Ctrl+S: save  Esc: cancel ";
+const EDIT_HINT: &str = " Tab: section  Ctrl+S: save  Esc: cancel ";
 /// Keys the details panel shows while renaming.
 const RENAME_HINT: &str = " Enter: save  Esc: cancel ";
 

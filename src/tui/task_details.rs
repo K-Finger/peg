@@ -25,7 +25,7 @@ use super::view::TaskRow;
 pub(super) const HEADING: Color = Color::LightBlue;
 /// Keys the panel shows in its bottom border while focused.
 const VIEW_HINT: &str = " h/j/k/l: move  Enter: edit ";
-/// Color of the border around the description and criteria, as on an unfocused edit box.
+/// Color of the section separators, as on an unfocused edit box's border.
 const BOX_BORDER: Color = Color::DarkGray;
 
 /// [`Field`] is the part of a task the details cursor is on, which Enter edits.
@@ -314,25 +314,23 @@ impl TaskDetails {
                 let row = &detail.row;
                 let layout = title.layout(title_room(row, width), page);
                 let rows = title_grid(row, layout.rows, FOCUS);
-                let boxes = shown_boxes(detail, width);
-                let (lines, _) = assemble(detail, width, rows, boxes);
+                let sections = shown_sections(detail, width);
+                let (lines, _) = assemble(detail, width, rows, sections);
                 // The title starts the panel, its text in the grid's value column.
                 let (line, column) = layout.cursor;
                 (lines, line, value_column(row) + column)
             }
             Editing::Text { boxes, focused } => {
-                let layouts = boxes.each_mut().map(|b| b.layout(box_room(width), page));
+                let layouts = boxes.each_mut().map(|b| b.layout(text_room(width), page));
                 let (row, column) = layouts[focused].cursor;
                 let [description, criteria] = layouts;
-                let boxes = [(0, description), (1, criteria)].map(|(i, layout)| {
+                let sections = [(0, description), (1, criteria)].map(|(i, layout)| {
                     let color = (i == focused).then_some(FOCUS);
-                    boxed(BOX_TITLES[i], layout.rows, width, color, Style::new())
+                    section(SECTION_TITLES[i], layout.rows, width, color)
                 });
                 let title = shown_title(detail, width);
-                let (lines, starts) = assemble(detail, width, title, boxes);
-                // The box's text starts on the line after its top border, and its border and
-                // padding come before the text.
-                (lines, starts[focused] + 1 + row, 2 + column)
+                let (lines, starts) = assemble(detail, width, title, sections);
+                (lines, starts[focused] + HEADING_LINES + row, column)
             }
         };
         // Selecting the cursor line, with no highlight, scrolls the list to keep it in view.
@@ -381,21 +379,21 @@ fn render_lines(
 /// [`Editing`] is the text of a task being changed in the details panel.
 pub enum Editing<'a> {
     Title(&'a mut TextArea),
-    /// The description and criteria, with the index of the box taking keys. Both boxes show
-    /// even when empty, so either can be filled in.
+    /// The description and criteria, with the index of the one taking keys. Both sections
+    /// show even when empty, so either can be filled in.
     Text {
         boxes: &'a mut [TextArea; 2],
         focused: usize,
     },
 }
 
-/// Titles of the boxes holding a task's text, description first.
-const BOX_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
+/// Titles of the sections holding a task's text, description first.
+const SECTION_TITLES: [&str; 2] = ["Description", "Acceptance Criteria"];
 
 /// Lays out the whole panel for an inner width of `width` columns.
 fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
     let title = shown_title(detail, width);
-    assemble(detail, width, title, shown_boxes(detail, width)).0
+    assemble(detail, width, title, shown_sections(detail, width)).0
 }
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
@@ -478,24 +476,26 @@ fn field_lines(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine<
         .collect()
 }
 
-/// Boxes the description and criteria as stored, an empty one saying `None` in grey so it
+/// Lays out the description and criteria as stored, an empty one saying `None` in grey so it
 /// can still be pointed at and edited.
-fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2] {
+fn shown_sections(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2] {
     let texts = [&detail.description, &detail.acceptance_criteria];
     [0, 1].map(|i| {
         let text = texts[i].as_deref().map(str::trim).unwrap_or_default();
         if text.is_empty() {
-            let none = Style::new().fg(BOX_BORDER);
-            return boxed(BOX_TITLES[i], vec!["None".into()], width, None, none);
+            let none = DetailLine::Text(Line::from("None").fg(BOX_BORDER), None);
+            let [rule, blank] = separator(SECTION_TITLES[i], width, None);
+            return vec![rule, blank, none];
         }
-        let rows = TextArea::new(text).layout(box_room(width), 1).rows;
-        boxed(BOX_TITLES[i], rows, width, None, Style::new())
+        let rows = TextArea::new(text).layout(text_room(width), 1).rows;
+        section(SECTION_TITLES[i], rows, width, None)
     })
 }
 
 /// Puts `title` beside the task's ID and its status, priority, and assignee under it, then
-/// the description box, the Dependencies section, and the criteria box, a blank line before
-/// each, skipping any that is empty. Returns the lines and the index of each box's top border.
+/// the description, the Dependencies section, and the criteria, a blank line before each,
+/// skipping any that is empty. Returns the lines and the index of the description's and
+/// criteria's separators.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
@@ -534,52 +534,50 @@ fn tagged(lines: Vec<DetailLine<'_>>, field: Field) -> Vec<DetailLine<'_>> {
         .collect()
 }
 
-/// Columns of text a box holds in a panel `width` columns wide: border and padding take two
-/// on each side.
-fn box_room(width: u16) -> usize {
-    (width as usize).saturating_sub(4).max(1)
+/// Columns of text a section holds in a panel `width` columns wide, leaving one for the cursor
+/// past a full line.
+fn text_room(width: u16) -> usize {
+    (width as usize).saturating_sub(1).max(1)
 }
 
-/// Draws `rows` in `text` style inside a box titled `title`, its border in `color` or grey and
-/// its title in `color` or the heading blue. The text lines take the cursor; the borders do not.
-fn boxed(
+/// Lines a section's heading takes: its separator and a blank line under it.
+const HEADING_LINES: usize = 2;
+
+/// Draws the horizontal line that opens a section, `title` set into it, and a blank line
+/// under it. The line is in `color` or grey and the title in `color` or the heading blue.
+fn separator(
     title: &str,
-    rows: Vec<String>,
     width: u16,
     color: Option<Color>,
-    text: Style,
-) -> Vec<DetailLine<'static>> {
-    let room = box_room(width);
-    let width = width as usize;
+) -> [DetailLine<'static>; HEADING_LINES] {
     let border = |s: String| Span::raw(s).fg(color.unwrap_or(BOX_BORDER));
-    let top = Line::from(vec![
-        border("╭ ".into()),
+    let line = DetailLine::Decoration(Line::from(vec![
+        border("─ ".into()),
         Span::raw(title.to_owned())
             .fg(color.unwrap_or(HEADING))
             .bold(),
         border(format!(
-            " {}╮",
-            "─".repeat(width.saturating_sub(title.width() + 4))
+            " {}",
+            "─".repeat((width as usize).saturating_sub(title.width() + 3))
         )),
-    ]);
-    let mut lines = vec![DetailLine::Decoration(top)];
-    lines.extend(rows.into_iter().map(|row| {
-        let gap = room.saturating_sub(row.width());
-        DetailLine::Text(
-            Line::from(vec![
-                border("│ ".into()),
-                Span::styled(row, text),
-                Span::raw(format!("{} ", " ".repeat(gap))),
-                border("│".into()),
-            ]),
-            None,
+    ]));
+    [line, DetailLine::Decoration(Line::default())]
+}
+
+/// Puts `rows` under a separator titled `title`, across the panel's full width. The text lines take the cursor; the separator does not.
+fn section(
+    title: &str,
+    rows: Vec<String>,
+    width: u16,
+    color: Option<Color>,
+) -> Vec<DetailLine<'static>> {
+    separator(title, width, color)
+        .into_iter()
+        .chain(
+            rows.into_iter()
+                .map(|row| DetailLine::Text(Line::from(row), None)),
         )
-    }));
-    lines.push(DetailLine::Decoration(Line::from(border(format!(
-        "╰{}╯",
-        "─".repeat(width.saturating_sub(2))
-    )))));
-    lines
+        .collect()
 }
 
 /// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,
