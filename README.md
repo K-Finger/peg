@@ -1,78 +1,150 @@
-# Peg
+<div align="center">
+  <h1>peg</h1>
 
-Peg lets humans plan software projects and coding agents claim work from a shared SQLite database. A human reviews the submitted change before approval unlocks dependent tasks.
+  <p>
+    A terminal project board that coding agents can take work from.<br />Humans plan the tasks, agents claim and submit them, and a human approves each change.
+  </p>
 
-[![CI](https://github.com/K-Finger/peg/actions/workflows/ci.yml/badge.svg)](https://github.com/K-Finger/peg/actions/workflows/ci.yml)
+[<img src="https://img.shields.io/crates/v/peg.svg?style=flat-square" alt="crates.io link">](https://crates.io/crates/peg)
+[<img src="https://img.shields.io/github/actions/workflow/status/K-Finger/peg/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status">](https://github.com/K-Finger/peg/actions/workflows/ci.yml)
 
-## Connect a repository
+</div>
 
-Install Peg from its source checkout with `cargo install --path . --locked`. In the repository your agents will develop, run:
+<div align="center">
+  <img src="example.png" alt="The peg board, showing tasks grouped by status beside the selected task's details and the project's recent activity."/>
+</div>
 
-```powershell
+## Table of contents <!-- omit in toc -->
+
+- [Features](#features)
+- [Installation](#installation)
+- [Usage](#usage)
+  - [Connect a repository](#connect-a-repository)
+  - [The board](#the-board)
+  - [Onboard a worker](#onboard-a-worker)
+  - [Resume a session](#resume-a-session)
+  - [Review a submission](#review-a-submission)
+  - [Connect a remote worker](#connect-a-remote-worker)
+- [Configuration](#configuration)
+- [Contribution](#contribution)
+
+## Features
+
+- A Kanban board in the terminal, with tasks grouped by status, a details panel, and the project's latest activity.
+- Tasks with descriptions, acceptance criteria, priorities, and dependencies. A task waits until the tasks it depends on are done.
+- Milestones, which are sign-off checkpoints that agents never claim.
+- `peg work`, which hands a coding agent one task with everything it needs to do it, and the commands to submit it or ask for help.
+- Leases, so two workers never take the same task, and a worker that disappears gives its task back.
+- Human review. Nothing counts as done until someone approves it.
+- Remote workers over SSH, with `peg serve` on the planning machine.
+- One SQLite file holds everything.
+
+## Installation
+
+Peg builds from source with Cargo:
+
+```bash
+git clone https://github.com/K-Finger/peg
+cd peg
+cargo install --path . --locked
+```
+
+## Usage
+
+### Connect a repository
+
+In the repository your agents will work in, run:
+
+```bash
 peg init WEB
 peg task create "Add a contact link" --criteria "The footer links to /contact on every page."
 peg board
 ```
 
-`peg init WEB` selects the existing `WEB` project or creates it. Plain `peg init` derives a prefix from the folder name. Commit the generated `.peg.toml` so other checkouts select the same project. Commands find the file from subdirectories and stop at the Git checkout boundary. An explicit `--project` or `PEG_PROJECT` takes precedence.
+`peg init WEB` selects the `WEB` project, or creates it. Plain `peg init` makes a prefix from the folder name. Commit the generated `.peg.toml` so other checkouts use the same project. Peg finds the file from subdirectories, and an explicit `--project` or `PEG_PROJECT` wins over it.
 
-The binding contains the project prefix. Task data lives in `~/.peg/peg.db` on the planning machine. Set `PEG_DB` to use a different database. In the board, press `n` to add a task to Backlog, `E` to edit its title, description, and criteria in your editor (`$PEG_EDITOR`, `$VISUAL`, or `$EDITOR` if set, else the first of `nvim`, `vim`, `nano`, `vi` you have, else Git's `core.editor`), `p` then `1`-`4` to set its priority (1 is urgent), `s` then a letter to change its status, or `q` to exit. The Activity panel under the tasks lists the project's latest events (`1`, `2`, and `3` focus the tasks, details, and Activity panels), and the mouse wheel scrolls whichever panel it is over.
+### The board
 
-In the tasks panel, `/` searches by ID or title: Enter keeps the search, and Esc clears it. Enter does the work: on a task it opens it in the details panel, and there `h`/`j`/`k`/`l` move to what you want to change and Enter edits it. The title is renamed in place (Enter saves, Esc cancels); the description and criteria open for editing (Tab switches section, Ctrl+S saves, Esc leaves and asks whether to save any changes); and on `+ Add` at the top of the Depends on or Blocking list, a checklist of tasks opens over the tasks panel, leaving out done and canceled tasks unless already linked: move with `j`/`k`, press `/` to search by ID or title (Enter keeps the search, Esc clears it), and press Enter (or click) to link or unlink a task. Linked tasks carry a bar in the box's color, violet for Depends on and coral for Blocking, the highlighted task flashes that color as you toggle it, and tasks that would close a loop are struck through with `↺`. Tab switches between Depends on and Blocking, and Esc closes it. Esc always backs out of whatever is open, a prompt, checklist, or edit, and otherwise returns to the tasks panel; `q` quits from anywhere you are not typing. Enter on a related task jumps to it.
+| Key | Action |
+| --- | --- |
+| `1`, `2`, `3` | Focus the tasks, details, or activity panel |
+| `n` | New task in Backlog |
+| `Enter` | Open a task, or edit what's under the cursor in details |
+| `E` | Edit the title, description, and criteria in your editor |
+| `p` then `1`-`4` | Set priority (1 is urgent) |
+| `s` then a letter | Change status |
+| `d` | Delete a task |
+| `/` | Search by ID or title |
+| `h` `j` `k` `l` | Move around the details panel |
+| `Esc` | Back out of whatever is open |
+| `q` | Quit |
 
-## Onboard a worker
+In the details panel, Enter on the title renames it in place. Enter on the description or criteria edits them: Tab switches between them, Ctrl+S saves, and Esc asks whether to save. Enter on `+ Add` under Depends on or Blocks opens a checklist of tasks to link. Tasks that would make a loop are struck through with `↺`. Enter on a linked task jumps to it. The mouse wheel scrolls whichever panel it's over.
+
+### Onboard a worker
 
 Put the line printed by `peg init` in the project's agent guide:
 
 > When asked to take a task from Peg, run `peg work` and follow the returned task brief.
 
-Launch a coding agent in that checkout and tell it **?Take one task from Peg.?** The command returns the task, acceptance criteria, review feedback, lease expiry, and commands for that assignment. Use `peg work --json` for structured output. An empty queue returns `null` in JSON mode.
+Then start a coding agent in that checkout and tell it "Take one task from Peg." It gets the task, its acceptance criteria, any review feedback, and the commands to renew, release, block, or submit it. `peg work --json` gives the same as JSON, and `null` when there's nothing to do.
 
-The worker implements the task in its workspace. It uses the printed submit command with its actual summary and checks, or the blocker command with the reason it needs help. It can renew before expiry or release the task for another worker. Submitting sends the change to human review. Git remains the mechanism for sharing the code.
+Submitting sends the work to review. Code still moves through Git as usual.
 
 ### Resume a session
 
-```powershell
+```bash
 peg work --session devbox-1
 ```
 
-Peg returns the same live assignment when called again for the same session and project. Use a distinct session for each concurrent worker. Peg picks the identity in this order:
+Calling it again with the same session gives back the same task. Use a different session for each worker running at once. Peg picks the identity in this order:
 
-1. `--session` or `PEG_WORK_SESSION`.
-2. `--agent` or `PEG_AGENT`.
-3. The coding session's `CODEX_THREAD_ID`, when present.
-4. A generated worker ID. Save the printed resume command in this case. A fresh invocation without an identity starts another worker.
+1. `--session` or `PEG_WORK_SESSION`
+2. `--agent` or `PEG_AGENT`
+3. `CODEX_THREAD_ID`, when present
+4. A generated worker ID. Save the printed resume command, since a fresh call starts a new worker.
 
-The printed action commands include the lease ID. If a lease expires or another worker takes over, the original submit command fails with a conflict. Use the lower-level `peg agent next --request-id ID` interface when a script manages its own claim retries.
+If a lease expires or another worker takes over, the old submit command fails with a conflict. Scripts that manage their own retries can use `peg agent next --request-id ID`.
 
-## Review a submission
+### Review a submission
 
-```powershell
+```bash
 peg task show WEB-1
 peg task approve WEB-1
 ```
 
-Use the planner's shell with `PEG_AGENT` unset. Inspect the submitted branch or worktree and the evidence against the acceptance criteria. To request changes, run `peg task return WEB-1 "Describe the missing behavior"`. The next claim includes that feedback. Approval marks the task done. The worker and reviewer exchange code through their usual Git workflow.
+Run these with `PEG_AGENT` unset. Check the submitted branch against the acceptance criteria. To ask for changes, run `peg task return WEB-1 "What's missing"` and the next worker to claim it sees that feedback. Approving marks the task done and unblocks anything waiting on it.
 
-## Connect a remote worker
+### Connect a remote worker
 
-On the planning machine, run `peg serve`. The worker can forward the loopback listener through SSH. Run these commands in separate terminals on the worker machine.
+Run `peg serve` on the planning machine. On the worker machine, forward it over SSH and point `peg work` at it, in separate terminals:
 
-```sh
+```bash
 ssh -N -L 18080:127.0.0.1:8080 planner@planning-host
 ```
 
-```sh
+```bash
 peg work --server 127.0.0.1:18080 --session devbox-2
 ```
 
-Run the worker from a checkout containing the committed `.peg.toml`. Set `PEG_SERVER` to the forwarded address if every `peg work` call uses the same listener. The brief includes remote commands for renewing, releasing, blocking, and submitting the task. SSH supplies authentication and encryption between machines.
+Run the worker from a checkout with the committed `.peg.toml`. Set `PEG_SERVER` to skip `--server` each time. SSH handles authentication and encryption.
 
-## Contributing
+## Configuration
 
-Use the [Rust commenting guide](docs/commenting.md) for module headers, item docs, and inline comments. The [CLI contributor guide](docs/cli-and-clap.md) traces a command from clap to the repository and explains how doc comments appear in help.
+| Variable | What it does |
+| --- | --- |
+| `PEG_DB` | Database path. Defaults to `~/.peg/peg.db` |
+| `PEG_PROJECT` | Default project prefix, so `14` means `WEB-14` |
+| `PEG_AGENT` | Name to claim and complete tasks as |
+| `PEG_WORK_SESSION` | Session for `peg work` to resume |
+| `PEG_SERVER` | Server address for remote workers |
+| `PEG_EDITOR` | Editor for `E`. Falls back to `$VISUAL`, `$EDITOR`, then `nvim`, `vim`, `nano`, `vi`, then Git's `core.editor` |
 
-Check rustdoc links in public and private modules after editing documentation.
+## Contribution
+
+Bug reports, ideas, and PRs are welcome. Read the [commenting guide](docs/commenting.md) for how comments are written, and the [CLI guide](docs/cli-and-clap.md) for how a command goes from clap to the database.
+
+After editing docs, check the rustdoc links:
 
 ```powershell
 $env:RUSTDOCFLAGS = '-D warnings'

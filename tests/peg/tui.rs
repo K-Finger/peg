@@ -272,7 +272,7 @@ fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
 // Details panel
 
 #[test]
-fn details_shows_the_title_beside_its_id_and_its_fields_under_it() {
+fn details_shows_the_title_and_its_fields_under_it() {
     let mut d = detail(row(24, BoardStatus::Ready));
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
@@ -283,7 +283,7 @@ fn details_shows_the_title_beside_its_id_and_its_fields_under_it() {
     assert_eq!(
         grid,
         [
-            "     #24   ACP event listener",
+            "   Title   ACP event listener",
             "  Status   Ready",
             "Priority   High",
             "Assignee   Unassigned",
@@ -384,8 +384,8 @@ fn details_wraps_the_title_and_the_description_as_the_editor_does() {
     let screen = render_details(&d, 30, 16);
     // 30 columns leave 26 inside the panel and 25 for text, one kept for the cursor past a
     // full line.
-    // The title wraps beside the ID, in the 15 columns after the labels and gutter.
-    assert_eq!(panel_text(&screen[1]), "      #1   Consume and", "{screen:#?}");
+    // The title wraps beside its label, in the 15 columns after the labels and gutter.
+    assert_eq!(panel_text(&screen[1]), "   Title   Consume and", "{screen:#?}");
     assert!(
         panel_text(&screen[2]).starts_with("           normalize"),
         "{screen:#?}"
@@ -644,7 +644,7 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     );
     assert_eq!(b.focus(), Focus::Details);
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("#2") && screen[5].contains("Canceled"), "{screen:#?}");
+    assert!(screen[4].contains("Task 2") && screen[5].contains("Canceled"), "{screen:#?}");
 }
 
 #[test]
@@ -1434,7 +1434,7 @@ fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
     // The details panel is 42 columns wide, leaving 38 inside it and 27 for the title after
     // the labels and gutter.
     let details = |y: usize| screen[y].split("││").nth(1).unwrap_or_default();
-    assert!(details(4).contains("#1"), "{screen:#?}");
+    assert!(details(4).contains("Title"), "{screen:#?}");
     assert!(details(4).contains("Task 1 with a much longer"), "{screen:#?}");
     assert!(details(5).contains("name that keeps going"), "{screen:#?}");
     assert_eq!(

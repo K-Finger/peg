@@ -311,14 +311,13 @@ impl TaskDetails {
         let (width, page) = (body.width, body.height as usize);
         let (lines, line, column) = match editing {
             Editing::Title(title) => {
-                let row = &detail.row;
-                let layout = title.layout(title_room(row, width), page);
-                let rows = title_grid(row, layout.rows, FOCUS);
+                let layout = title.layout(title_room(width), page);
+                let rows = title_grid(layout.rows, FOCUS);
                 let sections = shown_sections(detail, width);
                 let (lines, _) = assemble(detail, width, rows, sections);
                 // The title starts the panel, its text in the grid's value column.
                 let (line, column) = layout.cursor;
-                (lines, line, value_column(row) + column)
+                (lines, line, value_column() + column)
             }
             Editing::Text { boxes, focused } => {
                 let layouts = boxes.each_mut().map(|b| b.layout(text_room(width), page));
@@ -398,33 +397,33 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
 fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'static>> {
-    let row = &detail.row;
-    let rows = TextArea::new(&row.title)
-        .layout(title_room(row, width), 1)
+    let rows = TextArea::new(&detail.row.title)
+        .layout(title_room(width), 1)
         .rows;
-    title_grid(row, rows, Color::White)
+    title_grid(rows, Color::White)
 }
 
+/// Label of the title, right-aligned against the grid's gutter.
+const TITLE: &str = "Title";
 /// Labels of the fields under the title, right-aligned against the grid's gutter.
 const FIELDS: [&str; 3] = ["Status", "Priority", "Assignee"];
 /// Columns between a label and its value.
 const GUTTER: usize = 3;
 
-/// Returns the column where the grid's values start for `row`: past the widest label, or the
-/// task's ID, which labels the title, and the gutter.
-fn value_column(row: &TaskRow) -> usize {
+/// Returns the column where the grid's values start: past the widest label and the gutter.
+fn value_column() -> usize {
     let widest = FIELDS.iter().map(|label| label.width()).max().unwrap_or(0);
-    widest.max(row.label.width()) + GUTTER
+    widest.max(TITLE.width()) + GUTTER
 }
 
-/// Returns the columns the title wraps to beside the ID in a panel `width` columns wide.
-fn title_room(row: &TaskRow, width: u16) -> usize {
-    usize::from(width).saturating_sub(value_column(row)).max(1)
+/// Returns the columns the title wraps to beside its label in a panel `width` columns wide.
+fn title_room(width: u16) -> usize {
+    usize::from(width).saturating_sub(value_column()).max(1)
 }
 
-/// Draws a grid label right-aligned against the gutter for `row`, in `color`.
-fn grid_label(row: &TaskRow, label: &str, color: Color) -> [Span<'static>; 2] {
-    let width = value_column(row) - GUTTER;
+/// Draws a grid label right-aligned against the gutter, in `color`.
+fn grid_label(label: &str, color: Color) -> [Span<'static>; 2] {
+    let width = value_column() - GUTTER;
     [
         Span::raw(format!("{label:>width$}")).fg(color),
         Span::raw(" ".repeat(GUTTER)),
@@ -432,13 +431,13 @@ fn grid_label(row: &TaskRow, label: &str, color: Color) -> [Span<'static>; 2] {
 }
 
 /// Lays out the title's `rows` in the grid's value column, in bold `color`, the first beside
-/// the task's ID in its status color.
-fn title_grid(row: &TaskRow, rows: Vec<String>, color: Color) -> Vec<DetailLine<'static>> {
+/// its label.
+fn title_grid(rows: Vec<String>, color: Color) -> Vec<DetailLine<'static>> {
     rows.into_iter()
         .enumerate()
         .map(|(i, text)| {
-            let label = if i == 0 { row.label.as_str() } else { "" };
-            let mut spans = grid_label(row, label, status_color(row.status)).to_vec();
+            let label = if i == 0 { TITLE } else { "" };
+            let mut spans = grid_label(label, Color::Gray).to_vec();
             spans.push(Span::raw(text).fg(color).bold());
             DetailLine::Text(Line::from(spans), None)
         })
@@ -449,7 +448,7 @@ fn title_grid(row: &TaskRow, rows: Vec<String>, color: Color) -> Vec<DetailLine<
 /// wide, each label right-aligned against the gutter and each value in its color. Enter on
 /// the status or priority asks for a new one.
 fn field_lines(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine<'static>> {
-    let room = usize::from(width).saturating_sub(value_column(row));
+    let room = usize::from(width).saturating_sub(value_column());
     let assignee = match &row.assignee {
         Some(name) => Span::raw(abbreviate(name, room.min(NAME_WIDTH))),
         None => Span::raw("Unassigned").fg(Color::DarkGray),
@@ -469,7 +468,7 @@ fn field_lines(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine<
         .iter()
         .zip(values)
         .map(|(label, (value, field))| {
-            let mut spans = grid_label(row, label, Color::Gray).to_vec();
+            let mut spans = grid_label(label, Color::Gray).to_vec();
             spans.push(value);
             DetailLine::Text(Line::from(spans), field)
         })
