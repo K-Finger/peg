@@ -516,7 +516,7 @@ fn details_shows_its_move_keys_in_the_bottom_border_only_while_focused() {
     // The details panel's bottom border starts at column 58.
     let line = bottom(&mut b);
     let border: String = line.chars().skip(58).collect();
-    assert!(border.contains("h/j/k/l: move  Enter: edit"), "{line}");
+    assert!(border.ends_with("h/j/k/l: move  Enter: edit ╯"), "at the right: {line}");
 }
 
 #[test]

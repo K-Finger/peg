@@ -242,7 +242,7 @@ impl TaskList {
         let mut block = panel("[1]-Tasks", focused);
         if focused {
             let hint = if self.typing() { SEARCH_HINT } else { HINT };
-            block = block.title_bottom(Line::styled(hint, Style::new().fg(MUTED)));
+            block = block.title_bottom(Line::styled(hint, Style::new().fg(MUTED)).right_aligned());
         }
         let mut body = block.inner(area);
         frame.render_widget(block, area);

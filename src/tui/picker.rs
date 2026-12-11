@@ -251,7 +251,7 @@ impl Picker {
             .border_style(Style::new().fg(color))
             .padding(Padding::horizontal(1))
             .title(Line::from(format!(" {} {relation}… ", self.label)).fg(color).bold())
-            .title_bottom(Line::from(hint).fg(MUTED));
+            .title_bottom(Line::from(hint).fg(MUTED).right_aligned());
         let body = block.inner(area);
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);

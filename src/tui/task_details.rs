@@ -268,7 +268,7 @@ impl TaskDetails {
     ) {
         let mut block = panel("[2]-Task Details", focused);
         if focused {
-            block = block.title_bottom(Line::from(VIEW_HINT).fg(Color::DarkGray));
+            block = block.title_bottom(Line::from(VIEW_HINT).fg(Color::DarkGray).right_aligned());
         }
         let body = block.inner(area);
         frame.render_widget(block, area);
@@ -298,8 +298,8 @@ impl TaskDetails {
         editing: Editing,
         hint: &str,
     ) {
-        let block =
-            panel("[2]-Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
+        let hint = Line::from(hint).fg(Color::DarkGray).right_aligned();
+        let block = panel("[2]-Task Details", true).title_bottom(hint);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
