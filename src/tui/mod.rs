@@ -197,6 +197,8 @@ struct Link {
     key: String,
     /// Whether the picked tasks are the ones this task is blocking, rather than depends on.
     blocking: bool,
+    /// The panel focused before editing began, which Esc returns to.
+    return_to: Focus,
 }
 
 impl Link {
@@ -698,13 +700,14 @@ impl Board {
         self.link = Some(Link {
             key: row.key.clone(),
             blocking: false,
+            return_to: self.focus,
         });
         self.focus = Focus::Tasks;
     }
 
     /// Applies a key while editing links: motions move the tasks cursor, Enter or Space
     /// links or unlinks the task under it, Tab switches between depends on and blocking, and
-    /// Esc stops, returning to the edited task in the details panel.
+    /// Esc stops, returning to the edited task and the panel focused before editing began.
     fn handle_link_key(&mut self, key: KeyEvent) -> Option<Command> {
         let link = self.link.as_mut()?;
         let mut command = None;
@@ -714,7 +717,7 @@ impl Board {
             KeyCode::Esc => {
                 let link = self.link.take()?;
                 self.tasks.select(&link.key);
-                self.focus = Focus::Details;
+                self.focus = link.return_to;
             }
             code => {
                 if let Some(motion) = Motion::from_key(code) {

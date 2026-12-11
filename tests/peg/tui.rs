@@ -972,8 +972,18 @@ fn b_edits_what_the_task_depends_on_and_each_pick_links() {
     assert_eq!(press_code(&mut b, KeyCode::Char(' ')), link("#1", "#3"));
     assert_eq!(press_code(&mut b, KeyCode::Esc), None);
     assert_eq!(selected_key(&b), Some("#1"));
-    assert_eq!(b.focus(), Focus::Details);
+    assert_eq!(b.focus(), Focus::Tasks, "back to the panel editing started from");
     assert!(!b.should_quit(), "Esc ends editing rather than quitting");
+}
+
+#[test]
+fn esc_returns_to_the_details_panel_when_editing_started_there() {
+    let mut b = three_section_board();
+    press(&mut b, "2bjj");
+    assert_eq!(b.focus(), Focus::Tasks, "editing picks in the tasks panel");
+    press_code(&mut b, KeyCode::Esc);
+    assert_eq!(selected_key(&b), Some("#1"));
+    assert_eq!(b.focus(), Focus::Details);
 }
 
 #[test]
