@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
@@ -34,9 +34,20 @@ enum Field {
         text: TextArea,
     },
     Question {
-        hint: String,
+        /// The lines listing the answers, as drawn.
+        hint: Vec<Line<'static>>,
         answers: Vec<(char, Answer)>,
     },
+}
+
+/// [`Choice`] is one answer a menu question offers.
+struct Choice {
+    /// The key that picks it.
+    key: char,
+    name: &'static str,
+    /// Color of `name`, or `None` for the terminal's default.
+    color: Option<Color>,
+    answer: Answer,
 }
 
 /// [`Prompt`] owns the input and outcome of one interaction until the user answers it.
@@ -67,12 +78,18 @@ impl Prompt {
                 key: row.key.clone(),
                 edit: TaskEdit::Priority(priority),
             };
-            (key, priority_name(priority), Answer::Apply(command))
+            Choice {
+                key,
+                name: priority_name(priority),
+                color: None,
+                answer: Answer::Apply(command),
+            }
         });
         Self::choices(format!("Priority of {}", row.label), row.status, options)
     }
 
-    /// Asks for a status a person can set. Only claiming a task sets it to active.
+    /// Asks for a status a person can set, each named in the color of its section in the
+    /// tasks panel. Only claiming a task sets it to active.
     pub(super) fn status(row: &TaskRow) -> Self {
         let options = [
             ('b', "Backlog", TaskStatus::Backlog),
@@ -82,36 +99,41 @@ impl Prompt {
             ('d', "Done", TaskStatus::Done),
             ('x', "Canceled", TaskStatus::Canceled),
         ]
-        .map(|(key, label, status)| {
-            (
-                key,
-                label,
-                Answer::Move {
-                    key: row.key.clone(),
-                    status,
-                },
-            )
+        .map(|(key, name, status)| Choice {
+            key,
+            name,
+            color: Some(status_color(status.into())),
+            answer: Answer::Move {
+                key: row.key.clone(),
+                status,
+            },
         });
         Self::choices(format!("Move {}", row.label), row.status, options)
     }
 
-    /// Builds the visible menu and its accepted answers from the same options.
+    /// Builds the visible menu, one choice per line, and its accepted answers from the same
+    /// options.
     fn choices(
         label: String,
         status: BoardStatus,
-        options: impl IntoIterator<Item = (char, &'static str, Answer)>,
+        options: impl IntoIterator<Item = Choice>,
     ) -> Self {
-        let (lines, answers): (Vec<_>, _) = options
+        let (hint, answers) = options
             .into_iter()
-            .map(|(key, name, answer)| (format!("{key}  {name}"), (key, answer)))
+            .map(|choice| {
+                let name = Span::raw(choice.name);
+                let name = match choice.color {
+                    Some(color) => name.fg(color),
+                    None => name,
+                };
+                let line = Line::from(vec![Span::raw(format!("{}  ", choice.key)), name]);
+                (line, (choice.key, choice.answer))
+            })
             .unzip();
         Self {
             label,
             color: status_color(status),
-            field: Field::Question {
-                hint: lines.join("\n"),
-                answers,
-            },
+            field: Field::Question { hint, answers },
         }
     }
 
@@ -121,7 +143,7 @@ impl Prompt {
             label,
             color: Color::Red,
             field: Field::Question {
-                hint: "y: yes   n: no".into(),
+                hint: vec![Line::from("y: yes   n: no")],
                 answers: vec![('y', yes), ('n', Answer::Cancel)],
             },
         }
@@ -170,10 +192,10 @@ impl Prompt {
             );
         match &mut self.field {
             Field::Question { hint, .. } => {
-                let widest = hint.lines().map(str::width).max().unwrap_or(0);
+                let widest = hint.iter().map(Line::width).max().unwrap_or(0);
                 let width = widest.max(self.label.width() + 2) + 4;
-                let body = draw_box(frame, area, block, width, hint.lines().count());
-                frame.render_widget(Paragraph::new(hint.as_str()), body);
+                let body = draw_box(frame, area, block, width, hint.len());
+                frame.render_widget(Paragraph::new(hint.clone()), body);
             }
             Field::Title { text, .. } => {
                 let width = (u32::from(area.width) * u32::from(MODAL_PERCENT) / 100) as u16;

@@ -1181,6 +1181,27 @@ fn s_then_a_letter_moves_the_selected_task() {
 }
 
 #[test]
+fn status_prompt_colors_each_status_as_its_section_is() {
+    let mut b = three_section_board();
+    press(&mut b, "s");
+    let buffer = draw(100, 16, |f| b.draw(f));
+    let screen = lines(&buffer);
+    for (name, color) in [
+        ("Backlog", Color::Blue),
+        ("Ready", Color::Green),
+        ("Blocked", Color::Red),
+        ("Review", Color::Magenta),
+        ("Done", Color::DarkGray),
+        ("Canceled", Color::DarkGray),
+    ] {
+        let option = format!("  {name}");
+        let y = screen.iter().position(|l| l.contains(&option)).unwrap();
+        let x = char_column(&screen[y], &option) + 2;
+        assert_eq!(buffer[(x as u16, y as u16)].fg, color, "{name}");
+    }
+}
+
+#[test]
 fn open_move_prompt_keeps_its_target_and_checks_the_latest_lease() {
     let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     press(&mut b, "s");
