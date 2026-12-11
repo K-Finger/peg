@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::widgets::{
     FOCUS, NAME_WIDTH, SELECTED, abbreviate, panel, priority_name, render_rows, status_color,
-    status_label, truncate,
+    status_label,
 };
 use crate::task::model::Priority;
 
@@ -32,6 +32,8 @@ const BOX_BORDER: Color = Color::DarkGray;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Title,
+    Status,
+    Priority,
     Description,
     Criteria,
     DependsOn,
@@ -309,17 +311,14 @@ impl TaskDetails {
         let (width, page) = (body.width, body.height as usize);
         let (lines, line, column) = match editing {
             Editing::Title(title) => {
-                let layout = title.layout(box_room(width), page);
-                let rows = title_box(layout.rows, width, Some(FOCUS));
+                let row = &detail.row;
+                let layout = title.layout(title_room(row, width), page);
+                let rows = title_grid(row, layout.rows, FOCUS);
                 let boxes = shown_boxes(detail, width);
                 let (lines, _) = assemble(detail, width, rows, boxes);
-                // The title's text starts after the ID and status, a blank line, and the box's
-                // top border, and its border and padding come before the text.
-                (
-                    lines,
-                    TITLE_START + 1 + layout.cursor.0,
-                    2 + layout.cursor.1,
-                )
+                // The title starts the panel, its text in the grid's value column.
+                let (line, column) = layout.cursor;
+                (lines, line, value_column(row) + column)
             }
             Editing::Text { boxes, focused } => {
                 let layouts = boxes.each_mut().map(|b| b.layout(box_room(width), page));
@@ -401,22 +400,82 @@ fn build_lines(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'_>> {
 
 /// Wraps the title as renaming does, so starting to rename moves nothing.
 fn shown_title(detail: &TaskDetail, width: u16) -> Vec<DetailLine<'static>> {
-    let rows = TextArea::new(&detail.row.title)
-        .layout(box_room(width), 1)
+    let row = &detail.row;
+    let rows = TextArea::new(&row.title)
+        .layout(title_room(row, width), 1)
         .rows;
-    title_box(rows, width, None)
+    title_grid(row, rows, Color::White)
 }
 
-/// Boxes the title's rows in bold white so the title stands out from the text below it, the
-/// border in `color` or grey.
-fn title_box(rows: Vec<String>, width: u16, color: Option<Color>) -> Vec<DetailLine<'static>> {
-    boxed(
-        "Title",
-        rows,
-        width,
-        color,
-        Style::new().fg(Color::White).bold(),
-    )
+/// Labels of the fields under the title, right-aligned against the grid's gutter.
+const FIELDS: [&str; 3] = ["Status", "Priority", "Assignee"];
+/// Columns between a label and its value.
+const GUTTER: usize = 3;
+
+/// Returns the column where the grid's values start for `row`: past the widest label, or the
+/// task's ID, which labels the title, and the gutter.
+fn value_column(row: &TaskRow) -> usize {
+    let widest = FIELDS.iter().map(|label| label.width()).max().unwrap_or(0);
+    widest.max(row.label.width()) + GUTTER
+}
+
+/// Returns the columns the title wraps to beside the ID in a panel `width` columns wide.
+fn title_room(row: &TaskRow, width: u16) -> usize {
+    usize::from(width).saturating_sub(value_column(row)).max(1)
+}
+
+/// Draws a grid label right-aligned against the gutter for `row`, in `color`.
+fn grid_label(row: &TaskRow, label: &str, color: Color) -> [Span<'static>; 2] {
+    let width = value_column(row) - GUTTER;
+    [
+        Span::raw(format!("{label:>width$}")).fg(color),
+        Span::raw(" ".repeat(GUTTER)),
+    ]
+}
+
+/// Lays out the title's `rows` in the grid's value column, in bold `color`, the first beside
+/// the task's ID in its status color.
+fn title_grid(row: &TaskRow, rows: Vec<String>, color: Color) -> Vec<DetailLine<'static>> {
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let label = if i == 0 { row.label.as_str() } else { "" };
+            let mut spans = grid_label(row, label, status_color(row.status)).to_vec();
+            spans.push(Span::raw(text).fg(color).bold());
+            DetailLine::Text(Line::from(spans), None)
+        })
+        .collect()
+}
+
+/// Lays out the status, priority, and assignee under the title in a panel `width` columns
+/// wide, each label right-aligned against the gutter and each value in its color. Enter on
+/// the status or priority asks for a new one.
+fn field_lines(row: &TaskRow, priority: Priority, width: u16) -> Vec<DetailLine<'static>> {
+    let room = usize::from(width).saturating_sub(value_column(row));
+    let assignee = match &row.assignee {
+        Some(name) => Span::raw(abbreviate(name, room.min(NAME_WIDTH))),
+        None => Span::raw("Unassigned").fg(Color::DarkGray),
+    };
+    let values = [
+        (
+            Span::raw(status_label(row.status)).fg(status_color(row.status)),
+            Some(Field::Status),
+        ),
+        (
+            Span::raw(priority_name(priority)).fg(priority_color(priority)),
+            Some(Field::Priority),
+        ),
+        (assignee, None),
+    ];
+    FIELDS
+        .iter()
+        .zip(values)
+        .map(|(label, (value, field))| {
+            let mut spans = grid_label(row, label, Color::Gray).to_vec();
+            spans.push(value);
+            DetailLine::Text(Line::from(spans), field)
+        })
+        .collect()
 }
 
 /// Boxes the description and criteria as stored, an empty one saying `None` in grey so it
@@ -434,23 +493,17 @@ fn shown_boxes(detail: &TaskDetail, width: u16) -> [Vec<DetailLine<'static>>; 2]
     })
 }
 
-/// Index of the title box's top border: after the ID and status line and a blank line.
-const TITLE_START: usize = 2;
-
-/// Puts the ID, status, assignee, and priority over `title`, then the description box, the
-/// Dependencies section, and the criteria box, a blank line before each, skipping any that
-/// is empty. Returns the lines and the index of each box's top border.
+/// Puts `title` beside the task's ID and its status, priority, and assignee under it, then
+/// the description box, the Dependencies section, and the criteria box, a blank line before
+/// each, skipping any that is empty. Returns the lines and the index of each box's top border.
 fn assemble<'a>(
     detail: &'a TaskDetail,
     width: u16,
     title: Vec<DetailLine<'a>>,
     [description, criteria]: [Vec<DetailLine<'a>>; 2],
 ) -> (Vec<DetailLine<'a>>, [usize; 2]) {
-    let mut lines = vec![
-        top_line(&detail.row, detail.priority, width),
-        DetailLine::Decoration(Line::default()),
-    ];
-    lines.extend(tagged(title, Field::Title));
+    let mut lines = tagged(title, Field::Title);
+    lines.extend(field_lines(&detail.row, detail.priority, width));
     let mut starts = [0; 2];
     let sections = [
         (Some(0), tagged(description, Field::Description)),
@@ -527,49 +580,6 @@ fn boxed(
         "─".repeat(width.saturating_sub(2))
     )))));
     lines
-}
-
-/// Lays out the ID and status on the left, the priority centered, and the assignee on the
-/// right. When they do not fit, the priority drops the word "Priority", then the assignee is
-/// cut short, and only a panel too narrow for even that leaves the assignee out. The priority
-/// moves right of center rather than touch the status.
-fn top_line(row: &TaskRow, priority: Priority, width: u16) -> DetailLine<'static> {
-    let color = status_color(row.status);
-    let mut line = vec![
-        Span::raw(row.label.clone()).fg(color),
-        Span::raw(" "),
-        Span::raw(status_label(row.status)).fg(color),
-    ];
-    let width = width as usize;
-    let left: usize = line.iter().map(Span::width).sum();
-    let name = abbreviate(row.assignee.as_deref().unwrap_or("Unassigned"), NAME_WIDTH);
-    // Where a priority label `label_width` columns wide starts: centered, or a column past
-    // the status when centering would overlap it.
-    let start_of = |label_width: usize| (width.saturating_sub(label_width) / 2).max(left + 1);
-    let level = priority_name(priority);
-    let long = format!("{level} Priority");
-    let label = if start_of(long.width()) + long.width() + 1 + name.width() <= width {
-        long
-    } else {
-        truncate(level, width.saturating_sub(left + 1))
-    };
-    let start = start_of(label.width());
-    // The name keeps a column clear of the priority.
-    let name_room = width.saturating_sub(start + label.width() + 1);
-    line.push(Span::raw(" ".repeat(start.saturating_sub(left))));
-    line.push(Span::raw(label).fg(priority_color(priority)));
-    // Less room than a character and its `…` would name nobody.
-    if name_room >= 2 {
-        let name = abbreviate(&name, name_room);
-        let used: usize = line.iter().map(Span::width).sum();
-        line.push(Span::raw(" ".repeat(width.saturating_sub(used + name.width()))));
-        let name = Span::raw(name);
-        line.push(match row.assignee {
-            Some(_) => name,
-            None => name.fg(Color::DarkGray),
-        });
-    }
-    DetailLine::Text(Line::from(line), None)
 }
 
 /// Lays out the Dependencies section: what `detail` depends on beside the tasks it blocks,

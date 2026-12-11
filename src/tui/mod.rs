@@ -585,8 +585,9 @@ impl Board {
     }
 
     /// Opens what is under the details cursor: Enter on a related task jumps to it; on the
-    /// title, description, or criteria it edits them in place; and on a dependency list's
-    /// `+ Add` it opens the picker for that list.
+    /// title, description, or criteria it edits them in place; on the status or priority it
+    /// asks for a new one; and on a dependency list's `+ Add` it opens the picker for that
+    /// list.
     fn open_here(&mut self) {
         let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
         if let Some(key) = target {
@@ -595,6 +596,8 @@ impl Board {
         }
         match self.field_here() {
             Some(Field::Title) => self.open_rename(),
+            Some(Field::Status) => self.input = self.tasks.selected().map(Prompt::status),
+            Some(Field::Priority) => self.input = self.tasks.selected().map(Prompt::priority),
             Some(Field::Description) => self.open_text_edit(0),
             Some(Field::Criteria) => self.open_text_edit(1),
             Some(Field::DependsOn) => self.open_link(false),

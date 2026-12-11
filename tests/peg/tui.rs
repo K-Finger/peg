@@ -103,11 +103,6 @@ fn inner(line: &str) -> &str {
     line.trim_matches('│').trim()
 }
 
-/// Text of a line inside a box in the details panel, without either border.
-fn in_box(line: &str) -> &str {
-    inner(inner(line))
-}
-
 /// Character (not byte) offset of `text` in `line`, since borders and cues are multibyte.
 fn char_column(line: &str, text: &str) -> usize {
     line[..line.find(text).unwrap()].chars().count()
@@ -277,34 +272,32 @@ fn select_expands_a_collapsed_section_and_rejects_unknown_ids() {
 // Details panel
 
 #[test]
-fn details_header_puts_id_and_status_left_priority_centered_and_assignee_right_over_title() {
+fn details_shows_the_title_beside_its_id_and_its_fields_under_it() {
     let mut d = detail(row(24, BoardStatus::Ready));
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
     let screen = render_details(&d, 50, 8);
     assert!(screen[0].contains("[2]-Task Details"));
-    // 50 columns leave 46 inside; the 13-column priority starts at (46 - 13) / 2.
+    // The labels right-align against a gutter of three, the values starting in one column.
+    let grid: Vec<&str> = screen[1..5].iter().map(|l| panel_text(l)).collect();
     assert_eq!(
-        inner(&screen[1]),
-        "#24 Ready       High Priority       Unassigned"
+        grid,
+        [
+            "     #24   ACP event listener",
+            "  Status   Ready",
+            "Priority   High",
+            "Assignee   Unassigned",
+        ],
+        "{screen:#?}"
     );
-    // A blank line, then the title in a box of its own.
-    assert_eq!(inner(&screen[2]), "", "{screen:#?}");
-    assert!(inner(&screen[3]).starts_with("╭ Title ─"), "{screen:#?}");
-    assert_eq!(in_box(&screen[4]), "ACP event listener", "{screen:#?}");
-    assert!(inner(&screen[5]).starts_with("╰─"), "{screen:#?}");
 }
 
 #[test]
-fn details_right_aligns_the_assignee_name() {
+fn details_names_the_assignee() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude@devbox".into());
     let screen = render_details(&d, 50, 6);
-    // Centering would overlap the status, so the priority starts a column past it.
-    assert_eq!(
-        inner(&screen[1]),
-        "#8 In Progress Medium Priority   claude@devbox"
-    );
+    assert_eq!(panel_text(&screen[4]), "Assignee   claude@devbox", "{screen:#?}");
 }
 
 #[test]
@@ -312,10 +305,7 @@ fn long_worker_names_keep_their_last_three_columns_within_sixteen() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("worker-1432687349".into());
     let screen = render_details(&d, 60, 6);
-    assert!(
-        inner(&screen[1]).ends_with("Medium Priority     worker-14326…349"),
-        "{screen:#?}"
-    );
+    assert_eq!(panel_text(&screen[4]), "Assignee   worker-14326…349", "{screen:#?}");
 
     let mut list = TaskList::new(vec![d.row]);
     let screen = render_list(&mut list, 60, 4);
@@ -327,29 +317,17 @@ fn long_worker_names_keep_their_last_three_columns_within_sixteen() {
 }
 
 #[test]
-fn details_shortens_the_priority_then_cuts_a_long_assignee_to_fit() {
+fn details_cuts_a_long_assignee_to_the_room_left() {
     let mut d = detail(row(8, BoardStatus::Active));
     d.row.assignee = Some("claude-opus@a-very-long-hostname".into());
-    // 40 columns leave 36 inside: "#8 In Progress" takes 14, a space 1, "Medium" 6, the
-    // gap after it 1, which leaves the name 14, its last three columns kept after the `…`.
-    let screen = render_details(&d, 40, 6);
-    assert_eq!(
-        inner(&screen[1]),
-        "#8 In Progress Medium claude-opu…ame",
-        "{screen:#?}"
-    );
-
-    d.row.assignee = Some("codex".into());
-    let screen = render_details(&d, 40, 6);
-    assert_eq!(inner(&screen[1]), "#8 In Progress Medium Priority codex");
-
-    // Too narrow for any of the name, the priority alone stays.
+    // 26 columns leave 22 inside and 11 after the labels and gutter, its last three columns
+    // kept after the `…`.
     let screen = render_details(&d, 26, 6);
-    assert_eq!(inner(&screen[1]), "#8 In Progress Medium");
+    assert_eq!(panel_text(&screen[4]), "Assignee   claude-…ame", "{screen:#?}");
 }
 
 #[test]
-fn details_colors_priority_by_level() {
+fn details_colors_the_status_and_priority() {
     let cases = [
         (Priority::Low, Color::DarkGray),
         (Priority::Medium, Color::Yellow),
@@ -362,9 +340,24 @@ fn details_colors_priority_by_level() {
         let mut panel = TaskDetails::new();
         panel.show(Some(&d));
         let buffer = draw(40, 6, |f| panel.render(f, f.area(), Some(&d), true));
-        let x = char_column(&lines(&buffer)[1], "Priority") as u16;
-        assert_eq!(buffer[(x, 1)].fg, color, "{priority:?}");
+        // Values start after the border, padding, eight label columns, and the gutter.
+        assert_eq!(buffer[(13, 2)].fg, Color::Green, "the status is Ready's green");
+        assert_eq!(buffer[(13, 3)].fg, color, "{priority:?}");
     }
+}
+
+#[test]
+fn enter_on_the_status_or_priority_asks_for_a_new_one() {
+    let mut b = three_section_board();
+    press(&mut b, "2gj");
+    press_enter(&mut b);
+    let screen = render_board(&mut b, 100, 12).join("\n");
+    assert!(screen.contains("Move #1"), "{screen}");
+    press_code(&mut b, KeyCode::Esc);
+    press(&mut b, "j");
+    press_enter(&mut b);
+    let screen = render_board(&mut b, 100, 12).join("\n");
+    assert!(screen.contains("Priority of #1"), "{screen}");
 }
 
 #[test]
@@ -634,9 +627,9 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     one.dependencies = vec![row(2, BoardStatus::Canceled)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
-    // The cursor visits the top line, the title, the empty description, and `+ Add`,
-    // skipping blank lines, borders, and the lists' headings; the dependency's row is next.
-    press(&mut b, "2jjjj");
+    // The cursor visits the title, status, priority, assignee, empty description, and
+    // `+ Add`, skipping blank lines and borders; the dependency's row is next.
+    press(&mut b, "2jjjjjj");
     press_enter(&mut b);
     assert_eq!(
         selected_key(&b),
@@ -645,7 +638,7 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     );
     assert_eq!(b.focus(), Focus::Details);
     let screen = render_board(&mut b, 100, 12);
-    assert!(screen[4].contains("#2 Canceled"), "{}", screen[4]);
+    assert!(screen[4].contains("#2") && screen[5].contains("Canceled"), "{screen:#?}");
 }
 
 #[test]
@@ -656,7 +649,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
     let mut b = Board::new(std::iter::once(one).chain(others).collect());
     render_board(&mut b, 100, 24);
-    // After the top line, title, description, and `+ Add` come #2 and #3, #4 beside #2.
+    // After the title, fields, description, and `+ Add` come #2 and #3, #4 beside #2.
     let cell_bg = |b: &mut Board, label: &str| {
         let buffer = draw(100, 24, |f| b.draw(f));
         let screen = lines(&buffer);
@@ -667,7 +660,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
         let x = char_column(&screen[y], label) as u16;
         buffer[(x, y as u16)].bg
     };
-    press(&mut b, "2jjjj");
+    press(&mut b, "2jjjjjj");
     assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
@@ -722,7 +715,7 @@ fn enter_in_details_edits_the_field_under_the_cursor() {
 fn update_keeps_the_selected_task_and_details_cursor() {
     let mut b = board(vec![row(1, BoardStatus::Ready), row(2, BoardStatus::Ready)]);
     render_board(&mut b, 100, 12);
-    // Select #2, focus details, and move its cursor to the title line.
+    // Select #2, focus details, and move its cursor from the title to the status line.
     press(&mut b, "jj2j");
     // #2 starts and moves to the top section; #3 appears above it.
     b.update(vec![
@@ -732,12 +725,12 @@ fn update_keeps_the_selected_task_and_details_cursor() {
     ]);
     assert_eq!(selected_key(&b), Some("#2"));
     // The details panel starts at column 58 under the 3-row header; its text starts after
-    // border and padding, and the title after the top line, a blank, and its box's border.
+    // border and padding, the status line right under the title.
     let buffer = draw(100, 12, |f| b.draw(f));
     let highlighted: Vec<u16> = (4..11)
         .filter(|&y| buffer[(60, y)].bg == Color::Indexed(24))
         .collect();
-    assert_eq!(highlighted, [7], "title line keeps the cursor");
+    assert_eq!(highlighted, [5], "the status line keeps the cursor");
 }
 
 #[test]
@@ -1375,23 +1368,23 @@ fn enter_on_a_section_header_folds_it_and_e_types_into_a_rename() {
 }
 
 /// Starts renaming the selected task as a person does: into the details panel, up to its
-/// top, down to its title, and Enter.
+/// title at the top, and Enter.
 fn start_rename(b: &mut Board) {
-    press(b, "2gj");
+    press(b, "2g");
     press_enter(b);
 }
 
 /// Starts editing the selected task's description and criteria from the description's first
-/// line, below the title.
+/// line, below the title, status, priority, and assignee.
 fn start_text_edit(b: &mut Board) {
-    press(b, "2gjj");
+    press(b, "2gjjjj");
     press_enter(b);
 }
 
-/// Starts picking what the selected task depends on from its list's `+ Add`, below the title
-/// and description, for a task whose description takes one line.
+/// Starts picking what the selected task depends on from its list's `+ Add`, below the title,
+/// fields, and description, for a task whose title and description take one line each.
 fn start_depends_on(b: &mut Board) {
-    press(b, "2gjjj");
+    press(b, "2gjjjjj");
     press_enter(b);
 }
 
@@ -1432,15 +1425,12 @@ fn rename_wraps_a_long_title_onto_more_lines_as_it_grows() {
     start_rename(&mut b);
     press(&mut b, " with a much longer name that keeps going");
     let screen = render_board(&mut b, 100, 12);
-    // The details panel is 42 columns wide, leaving 38 inside it and 34 in the title's box.
+    // The details panel is 42 columns wide, leaving 38 inside it and 27 for the title after
+    // the labels and gutter.
     let details = |y: usize| screen[y].split("││").nth(1).unwrap_or_default();
     assert!(details(4).contains("#1"), "{screen:#?}");
-    assert_eq!(
-        in_box(details(7)),
-        "Task 1 with a much longer name",
-        "{screen:#?}"
-    );
-    assert_eq!(in_box(details(8)), "that keeps going", "{screen:#?}");
+    assert!(details(4).contains("Task 1 with a much longer"), "{screen:#?}");
+    assert!(details(5).contains("name that keeps going"), "{screen:#?}");
     assert_eq!(
         press_enter(&mut b),
         edit(
@@ -1485,7 +1475,7 @@ fn rename_keeps_editing_on_blank_text_and_esc_cancels() {
     assert!(!b.should_quit());
     let screen = render_board(&mut b, 100, 12);
     assert!(!renaming(&screen), "{screen:#?}");
-    assert!(screen[5].contains("Task 1"), "{screen:#?}");
+    assert!(screen[4].contains("Task 1"), "{screen:#?}");
 }
 
 #[test]
@@ -1767,7 +1757,7 @@ fn the_wheel_scrolls_the_details_panel_to_its_last_line() {
     let rows = details_rows(&render_board(&mut b, 100, 12));
     assert!(rows.last().is_some_and(|r| r.contains('╰')), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains("Acceptance Criteria")), "{rows:#?}");
-    assert!(!rows.iter().any(|r| r.contains("#1 Ready")), "{rows:#?}");
+    assert!(!rows.iter().any(|r| r.contains("Task 1")), "{rows:#?}");
 }
 
 #[test]
@@ -1780,7 +1770,7 @@ fn motion_keys_move_the_details_cursor_again_after_the_wheel() {
     render_board(&mut b, 100, 12);
     press(&mut b, "2g");
     let rows = details_rows(&render_board(&mut b, 100, 12));
-    assert!(rows[0].contains("#1 Ready"), "g returns to the top: {rows:#?}");
+    assert!(rows[0].contains("Task 1"), "g returns to the top: {rows:#?}");
 }
 
 /// A board whose only task has a 20-line description, longer than a 12-row board's details
@@ -2006,7 +1996,7 @@ fn q_types_into_the_task_search() {
 #[test]
 fn q_quits_from_anywhere_but_typing() {
     // From the details panel, the picker, and a yes-or-no question.
-    for keys in ["2", "2gjjj\n", "jjd"] {
+    for keys in ["2", "2gjjjjj\n", "jjd"] {
         let mut b = picker_board();
         for c in keys.chars() {
             match c {
