@@ -12,14 +12,15 @@ use super::widgets::panel;
 /// Rows the header takes: the hint line between its borders.
 pub const HEIGHT: u16 = 3;
 /// The keys the hints list, each with what it does.
-const KEYS: [(&str, &str); 7] = [
-    ("n: ", "new"),
+const KEYS: [(&str, &str); 8] = [
+    ("n: ", "new task"),
     ("Enter: ", "edit"),
     ("E: ", "editor"),
     ("p: ", "priority"),
     ("s: ", "status"),
     ("d: ", "delete"),
     ("<1..3>: ", "windows"),
+    ("q: ", "quit"),
 ];
 /// Color of the key in a hint.
 const KEY: Color = Color::Indexed(33);

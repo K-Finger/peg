@@ -44,8 +44,7 @@ enum DetailLine<'a> {
     /// A line the cursor rests on, and the field it shows, if any.
     Text(Line<'static>, Option<Field>),
     /// A row of the Dependencies section: each list's cell, what it holds, and the list's
-    /// width, what the task depends on first. The cursor rests on each task, and on the `None`
-    /// of an empty list.
+    /// width, what the task depends on first. The cursor rests on each task and `+ Add`.
     Task {
         cells: [Line<'static>; 2],
         slots: [Slot<'a>; 2],
@@ -229,24 +228,30 @@ impl TaskDetails {
 
     /// Returns the key of the task in `detail`'s dependency lists at `position`, if any.
     pub fn dependency_task_at(&self, detail: &TaskDetail, position: Position) -> Option<String> {
-        let (side, tasks) = self.dependency_at(detail, position)?;
-        tasks[usize::from(side)].map(|row| row.key.clone())
+        let (side, slots) = self.dependency_at(detail, position)?;
+        slots[usize::from(side)].task().map(|row| row.key.clone())
     }
 
-    /// Returns which list `position` is over, `true` for blocking, and the tasks its row
-    /// names, or `None` off the Dependencies section.
+    /// Returns which list's `+ Add` is at `position`, `true` for blocking, if any.
+    pub fn dependency_add_at(&self, detail: &TaskDetail, position: Position) -> Option<bool> {
+        let (side, slots) = self.dependency_at(detail, position)?;
+        matches!(slots[usize::from(side)], Slot::Add).then_some(side)
+    }
+
+    /// Returns which list `position` is over, `true` for blocking, and what its row holds,
+    /// or `None` off the Dependencies section.
     fn dependency_at<'a>(
         &self,
         detail: &'a TaskDetail,
         position: Position,
-    ) -> Option<(bool, [Option<&'a TaskRow>; 2])> {
+    ) -> Option<(bool, [Slot<'a>; 2])> {
         if !self.body.contains(position) {
             return None;
         }
         let index = self.state.offset() + usize::from(position.y - self.body.y);
         let tasks = match self.lines(detail).get(index)? {
-            DetailLine::Task { slots, .. } => slots.map(Slot::task),
-            DetailLine::Dependency(_) => [None, None],
+            DetailLine::Task { slots, .. } => *slots,
+            DetailLine::Dependency(_) => [Slot::Blank; 2],
             _ => return None,
         };
         Some((position.x >= self.body.x + self.body.width / 2, tasks))

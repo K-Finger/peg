@@ -518,17 +518,22 @@ fn details_shows_its_move_keys_in_the_bottom_border_only_while_focused() {
 }
 
 #[test]
-fn details_says_none_under_an_empty_dependency_list() {
+fn each_dependency_list_ends_with_add_even_when_empty() {
     let mut d = detail(row(1, BoardStatus::Ready));
     d.blocking = vec![row(2, BoardStatus::Blocked)];
-    let screen = render_details(&d, 60, 18);
+    let screen = render_details(&d, 60, 24);
     let top = screen
         .iter()
         .position(|l| l.contains("Depends on"))
         .unwrap_or_else(|| panic!("{screen:#?}"));
     assert_eq!(
         panel_text(&screen[top + 1]),
-        "None                         #2    Task 2",
+        "                             #2    Task 2",
+        "{screen:#?}"
+    );
+    assert_eq!(
+        panel_text(&screen[top + 2]),
+        "+ Add                        + Add",
         "{screen:#?}"
     );
 }
@@ -632,9 +637,9 @@ fn enter_on_a_dependency_row_jumps_to_that_task() {
     one.dependencies = vec![row(2, BoardStatus::Canceled)];
     let mut b = Board::new(vec![one, detail(row(2, BoardStatus::Canceled))]);
     render_board(&mut b, 100, 12);
-    // The cursor visits the top line, the title, the empty description, and the lists'
-    // headings, skipping blank lines and borders; the dependency's row comes next.
-    press(&mut b, "2jjjj");
+    // The cursor visits the top line, the title, and the empty description, skipping blank
+    // lines, borders, and the lists' headings; the dependency's row comes next.
+    press(&mut b, "2jjj");
     press_enter(&mut b);
     assert_eq!(
         selected_key(&b),
@@ -654,7 +659,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
     let others = (2..=4).map(|n| detail(row(n, BoardStatus::Ready)));
     let mut b = Board::new(std::iter::once(one).chain(others).collect());
     render_board(&mut b, 100, 24);
-    // After the top line, title, description, and headings come #2 and #3, #4 beside #2.
+    // After the top line, title, and description come #2 and #3, #4 beside #2.
     let cell_bg = |b: &mut Board, label: &str| {
         let buffer = draw(100, 24, |f| b.draw(f));
         let screen = lines(&buffer);
@@ -665,7 +670,7 @@ fn the_details_cursor_moves_over_the_dependency_lists_as_a_grid() {
         let x = char_column(&screen[y], label) as u16;
         buffer[(x, y as u16)].bg
     };
-    press(&mut b, "2jjjj");
+    press(&mut b, "2jjj");
     assert_eq!(cell_bg(&mut b, "#2 "), Color::Indexed(24));
     press(&mut b, "j");
     assert_eq!(cell_bg(&mut b, "#3 "), Color::Indexed(24));
@@ -772,7 +777,17 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
-    let hints = "n: new   Enter: edit   E: editor   p: priority   s: status   d: delete   <1..3>: windows";
+    let hints = [
+        "n: new task",
+        "Enter: edit",
+        "E: editor",
+        "p: priority",
+        "s: status",
+        "d: delete",
+        "<1..3>: windows",
+        "q: quit",
+    ]
+    .join("  ");
     assert_eq!(inner(&screen[1]), hints, "{screen:#?}");
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
     let narrow = render_board(&mut b, 80, 12);
@@ -1330,10 +1345,10 @@ fn start_text_edit(b: &mut Board) {
     press_enter(b);
 }
 
-/// Starts picking what the selected task depends on from its list's heading, below the title
-/// and description, for a task whose description takes one line.
+/// Starts picking what the selected task depends on from its list's `+ Add`, the line above
+/// the criteria, which end the details panel.
 fn start_depends_on(b: &mut Board) {
-    press(b, "2gjjj");
+    press(b, "2Gk");
     press_enter(b);
 }
 
@@ -1904,9 +1919,13 @@ fn three_does_nothing_while_the_activity_panel_is_hidden() {
 }
 
 #[test]
-fn q_quits() {
+fn q_quits_and_esc_only_returns_to_the_tasks_panel() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
-    assert!(!b.should_quit());
+    press(&mut b, "2");
+    press_code(&mut b, KeyCode::Esc);
+    assert_eq!(b.focus(), Focus::Tasks);
+    press_code(&mut b, KeyCode::Esc);
+    assert!(!b.should_quit(), "Esc never quits");
     press(&mut b, "q");
     assert!(b.should_quit());
 }

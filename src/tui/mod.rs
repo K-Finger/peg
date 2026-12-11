@@ -453,8 +453,9 @@ impl Board {
             .render_editing(frame, area, detail, editing, hint);
     }
 
-    /// Applies one key press and returns the change it asks for, if any. An open prompt takes
-    /// every key. Otherwise `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
+    /// Applies one key press and returns the change it asks for, if any. An open prompt,
+    /// picker, or edit takes every key, and Esc closes it. Otherwise `q` quits, Esc returns to
+    /// the tasks panel, `1`/`2`/`3` switch focus, `3` only while the Activity panel shows,
     /// motions move the focused panel's cursor or scroll the Activity panel. In the tasks
     /// panel Enter opens the task under the cursor in the details panel, Enter or `za` on a
     /// header folds its section, and `d` asks to delete the task under the cursor. The details
@@ -489,7 +490,8 @@ impl Board {
         }
         let chord = self.pending.take();
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Esc => self.focus = Focus::Tasks,
             KeyCode::Char('1') => self.focus = Focus::Tasks,
             KeyCode::Char('2') => self.focus = Focus::Details,
             KeyCode::Char('3') if self.shows(Focus::Activity) => self.focus = Focus::Activity,
@@ -556,7 +558,7 @@ impl Board {
 
     /// Opens what is under the details cursor: Enter on a related task jumps to it; on the
     /// title, description, or criteria it edits them in place; and on a dependency list's
-    /// heading or `None` it starts picking tasks for that list.
+    /// `+ Add` it opens the picker for that list.
     fn open_here(&mut self) {
         let target = find_detail(&self.data, &self.tasks).and_then(|d| self.details.target(d));
         if let Some(key) = target {
@@ -714,8 +716,8 @@ impl Board {
     }
 
     /// Clicks at `pointer`. An open picker takes the click, toggling the task under it. A task
-    /// row takes the tasks cursor, and a task in either of the details panel's dependency
-    /// lists is jumped to.
+    /// row takes the tasks cursor, a task in either of the details panel's dependency lists is
+    /// jumped to, and either list's `+ Add` opens the picker for it.
     fn click(&mut self, pointer: Position) -> Option<Command> {
         if self.input.is_some() || self.editing.is_some() {
             return None;
@@ -730,8 +732,13 @@ impl Board {
         } else {
             let detail = find_detail(&self.data, &self.tasks);
             let task = detail.and_then(|d| self.details.dependency_task_at(d, pointer));
-            if let Some(key) = task {
-                self.tasks.select(&key);
+            let add = detail.and_then(|d| self.details.dependency_add_at(d, pointer));
+            match (task, add) {
+                (Some(key), _) => {
+                    self.tasks.select(&key);
+                }
+                (None, Some(blocking)) => self.open_link(blocking),
+                (None, None) => {}
             }
         }
         self.sync_details();
