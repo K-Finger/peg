@@ -243,7 +243,7 @@ impl Board {
         self.sync_details();
     }
 
-    /// Replaces the events the Activity panel lists, newest first.
+    /// Replaces the events the Activity panel lists, oldest first.
     pub fn set_activity(&mut self, entries: Vec<ActivityEntry>) {
         self.activity.set_entries(entries);
     }

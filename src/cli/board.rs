@@ -205,8 +205,10 @@ fn load(db: DbContext, project: &Project) -> error::Result<BoardData> {
             .unwrap_or_else(|| row(task, Vec::new()))
     };
 
+    // The repository returns the newest first; the panel lists them as a log, oldest first.
     let activity = events
         .into_iter()
+        .rev()
         .map(|event| {
             let task = event
                 .task_id

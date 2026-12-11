@@ -1,6 +1,6 @@
 //! `activity.rs` is the Activity panel under the `[1]` Tasks panel. [`Activity`] lists the
-//! project's latest events one per line, newest first, and scrolls with the mouse wheel or,
-//! once `3` focuses it, the motion keys.
+//! project's latest events one per line, newest at the bottom like a log, and scrolls with the
+//! mouse wheel or, once `3` focuses it, the motion keys.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -16,9 +16,11 @@ use crate::time::format_utc;
 /// [`Activity`] is the Activity panel's events and scroll position.
 #[derive(Default)]
 pub struct Activity {
+    /// The events, oldest first.
     entries: Vec<ActivityEntry>,
-    /// Index of the first entry shown.
-    offset: usize,
+    /// Entries hidden below the last one shown. Zero keeps the newest in view as events
+    /// arrive.
+    back: usize,
     /// Entries the panel showed at its last render, which bounds scrolling.
     page: usize,
 }
@@ -29,7 +31,7 @@ impl Activity {
         Self::default()
     }
 
-    /// Replaces the listed events, keeping the scroll position.
+    /// Replaces the listed events, oldest first, keeping the scroll position from the bottom.
     pub fn set_entries(&mut self, entries: Vec<ActivityEntry>) {
         self.entries = entries;
     }
@@ -39,15 +41,21 @@ impl Activity {
         self.entries.is_empty()
     }
 
-    /// Scrolls one line, or to either end, stopping once the last entry is in view.
+    /// Scrolls one line toward newer or older events, or to either end, stopping once the
+    /// oldest or newest is in view.
     pub fn scroll(&mut self, motion: Motion) {
-        let last = self.entries.len().saturating_sub(self.page);
-        self.offset = match motion {
-            Motion::Next => (self.offset + 1).min(last),
-            Motion::Previous => self.offset.saturating_sub(1),
-            Motion::First => 0,
-            Motion::Last => last,
+        let oldest = self.most_back();
+        self.back = match motion {
+            Motion::Next => self.back.saturating_sub(1),
+            Motion::Previous => (self.back + 1).min(oldest),
+            Motion::First => oldest,
+            Motion::Last => 0,
         };
+    }
+
+    /// Returns the farthest `back` can go: far enough to show the oldest entry at the top.
+    fn most_back(&self) -> usize {
+        self.entries.len().saturating_sub(self.page)
     }
 
     /// Draws the visible entries into `area`, the border in the focus color while `focused`.
@@ -57,13 +65,12 @@ impl Activity {
         frame.render_widget(block, area);
         self.page = usize::from(body.height);
         // A reload can shorten the list below the scroll position.
-        self.offset = self
-            .offset
-            .min(self.entries.len().saturating_sub(self.page));
+        self.back = self.back.min(self.most_back());
+        let start = self.most_back() - self.back;
         let lines: Vec<Line> = self
             .entries
             .iter()
-            .skip(self.offset)
+            .skip(start)
             .take(self.page)
             .map(|entry| entry_line(entry, body.width))
             .collect();

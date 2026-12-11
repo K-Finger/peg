@@ -1524,10 +1524,9 @@ fn the_wheel_moves_the_text_cursor_while_editing_and_does_nothing_under_a_prompt
     );
 }
 
-/// `count` events by `codex` on #1, newest first, numbered down from `count`.
+/// `count` events by `codex` on #1, oldest first, numbered up from one.
 fn activity(count: usize) -> Vec<ActivityEntry> {
     (1..=count)
-        .rev()
         .map(|n| ActivityEntry {
             // 2023-11-14 22:13 UTC, a minute apart.
             at: 1_700_000_000 + 60 * n as i64,
@@ -1554,8 +1553,9 @@ fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height(
     assert!(screen[17].starts_with("╭[3]-Activity"), "{screen:#?}");
     let tasks_end = screen[16].chars().position(|c| c == '╯');
     assert_eq!(screen[17].chars().position(|c| c == '╮'), tasks_end);
-    assert_eq!(left_inner(&screen[18]), "22:15 codex #1 event 2");
-    assert_eq!(left_inner(&screen[19]), "22:14 codex #1 event 1");
+    // Oldest first, so the newest event is the last line.
+    assert_eq!(left_inner(&screen[18]), "22:14 codex #1 event 1");
+    assert_eq!(left_inner(&screen[19]), "22:15 codex #1 event 2");
     // The details panel still runs from under the header to the bottom.
     assert!(screen[3].contains("╭[2]-Task Details"), "{screen:#?}");
     assert!(screen[23].ends_with('╯'), "{screen:#?}");
@@ -1573,18 +1573,30 @@ fn activity_panel_hides_when_empty_or_short_of_room() {
 }
 
 #[test]
-fn the_wheel_over_the_activity_panel_scrolls_it_to_the_oldest_event() {
+fn activity_panel_keeps_the_newest_event_in_view_as_events_arrive() {
     let mut b = three_section_board();
     b.set_activity(activity(8));
     render_board(&mut b, 100, 24);
-    // The panel shows five of the eight events, so three turns reach the oldest and a
-    // fourth stays there.
+    b.set_activity(activity(9));
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[22]), "22:22 codex #1 event 9");
+}
+
+#[test]
+fn the_wheel_over_the_activity_panel_scrolls_it_to_the_oldest_event() {
+    let mut b = three_section_board();
+    b.set_activity(activity(8));
+    // The panel shows five of the eight events, starting at the newest.
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[18]), "22:17 codex #1 event 4");
+    assert_eq!(left_inner(&screen[22]), "22:21 codex #1 event 8");
+    // Three turns up reach the oldest, and a fourth stays there.
     for _ in 0..4 {
-        wheel(&mut b, true, 10, 20);
+        wheel(&mut b, false, 10, 20);
     }
     let screen = render_board(&mut b, 100, 24);
-    assert_eq!(left_inner(&screen[18]), "22:18 codex #1 event 5");
-    assert_eq!(left_inner(&screen[22]), "22:14 codex #1 event 1");
+    assert_eq!(left_inner(&screen[18]), "22:14 codex #1 event 1");
+    assert_eq!(left_inner(&screen[22]), "22:18 codex #1 event 5");
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
 }
 
@@ -1599,12 +1611,15 @@ fn three_focuses_the_activity_panel_and_motions_then_scroll_it() {
     assert_eq!(buffer[(0, 17)].fg, Color::Indexed(208), "its border takes focus");
     assert_ne!(buffer[(0, 3)].fg, Color::Indexed(208), "the tasks border lets go");
 
+    press(&mut b, "g");
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[18]), "22:14 codex #1 event 1");
+    press(&mut b, "j");
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[22]), "22:19 codex #1 event 6");
     press(&mut b, "G");
     let screen = render_board(&mut b, 100, 24);
-    assert_eq!(left_inner(&screen[22]), "22:14 codex #1 event 1");
-    press(&mut b, "k");
-    let screen = render_board(&mut b, 100, 24);
-    assert_eq!(left_inner(&screen[22]), "22:15 codex #1 event 2");
+    assert_eq!(left_inner(&screen[22]), "22:21 codex #1 event 8");
     assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
 
     press(&mut b, "1j");

@@ -57,6 +57,6 @@ pub struct ActivityEntry {
 #[derive(Debug, Clone, Default)]
 pub struct BoardData {
     pub tasks: Vec<TaskDetail>,
-    /// The project's latest events, newest first.
+    /// The project's latest events, oldest first.
     pub activity: Vec<ActivityEntry>,
 }
