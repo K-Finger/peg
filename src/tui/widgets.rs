@@ -18,6 +18,8 @@ use crate::task::model::{BoardStatus, Priority};
 pub const FOCUS: Color = Color::Indexed(208);
 /// Background of the selected row.
 pub const SELECTED: Color = Color::Indexed(24);
+/// Grey of finished rows, assignees, and other secondary text.
+pub const MUTED: Color = Color::DarkGray;
 /// Width of the ID column, enough for `#1234`.
 pub const ID_WIDTH: u16 = 6;
 /// Width of the assignee or prerequisites cue that ends a task row.
@@ -62,8 +64,8 @@ pub fn panel(title: &str, focused: bool) -> Block<'_> {
         .title(Line::from(title).fg(color).bold())
 }
 
-/// Lays out a task row: the colored ID, the title, and a cue naming the assignee or, after
-/// `waiting_prefix`, the unfinished prerequisites. Closed tasks draw grey.
+/// Lays out a task row: the colored ID, the title, and a cue naming the assignee in grey or,
+/// after `waiting_prefix`, the unfinished prerequisites. Closed tasks draw grey.
 pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) -> Line<'static> {
     let finished = row.status.is_closed();
     let label_width = row.label.width().max(usize::from(ID_WIDTH));
@@ -74,7 +76,7 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
     ]);
     let cue = if room >= MIN_TITLE_WIDTH + 1 + usize::from(CUE_WIDTH) {
         match (&row.assignee, row.waiting_on.as_slice()) {
-            (Some(name), _) => vec![Span::raw(name.clone())],
+            (Some(name), _) => vec![Span::raw(name.clone()).fg(MUTED)],
             (None, deps) if !finished && !deps.is_empty() => waiting_cue(waiting_prefix, deps),
             _ => Vec::new(),
         }
@@ -101,7 +103,7 @@ pub fn task_row(row: &TaskRow, width: u16, indent: u16, waiting_prefix: &str) ->
 
 /// Styles enough prerequisite IDs to fill the cue and detect overflow for the ellipsis.
 fn waiting_cue(prefix: &str, deps: &[TaskLink]) -> Vec<Span<'static>> {
-    let grey = Style::new().fg(Color::DarkGray);
+    let grey = Style::new().fg(MUTED);
     let mut spans = vec![Span::styled(prefix.to_owned(), grey)];
     let mut width = prefix.width();
     for (i, dep) in deps.iter().enumerate() {
@@ -149,7 +151,7 @@ pub fn status_color(status: BoardStatus) -> Color {
         BoardStatus::Ready => Color::Green,
         BoardStatus::Blocked => Color::Red,
         BoardStatus::InReview => Color::Magenta,
-        BoardStatus::Done | BoardStatus::Canceled => Color::DarkGray,
+        BoardStatus::Done | BoardStatus::Canceled => MUTED,
     }
 }
 

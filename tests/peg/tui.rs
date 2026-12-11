@@ -608,13 +608,41 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
-    assert_eq!(
-        inner(&screen[1]),
-        "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete"
-    );
+    let hints = "n: new   e: edit   E: editor   r: rename   p: priority   s: status   d: delete";
+    assert!(inner(&screen[1]).starts_with(hints), "{screen:#?}");
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
-    assert!(inner(&render_board(&mut b, 80, 12)[1]).ends_with("d: delete"));
-    assert_eq!(inner(&render_board(&mut b, 15, 12)[1]), "n: new");
+    let narrow = render_board(&mut b, 80, 12);
+    assert!(inner(&narrow[1]).contains("d: delete"), "{narrow:#?}");
+    let tiny = render_board(&mut b, 15, 12);
+    assert!(inner(&tiny[1]).starts_with("n: new"), "{tiny:#?}");
+    assert!(!inner(&tiny[1]).contains("e: edit"), "{tiny:#?}");
+}
+
+#[test]
+fn header_right_aligns_the_logo_in_the_focus_color() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+    for width in [100, 80, 15] {
+        let buffer = draw(width, 12, |f| b.draw(f));
+        let line = &lines(&buffer)[1];
+        assert!(inner(line).ends_with("PEG"), "{line}");
+        // The logo ends before the right padding and border.
+        let x = width - 5;
+        assert_eq!(buffer[(x, 1)].symbol(), "P", "{line}");
+        assert_eq!(buffer[(x, 1)].fg, Color::Indexed(208), "{line}");
+    }
+}
+
+#[test]
+fn task_rows_draw_the_assignee_grey() {
+    let claimed = TaskRow {
+        assignee: Some("codex".into()),
+        ..row(1, BoardStatus::Active)
+    };
+    let mut list = TaskList::new(vec![claimed]);
+    let buffer = draw(60, 4, |f| list.render(f, f.area(), true));
+    let line = &lines(&buffer)[2];
+    let x = char_column(line, "codex") as u16;
+    assert_eq!(buffer[(x, 2)].fg, Color::DarkGray);
 }
 
 /// A board with one task in each of In Progress (#1), Ready (#2), and Blocked (#3). Its
