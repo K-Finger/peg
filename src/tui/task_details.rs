@@ -141,10 +141,14 @@ impl TaskDetails {
             return;
         };
         let lines = self.lines(after);
-        let found = stops(&lines).into_iter().find(|&(line, column)| match &lines[line] {
-            DetailLine::Task { slots, .. } => slots[column].task().is_some_and(|row| row.key == key),
-            _ => false,
-        });
+        let found = stops(&lines)
+            .into_iter()
+            .find(|&(line, column)| match &lines[line] {
+                DetailLine::Task { slots, .. } => {
+                    slots[column].task().is_some_and(|row| row.key == key)
+                }
+                _ => false,
+            });
         if found.is_some() {
             self.place(found);
         }
@@ -210,12 +214,12 @@ impl TaskDetails {
         };
         *self.state.offset_mut() = offset;
         let view = offset..(offset + self.page).min(lines.len());
-        let in_view = stops(&lines).into_iter().filter(|s| view.contains(&s.0));
+        let mut in_view = stops(&lines).into_iter().filter(|s| view.contains(&s.0));
         match self.state.selected() {
             Some(cursor) if view.contains(&cursor) => {}
             // Off the top, the first stop in view is nearest; off the bottom, the last.
             Some(cursor) if cursor < offset => self.place(in_view.clone().next()),
-            _ => self.place(in_view.last()),
+            _ => self.place(in_view.next_back()),
         }
     }
 
@@ -359,7 +363,10 @@ fn render_lines(
     column: usize,
 ) {
     let cursor = state.selected();
-    let on_row = matches!(cursor.and_then(|i| lines.get(i)), Some(DetailLine::Task { .. }));
+    let on_row = matches!(
+        cursor.and_then(|i| lines.get(i)),
+        Some(DetailLine::Task { .. })
+    );
     let (line_highlight, cell) = if on_row {
         (Style::new(), Some((column, highlight)))
     } else {

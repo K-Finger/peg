@@ -250,7 +250,11 @@ impl Picker {
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(color))
             .padding(Padding::horizontal(1))
-            .title(Line::from(format!(" {} {relation}… ", self.label)).fg(color).bold())
+            .title(
+                Line::from(format!(" {} {relation}… ", self.label))
+                    .fg(color)
+                    .bold(),
+            )
             .title_bottom(Line::from(hint).fg(MUTED).right_aligned());
         let body = block.inner(area);
         frame.render_widget(Clear, area);
@@ -334,7 +338,9 @@ fn choice_line(
         }
     }
     if looping {
-        let struck = Style::new().fg(Color::Gray).add_modifier(Modifier::CROSSED_OUT);
+        let struck = Style::new()
+            .fg(Color::Gray)
+            .add_modifier(Modifier::CROSSED_OUT);
         for span in &mut row {
             span.style = struck;
         }

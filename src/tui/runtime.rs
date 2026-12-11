@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton,
-    MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::{execute, terminal};
 
@@ -64,7 +63,9 @@ fn event_loop<S: Source>(
         // Handles every key already queued before drawing again. On Windows a paste arrives
         // as one key per character, and a draw for each would make large pastes crawl.
         // An animation, such as a flash, may need a frame before the next reload.
-        let deadline = board.redraw_at().map_or(next_reload, |at| at.min(next_reload));
+        let deadline = board
+            .redraw_at()
+            .map_or(next_reload, |at| at.min(next_reload));
         let mut wait = deadline.saturating_duration_since(Instant::now());
         for _ in 0..MAX_KEYS_PER_DRAW {
             if board.should_quit() || !event::poll(wait)? {

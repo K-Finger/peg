@@ -83,7 +83,9 @@ impl Activity {
 fn entry_line(entry: &ActivityEntry, width: u16) -> Line<'static> {
     let stamp = format_utc(entry.at);
     // `format_utc` gives the date, a space, then the UTC hours and minutes.
-    let clock = stamp.rsplit_once(' ').map_or(stamp.as_str(), |(_, time)| time);
+    let clock = stamp
+        .rsplit_once(' ')
+        .map_or(stamp.as_str(), |(_, time)| time);
     let mut spans = vec![
         Span::raw(format!("{clock} ")).fg(MUTED),
         Span::raw(format!("{} ", abbreviate(&entry.actor, NAME_WIDTH))).fg(MUTED),

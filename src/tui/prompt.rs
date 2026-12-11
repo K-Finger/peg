@@ -26,7 +26,10 @@ const MODAL_MAX_WIDTH: u16 = 72;
 pub(super) enum Answer {
     Cancel,
     Apply(Command),
-    Move { key: String, status: TaskStatus },
+    Move {
+        key: String,
+        status: TaskStatus,
+    },
     /// Save the text being edited in the details panel and stop editing.
     SaveEdit,
     /// Drop the text being edited in the details panel and stop editing.

@@ -299,7 +299,7 @@ impl Board {
     }
 
     /// Applies a mouse event and returns the change it asks for, if any. A left click goes to
-    /// [`Board::click`]. With the wheel, the panel under the pointer, or the tasks panel when
+    /// `Board::click`. With the wheel, the panel under the pointer, or the tasks panel when
     /// the pointer is over no panel, scrolls one line without taking focus. The tasks panel
     /// moves its cursor as `j` and `k` do; the details and Activity panels move their view.
     /// While text is edited the wheel moves the text cursor, and an open prompt ignores it.
@@ -392,17 +392,13 @@ impl Board {
         ])
         .areas(panels);
         // The tasks panel keeps at least as many rows as the Activity panel would take.
-        let activity_height =
-            if self.activity.is_empty() || left.height < 2 * ACTIVITY_HEIGHT {
-                0
-            } else {
-                ACTIVITY_HEIGHT
-            };
-        let [left, activity] = Layout::vertical([
-            Constraint::Min(0),
-            Constraint::Length(activity_height),
-        ])
-        .areas(left);
+        let activity_height = if self.activity.is_empty() || left.height < 2 * ACTIVITY_HEIGHT {
+            0
+        } else {
+            ACTIVITY_HEIGHT
+        };
+        let [left, activity] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)]).areas(left);
         self.panes = vec![
             (Focus::Tasks, left),
             (Focus::Details, right),

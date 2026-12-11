@@ -109,7 +109,11 @@ impl TaskList {
         let shown = self
             .all
             .iter()
-            .filter(|row| self.search.as_ref().is_none_or(|search| search.matches(row)))
+            .filter(|row| {
+                self.search
+                    .as_ref()
+                    .is_none_or(|search| search.matches(row))
+            })
             .cloned()
             .collect();
         let sections = group(shown, &self.sections);
@@ -165,9 +169,9 @@ impl TaskList {
     /// Returns every task in display order, those in collapsed sections and those the search
     /// hides included.
     pub fn rows(&self) -> impl Iterator<Item = &TaskRow> {
-        SECTIONS.iter().flat_map(move |&(status, _)| {
-            self.all.iter().filter(move |row| row.status == status)
-        })
+        SECTIONS
+            .iter()
+            .flat_map(move |&(status, _)| self.all.iter().filter(move |row| row.status == status))
     }
 
     /// Starts typing a search, keeping any query already given.
