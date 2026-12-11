@@ -1,5 +1,6 @@
-//! [`TaskRow`], [`TaskLink`], and [`TaskDetail`] carry the display data for the board panels. The
-//! board command resolves database IDs before constructing these views.
+//! [`TaskRow`], [`TaskLink`], [`TaskDetail`], and [`ActivityEntry`] carry the display data for
+//! the board panels, and [`BoardData`] bundles one load of them. The board command resolves
+//! database IDs before constructing these views.
 
 use crate::task::model::{BoardStatus, Priority};
 
@@ -37,4 +38,25 @@ pub struct TaskDetail {
     pub dependencies: Vec<TaskRow>,
     /// Tasks that depend on this one, each `waiting_on` its other unfinished prerequisites.
     pub blocking: Vec<TaskRow>,
+}
+
+/// [`ActivityEntry`] is one event the Activity panel lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityEntry {
+    /// Unix timestamp of the event, in seconds.
+    pub at: i64,
+    /// Who acted: an agent's name, a user name, or `system`.
+    pub actor: String,
+    /// Short ID of the task it concerns, such as `#14`, or `None` once that task is deleted.
+    pub task: Option<String>,
+    /// What happened, such as `status ready -> done`.
+    pub summary: String,
+}
+
+/// [`BoardData`] is everything one load of the board shows.
+#[derive(Debug, Clone, Default)]
+pub struct BoardData {
+    pub tasks: Vec<TaskDetail>,
+    /// The project's latest events, newest first.
+    pub activity: Vec<ActivityEntry>,
 }

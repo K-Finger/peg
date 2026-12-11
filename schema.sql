@@ -304,7 +304,8 @@ CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id)
 CREATE INDEX IF NOT EXISTS idx_events_agent ON events (agent_id)
     WHERE agent_id IS NOT NULL;
 
--- The project index supports reading events after a saved ID and deleting a project's events.
+-- The project index supports reading events after a saved ID, reading a project's latest
+-- events for the board, and deleting a project's events.
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (project_id, id);
 
 -- Look up a claim retry after its lease has been cleared from the task.
@@ -358,6 +359,9 @@ CREATE INDEX IF NOT EXISTS idx_events_claim_request
 -- 9. Proposed event stream for remote clients
 --    SELECT * FROM events WHERE project_id = ? AND id > ? ORDER BY id
 --    Covered by: idx_events_stream
+--
+--    The board's Activity panel reads the same index backwards for the latest events:
+--    TaskRepository::project_history
 --
 -- 10. Agent workload (which tasks does agent X hold now?)
 --     SELECT * FROM tasks WHERE claimed_by = ? AND status = 'active'

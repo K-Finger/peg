@@ -115,7 +115,7 @@ fn event_loop<S: Source>(
                     }
                     if let Some(data) = data {
                         redraw = true;
-                        board.update(data);
+                        board.load(data);
                         if let Some(key) = follow.take() {
                             board.select(&key);
                         }

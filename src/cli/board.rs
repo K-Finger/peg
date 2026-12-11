@@ -6,13 +6,17 @@ use std::collections::HashMap;
 use rusqlite::Connection;
 
 use super::session::{Names, Session};
+use super::task::HistoryEntry;
 use super::{CliError, GlobalArgs};
 use crate::db_context::DbContext;
 use crate::error;
 use crate::project::model::Project;
 use crate::task::model::{BoardStatus, CreateTask, Priority, Task, TaskStatus, UpdateTask};
-use crate::tui::view::{TaskDetail, TaskLink, TaskRow};
+use crate::tui::view::{ActivityEntry, BoardData, TaskDetail, TaskLink, TaskRow};
 use crate::tui::{self, Board, Command, Source, TaskEdit};
+
+/// Most events the Activity panel lists.
+const ACTIVITY_LIMIT: u32 = 50;
 
 /// Opens the selected project's board and connects it to the SQLite data source.
 pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
@@ -20,7 +24,9 @@ pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let project = session.project()?;
     let db = session.db_context();
     let version = Some(data_version(db.conn)?);
-    let board = Board::new(load(db, &project)?);
+    let data = load(db, &project)?;
+    let mut board = Board::new(data.tasks);
+    board.set_activity(data.activity);
     tui::run(
         board,
         Database {
@@ -42,7 +48,7 @@ struct Database<'s> {
 impl Source for Database<'_> {
     type Error = CliError;
 
-    fn reload(&mut self) -> Result<Option<Vec<TaskDetail>>, CliError> {
+    fn reload(&mut self) -> Result<Option<BoardData>, CliError> {
         // Recovery commits on this connection, which `data_version` does not count. It
         // writes only when a lease expired, so an idle board never takes the write lock.
         if self.db.tasks().recover_expired_leases()? > 0 {
@@ -138,13 +144,21 @@ fn data_version(conn: &Connection) -> error::Result<i64> {
     Ok(conn.query_row("PRAGMA data_version", [], |row| row.get(0))?)
 }
 
-/// Builds the details of every task in `project`. Tasks from other projects show their
-/// stored status, since their prerequisites are not loaded. Names and tasks come from one
-/// snapshot, so every task's project is in `names`.
-fn load(db: DbContext, project: &Project) -> error::Result<Vec<TaskDetail>> {
-    let (names, mut contexts) = db.snapshot(|| {
+/// Builds the details of every task in `project` and its latest events. Tasks from other
+/// projects show their stored status, since their prerequisites are not loaded. Names, tasks,
+/// and events come from one snapshot, so every task's project is in `names`.
+fn load(db: DbContext, project: &Project) -> error::Result<BoardData> {
+    let (names, mut contexts, events, linked) = db.snapshot(|| {
         let names = Names::load(db)?;
-        Ok((names, db.task_service().project_contexts(&project.id)?))
+        let contexts = db.task_service().project_contexts(&project.id)?;
+        let events = db.tasks().project_history(&project.id, ACTIVITY_LIMIT)?;
+        // Dependency events name their prerequisite by ID; load them all in one query.
+        let linked: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event.detail.as_ref()?.get("depends_on")?.as_str())
+            .collect();
+        let linked = db.tasks().find_by_ids(&linked)?;
+        Ok((names, contexts, events, linked))
     })?;
     for context in &mut contexts {
         context.prerequisites.sort_by_key(Task::is_finished);
@@ -191,7 +205,25 @@ fn load(db: DbContext, project: &Project) -> error::Result<Vec<TaskDetail>> {
             .unwrap_or_else(|| row(task, Vec::new()))
     };
 
-    let details = contexts
+    let activity = events
+        .into_iter()
+        .map(|event| {
+            let task = event
+                .task_id
+                .as_deref()
+                .and_then(|id| rows.get(id))
+                .map(|row| row.label.clone());
+            let entry = HistoryEntry::new(&names, &linked, event);
+            ActivityEntry {
+                at: entry.at,
+                summary: entry.summary(),
+                actor: entry.actor,
+                task,
+            }
+        })
+        .collect();
+
+    let tasks = contexts
         .iter()
         .map(|c| {
             let own = label(&c.task);
@@ -214,5 +246,5 @@ fn load(db: DbContext, project: &Project) -> error::Result<Vec<TaskDetail>> {
             }
         })
         .collect();
-    Ok(details)
+    Ok(BoardData { tasks, activity })
 }

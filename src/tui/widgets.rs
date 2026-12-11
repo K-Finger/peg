@@ -1,5 +1,5 @@
-//! `widgets.rs` holds the drawing helpers `task_list.rs` and `task_details.rs` share: the
-//! panel border, task row, status palette, and padding and truncation by terminal column.
+//! `widgets.rs` holds the drawing helpers the board's panels share: the panel border, task
+//! row, status palette, and padding and truncation by terminal column.
 
 use std::ops::Range;
 
@@ -163,7 +163,7 @@ pub fn pad(text: &str, width: u16) -> Span<'static> {
 }
 
 /// Shortens `spans` to `width` columns, ending in `…` when cut.
-fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+pub(super) fn truncate_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     let total: usize = spans.iter().map(|s| s.content.width()).sum();
     if total <= width {
         return spans;

@@ -609,19 +609,21 @@ impl TaskDetail {
     }
 }
 
-/// [`HistoryEntry`] is one event `history` prints. Its `detail` names tasks by key, agents by
-/// name, and priorities by label, as the rest of the CLI output does.
+/// [`HistoryEntry`] is one event `history` prints and the board's Activity panel lists. Its
+/// `detail` names tasks by key, agents by name, and priorities by label, as the rest of the
+/// CLI output does.
 #[derive(Serialize)]
-struct HistoryEntry {
-    at: i64,
-    actor: String,
+pub(super) struct HistoryEntry {
+    /// Unix timestamp of the event, in seconds.
+    pub(super) at: i64,
+    pub(super) actor: String,
     event: EventType,
     detail: Value,
 }
 
 impl HistoryEntry {
     /// Builds the entry for `event`, naming a prerequisite by its key in `linked`.
-    fn new(names: &Names, linked: &HashMap<String, Task>, event: TaskEvent) -> Self {
+    pub(super) fn new(names: &Names, linked: &HashMap<String, Task>, event: TaskEvent) -> Self {
         let mut detail = event.detail.unwrap_or(Value::Null);
         if let Some(fields) = detail.as_object_mut() {
             if matches!(
@@ -656,12 +658,22 @@ impl HistoryEntry {
 
     /// Formats a history line: `2026-12-09 14:03  kieran     priority P2 -> P0`
     fn line(&self) -> String {
+        format!(
+            "{}  {:<10} {}",
+            time::format_utc(self.at),
+            self.actor,
+            self.summary()
+        )
+    }
+
+    /// Describes what happened, such as `priority P2 -> P0`.
+    pub(super) fn summary(&self) -> String {
         let field = |name: &str| match &self.detail[name] {
             Value::String(s) => s.clone(),
             Value::Null => "none".to_owned(),
             other => other.to_string(),
         };
-        let what = match self.event {
+        match self.event {
             EventType::TaskCreated => {
                 let milestone = if self.detail["is_milestone"] == true {
                     "  [milestone]"
@@ -690,8 +702,8 @@ impl HistoryEntry {
             EventType::DependencyRemoved => {
                 format!("no longer waits for {}", field("depends_on"))
             }
+            EventType::TaskDeleted => format!("deleted {}", self.detail["title"]),
             other => other.as_str().to_owned(),
-        };
-        format!("{}  {:<10} {what}", time::format_utc(self.at), self.actor)
+        }
     }
 }

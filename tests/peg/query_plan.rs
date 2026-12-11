@@ -79,6 +79,7 @@ fn exercise(fx: &Fx) {
     tasks.find_by_ids(&[&child.id, &parent.id]).unwrap();
     tasks.list_subtasks(&parent.id).unwrap();
     tasks.history(&child.id, 10).unwrap();
+    tasks.project_history(p, 10).unwrap();
     tasks.update(&child.id, UpdateTask::default()).unwrap();
     let claimed = tasks.claim(&parent.id, &agent.id, LEASE).unwrap();
     let _ = tasks.claim(&parent.id, "other", LEASE);
@@ -176,6 +177,11 @@ const EXPECTED: &[(&str, &str, bool)] = &[
     (
         "FROM events WHERE task_id = ?1",
         "idx_events_task (task_id=?)",
+        true,
+    ),
+    (
+        "FROM events WHERE project_id = ?1 ORDER BY id DESC",
+        "idx_events_stream (project_id=?)",
         true,
     ),
     // Deleting a task clears its events' task_id.

@@ -38,6 +38,16 @@ impl TaskRepository<'_> {
         Ok(events)
     }
 
+    /// Returns the latest `limit` events of `project_id`, newest first, including those of
+    /// deleted tasks.
+    pub fn project_history(&self, project_id: &str, limit: u32) -> Result<Vec<TaskEvent>> {
+        db::query_all(
+            self.conn,
+            "SELECT * FROM events WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2",
+            params![project_id, limit],
+        )
+    }
+
     /// Appends an event about `task` by `actor`. Callers run it in the write transaction of
     /// the change it records.
     pub(super) fn record(

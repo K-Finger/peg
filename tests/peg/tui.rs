@@ -5,6 +5,7 @@ use peg::editor::TaskText;
 use peg::task::model::{BoardStatus, Priority, TaskStatus};
 use peg::tui::task_details::{TaskDetail, TaskDetails};
 use peg::tui::task_list::{TaskLink, TaskList, TaskRow};
+use peg::tui::view::ActivityEntry;
 use peg::tui::{Board, Command, Focus, TaskEdit};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -1446,6 +1447,70 @@ fn the_wheel_moves_the_text_cursor_while_editing_and_does_nothing_under_a_prompt
         Some("#1"),
         "the prompt keeps the board still"
     );
+}
+
+/// `count` events by `codex` on #1, newest first, numbered down from `count`.
+fn activity(count: usize) -> Vec<ActivityEntry> {
+    (1..=count)
+        .rev()
+        .map(|n| ActivityEntry {
+            // 2023-11-14 22:13 UTC, a minute apart.
+            at: 1_700_000_000 + 60 * n as i64,
+            actor: "codex".into(),
+            task: Some("#1".into()),
+            summary: format!("event {n}"),
+        })
+        .collect()
+}
+
+/// The inside of the left column of a 100-column board: the tasks or Activity panel.
+fn left_inner(line: &str) -> String {
+    let left: String = line.chars().take(58).collect();
+    inner(&left).to_owned()
+}
+
+#[test]
+fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+    b.set_activity(activity(2));
+    let screen = render_board(&mut b, 100, 24);
+    // Seven rows above the bottom edge, the Activity panel's top border starts at column 0
+    // and ends where the tasks panel's bottom border does.
+    assert!(screen[17].starts_with("╭Activity"), "{screen:#?}");
+    let tasks_end = screen[16].chars().position(|c| c == '╯');
+    assert_eq!(screen[17].chars().position(|c| c == '╮'), tasks_end);
+    assert_eq!(left_inner(&screen[18]), "22:15 codex #1 event 2");
+    assert_eq!(left_inner(&screen[19]), "22:14 codex #1 event 1");
+    // The details panel still runs from under the header to the bottom.
+    assert!(screen[3].contains("╭[2]-Task Details"), "{screen:#?}");
+    assert!(screen[23].ends_with('╯'), "{screen:#?}");
+    assert_eq!(screen[23].matches('╯').count(), 2, "{screen:#?}");
+}
+
+#[test]
+fn activity_panel_hides_when_empty_or_short_of_room() {
+    let mut b = board(vec![row(1, BoardStatus::Ready)]);
+    let screen = render_board(&mut b, 100, 24);
+    assert!(!screen.iter().any(|l| l.contains("Activity")), "{screen:#?}");
+    b.set_activity(activity(2));
+    let screen = render_board(&mut b, 100, 12);
+    assert!(!screen.iter().any(|l| l.contains("Activity")), "{screen:#?}");
+}
+
+#[test]
+fn the_wheel_over_the_activity_panel_scrolls_it_to_the_oldest_event() {
+    let mut b = three_section_board();
+    b.set_activity(activity(8));
+    render_board(&mut b, 100, 24);
+    // The panel shows five of the eight events, so three turns reach the oldest and a
+    // fourth stays there.
+    for _ in 0..4 {
+        wheel(&mut b, true, 10, 20);
+    }
+    let screen = render_board(&mut b, 100, 24);
+    assert_eq!(left_inner(&screen[18]), "22:18 codex #1 event 5");
+    assert_eq!(left_inner(&screen[22]), "22:14 codex #1 event 1");
+    assert_eq!(selected_key(&b), Some("#1"), "the tasks cursor stays");
 }
 
 #[test]

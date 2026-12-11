@@ -1,6 +1,7 @@
-//! [`Board`] draws the task list, details, and active prompt for `peg board`. [`run`] sends edits
-//! to a [`Source`] and reloads the board when its data changes.
+//! [`Board`] draws the task list, details, activity, and active prompt for `peg board`. [`run`]
+//! sends edits to a [`Source`] and reloads the board when its data changes.
 
+mod activity;
 mod header;
 mod prompt;
 mod runtime;
@@ -24,14 +25,18 @@ use ratatui::text::Line;
 
 use crate::editor::TaskText;
 use crate::task::model::{BoardStatus, Priority, TaskStatus};
+use activity::Activity;
 use prompt::{Answer, Prompt};
 use task_details::{Editing, TaskDetail, TaskDetails};
 use task_list::TaskList;
 use text_area::TextArea;
+use view::{ActivityEntry, BoardData};
 use widgets::status_label;
 
 /// Width percentage of the tasks panel. The details panel takes the rest.
 const TASKS_PERCENT: u16 = 58;
+/// Rows the Activity panel takes under the tasks panel, borders included.
+const ACTIVITY_HEIGHT: u16 = 7;
 
 /// [`Command`] is a change the user asked for, which [`Source::apply`] makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +75,7 @@ pub trait Source {
     type Error: From<io::Error> + Display;
 
     /// Returns the latest data, or `None` when nothing changed since the last call.
-    fn reload(&mut self) -> Result<Option<Vec<TaskDetail>>, Self::Error>;
+    fn reload(&mut self) -> Result<Option<BoardData>, Self::Error>;
 
     /// Makes the change `command` asks for and returns the key of the task to select once
     /// the next `reload` shows it: one it created or moved to another section, if any.
@@ -111,6 +116,7 @@ pub enum Focus {
 enum Pane {
     Tasks,
     Details,
+    Activity,
 }
 
 impl From<Focus> for Pane {
@@ -198,6 +204,7 @@ impl TextEdit {
 pub struct Board {
     pub tasks: TaskList,
     details: TaskDetails,
+    activity: Activity,
     data: HashMap<String, TaskDetail>,
     focus: Focus,
     /// The first key of a two-key chord such as `za`.
@@ -219,6 +226,7 @@ impl Board {
         let mut board = Self {
             tasks: TaskList::new(data.iter().map(|d| d.row.clone()).collect()),
             details: TaskDetails::new(),
+            activity: Activity::new(),
             data: index_details(data),
             focus: Focus::Tasks,
             pending: None,
@@ -246,6 +254,17 @@ impl Board {
         }
         self.data = data;
         self.sync_details();
+    }
+
+    /// Replaces the events the Activity panel lists, newest first.
+    pub fn set_activity(&mut self, entries: Vec<ActivityEntry>) {
+        self.activity.set_entries(entries);
+    }
+
+    /// Swaps in a reload's tasks, as [`Board::update`] does, and its activity.
+    pub fn load(&mut self, data: BoardData) {
+        self.update(data.tasks);
+        self.set_activity(data.activity);
     }
 
     /// Selects the task with key `key`, as after creating it. Returns false when no row has it.
@@ -313,6 +332,7 @@ impl Board {
                     self.details.move_cursor(motion, detail);
                 }
             }
+            Pane::Activity => self.activity.scroll(motion),
         }
     }
 
@@ -321,7 +341,8 @@ impl Board {
         find_detail(&self.data, &self.tasks)
     }
 
-    /// Draws both panels, the keyboard hints, and any open prompt or error.
+    /// Draws the panels, the keyboard hints, and any open prompt or error. The Activity panel
+    /// sits under the tasks panel, at its width, once there are events and room for it.
     pub fn draw(&mut self, frame: &mut Frame) {
         let status_height = u16::from(self.error.is_some());
         let [top, panels, status] = Layout::vertical([
@@ -339,7 +360,26 @@ impl Board {
             Constraint::Percentage(100 - TASKS_PERCENT),
         ])
         .areas(panels);
-        self.panes = vec![(Pane::Tasks, left), (Pane::Details, right)];
+        // The tasks panel keeps at least as many rows as the Activity panel would take.
+        let activity_height =
+            if self.activity.is_empty() || left.height < 2 * ACTIVITY_HEIGHT {
+                0
+            } else {
+                ACTIVITY_HEIGHT
+            };
+        let [left, activity] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(activity_height),
+        ])
+        .areas(left);
+        self.panes = vec![
+            (Pane::Tasks, left),
+            (Pane::Details, right),
+            (Pane::Activity, activity),
+        ];
+        if activity_height > 0 {
+            self.activity.render(frame, activity);
+        }
         let editing = self.editing.is_some();
         self.tasks
             .render(frame, left, self.focus == Focus::Tasks && !editing);
