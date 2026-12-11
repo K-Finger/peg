@@ -13,13 +13,13 @@ use super::widgets::panel;
 pub const HEIGHT: u16 = 3;
 /// The keys the hints list, each with what it does.
 const KEYS: [(&str, &str); 8] = [
+    ("<1..3>: ", "windows"),
     ("n: ", "new task"),
     ("Enter: ", "edit"),
     ("E: ", "editor"),
     ("p: ", "priority"),
     ("s: ", "status"),
     ("d: ", "delete"),
-    ("<1..3>: ", "windows"),
     ("q: ", "quit"),
 ];
 /// Color of the key in a hint.

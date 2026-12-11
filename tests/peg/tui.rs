@@ -778,23 +778,23 @@ fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
     let hints = [
+        "<1..3>: windows",
         "n: new task",
         "Enter: edit",
         "E: editor",
         "p: priority",
         "s: status",
         "d: delete",
-        "<1..3>: windows",
         "q: quit",
     ]
     .join("  ");
     assert_eq!(inner(&screen[1]), hints, "{screen:#?}");
     assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
+    // Narrower headers keep the hints that fit, from the first.
     let narrow = render_board(&mut b, 80, 12);
-    assert!(inner(&narrow[1]).contains("d: delete"), "{narrow:#?}");
-    let tiny = render_board(&mut b, 15, 12);
-    assert!(inner(&tiny[1]).starts_with("n: new"), "{tiny:#?}");
-    assert!(!inner(&tiny[1]).contains("e: edit"), "{tiny:#?}");
+    assert!(inner(&narrow[1]).ends_with("s: status"), "{narrow:#?}");
+    let tiny = render_board(&mut b, 22, 12);
+    assert_eq!(inner(&tiny[1]), "<1..3>: windows", "{tiny:#?}");
 }
 
 #[test]
