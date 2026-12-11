@@ -1,4 +1,4 @@
-//! `task_details.rs` is the `<2>` Task Details panel. [`TaskDetails`] shows one `TaskDetail` as
+//! `task_details.rs` is the `[2]` Task Details panel. [`TaskDetails`] shows one `TaskDetail` as
 //! scrollable lines. `Board` selects the task named by the row under its cursor.
 
 use ratatui::Frame;
@@ -273,7 +273,7 @@ impl TaskDetails {
         detail: Option<&TaskDetail>,
         focused: bool,
     ) {
-        let block = panel("<2> Task Details", focused);
+        let block = panel("[2]-Task Details", focused);
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;
@@ -303,7 +303,7 @@ impl TaskDetails {
         hint: &str,
     ) {
         let block =
-            panel("<2> Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
+            panel("[2]-Task Details", true).title_bottom(Line::from(hint).fg(Color::DarkGray));
         let body = block.inner(area);
         frame.render_widget(block, area);
         self.width = body.width;

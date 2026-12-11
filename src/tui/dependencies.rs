@@ -1,4 +1,4 @@
-//! `dependencies.rs` lays out the Dependencies section of the `<2>` Task Details panel: the
+//! `dependencies.rs` lays out the Dependencies section of the `[2]` Task Details panel: the
 //! tasks a task depends on and the tasks it is blocking, as two lists side by side, each row
 //! drawn as the tasks panel draws it. `task_details.rs` places [`dependency_lines`] between
 //! the description and the criteria.

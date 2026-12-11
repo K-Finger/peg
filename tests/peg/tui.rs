@@ -281,7 +281,7 @@ fn details_header_puts_id_and_status_left_priority_centered_and_assignee_right_o
     d.row.title = "ACP event listener".into();
     d.priority = Priority::High;
     let screen = render_details(&d, 50, 8);
-    assert!(screen[0].contains("<2> Task Details"));
+    assert!(screen[0].contains("[2]-Task Details"));
     // 50 columns leave 46 inside; the 13-column priority starts at (46 - 13) / 2.
     assert_eq!(
         inner(&screen[1]),
@@ -799,9 +799,9 @@ fn details_cursor_follows_its_dependency_row_when_a_reload_moves_it() {
 fn header_panel_lists_key_hints_on_one_line_above_the_panels() {
     let mut b = board(vec![row(1, BoardStatus::Ready)]);
     let screen = render_board(&mut b, 100, 12);
-    let hints = "n: new   e: edit   E: editor   p: priority   s: status   d: delete";
+    let hints = "n: new   e: edit   E: editor   p: priority   s: status   d: delete   <1..3>: windows";
     assert_eq!(inner(&screen[1]), hints, "{screen:#?}");
-    assert!(screen[3].starts_with("╭<1>"), "{screen:#?}");
+    assert!(screen[3].starts_with("╭[1]"), "{screen:#?}");
     let narrow = render_board(&mut b, 80, 12);
     assert!(inner(&narrow[1]).contains("d: delete"), "{narrow:#?}");
     let tiny = render_board(&mut b, 15, 12);
@@ -1260,10 +1260,10 @@ fn e_edits_the_description_inside_the_details_panel_in_its_usual_place() {
     let screen = render_board(&mut b, 100, 20);
     assert!(editing(&screen), "{screen:#?}");
     // Both panels keep their place and size.
-    assert!(screen[3].starts_with("╭<1> Tasks"), "{screen:#?}");
+    assert!(screen[3].starts_with("╭[1]-Tasks"), "{screen:#?}");
     assert_eq!(
-        char_column(&screen[3], "╭<2> Task Details"),
-        char_column(&before[3], "╭<2> Task Details"),
+        char_column(&screen[3], "╭[2]-Task Details"),
+        char_column(&before[3], "╭[2]-Task Details"),
         "{screen:#?}"
     );
     // Inside, every line is where it was, down to the boxes' borders and text. Only the
@@ -1862,14 +1862,14 @@ fn activity_panel_spans_the_tasks_panel_under_it_and_leaves_details_full_height(
     let screen = render_board(&mut b, 100, 24);
     // Seven rows above the bottom edge, the Activity panel's top border starts at column 0
     // and ends where the tasks panel's bottom border does.
-    assert!(screen[17].starts_with("╭<3> Activity"), "{screen:#?}");
+    assert!(screen[17].starts_with("╭[3]-Activity"), "{screen:#?}");
     let tasks_end = screen[16].chars().position(|c| c == '╯');
     assert_eq!(screen[17].chars().position(|c| c == '╮'), tasks_end);
     // Oldest first, so the newest event is the last line.
     assert_eq!(left_inner(&screen[18]), "22:14 codex #1 event 1");
     assert_eq!(left_inner(&screen[19]), "22:15 codex #1 event 2");
     // The details panel still runs from under the header to the bottom.
-    assert!(screen[3].contains("╭<2> Task Details"), "{screen:#?}");
+    assert!(screen[3].contains("╭[2]-Task Details"), "{screen:#?}");
     assert!(screen[23].ends_with('╯'), "{screen:#?}");
     assert_eq!(screen[23].matches('╯').count(), 2, "{screen:#?}");
 }
