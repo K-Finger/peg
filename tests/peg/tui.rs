@@ -1645,7 +1645,7 @@ fn s_then_a_letter_moves_the_selected_task() {
         "Move #2",
         &[
             "v  Review",
-            "a  In Progress",
+            "i  In Progress",
             "r  Ready",
             "l  Blocked",
             "b  Backlog",
@@ -1662,7 +1662,7 @@ fn s_then_a_letter_moves_the_selected_task() {
         ('r', TaskStatus::Ready),
         ('l', TaskStatus::Blocked),
         ('v', TaskStatus::InReview),
-        ('a', TaskStatus::Active),
+        ('i', TaskStatus::Active),
         ('x', TaskStatus::Canceled),
     ] {
         press(&mut b, "s");

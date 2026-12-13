@@ -252,7 +252,7 @@ impl Prompt {
 fn move_key(status: BoardStatus) -> char {
     match status {
         BoardStatus::InReview => 'v',
-        BoardStatus::Active => 'a',
+        BoardStatus::Active => 'i',
         BoardStatus::Ready => 'r',
         BoardStatus::Blocked => 'l',
         BoardStatus::Backlog => 'b',
