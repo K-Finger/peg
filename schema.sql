@@ -112,6 +112,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_caps_capability ON agent_capabilities (capa
 -- lease_expires_at <= now, so it is always either completable or recoverable. All lease
 -- timestamps come from the server clock.
 --
+-- A human takes a task by setting it active directly. That task has no lease, so recovery
+-- never returns it to ready; it stays active until someone changes its status.
+--
 -- parent_task_id is NULL for top-level tasks. is_milestone marks a human sign-off
 -- checkpoint: agents never claim it, so its dependents wait until a human marks it done.
 -------------------------------------------------------------------------------
@@ -139,11 +142,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     completed_at        INTEGER,
 
     UNIQUE (project_id, sequence_number),
-    -- An active task has a live lease; done records when it finished; nothing else has either.
-    -- Done and in_review keep claimed_by as a record of who did the work.
+    -- An active task has either an agent's lease or, when a human took it, no lease at all;
+    -- done records when it finished; nothing else has either. Done and in_review keep
+    -- claimed_by as a record of who did the work.
     CHECK (CASE status
-        WHEN 'active' THEN claimed_by IS NOT NULL AND lease_id IS NOT NULL
-            AND lease_expires_at IS NOT NULL AND completed_at IS NULL
+        WHEN 'active' THEN completed_at IS NULL AND (
+            (claimed_by IS NOT NULL AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL)
+            OR (lease_id IS NULL AND lease_expires_at IS NULL))
         WHEN 'done' THEN lease_expires_at IS NULL AND completed_at IS NOT NULL
         ELSE lease_expires_at IS NULL AND completed_at IS NULL
     END)

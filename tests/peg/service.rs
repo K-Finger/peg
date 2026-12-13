@@ -60,32 +60,18 @@ fn create_retried_with_the_same_id_returns_the_task_and_its_edges() {
 #[test]
 fn create_in_stores_the_task_with_the_given_status() {
     let fx = Fx::new();
-    for wanted in [TaskStatus::Ready, TaskStatus::Blocked, TaskStatus::Done] {
+    for wanted in [
+        TaskStatus::Ready,
+        TaskStatus::Active,
+        TaskStatus::Blocked,
+        TaskStatus::Done,
+    ] {
         let task = fx
             .task_service()
             .create_in(new_task(&fx.project.id, "t"), wanted)
             .unwrap();
         assert_eq!(fx.tasks().find_by_id(&task.id).unwrap().status, wanted);
     }
-}
-
-#[test]
-fn create_in_active_leaves_no_task_and_no_gap() {
-    let fx = Fx::new();
-
-    let err = fx
-        .task_service()
-        .create_in(new_task(&fx.project.id, "t"), TaskStatus::Active)
-        .unwrap_err();
-
-    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
-    assert!(
-        fx.tasks()
-            .list_by_project(&fx.project.id)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(fx.task("next").sequence_number, 1);
 }
 
 #[test]

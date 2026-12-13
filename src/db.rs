@@ -42,19 +42,19 @@ pub fn backup(conn: &Connection, path: &str) -> Result<()> {
 fn initialize(conn: Connection) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     conn.execute_batch(SCHEMA)?;
-    if allow_backlog(&conn)? {
+    if rebuild_tasks(&conn)? {
         // Dropping the old table dropped its indexes.
         conn.execute_batch(SCHEMA)?;
     }
     Ok(conn)
 }
 
-/// Rebuilds `tasks` from `schema.sql` when its stored definition predates the `backlog`
-/// status, since SQLite cannot change a CHECK constraint in place. Follows SQLite's table
-/// rebuild procedure: with foreign keys off, copy every row into a new table, swap it in, and
-/// check every reference before committing. Returns whether it rebuilt the table.
-fn allow_backlog(conn: &Connection) -> Result<bool> {
-    if !lacks_backlog(conn)? {
+/// Rebuilds `tasks` from `schema.sql` when its stored definition is outdated, since SQLite
+/// cannot change a CHECK constraint in place. Follows SQLite's table rebuild procedure: with
+/// foreign keys off, copy every row into a new table, swap it in, and check every reference
+/// before committing. Returns whether it rebuilt the table.
+fn rebuild_tasks(conn: &Connection) -> Result<bool> {
+    if !tasks_outdated(conn)? {
         return Ok(false);
     }
     // `foreign_keys` cannot change inside a transaction, and dropping `tasks` with it on
@@ -62,7 +62,7 @@ fn allow_backlog(conn: &Connection) -> Result<bool> {
     conn.pragma_update(None, "foreign_keys", false)?;
     let rebuilt = immediate(conn, || {
         // Another connection may have rebuilt it while this one waited for the lock.
-        if !lacks_backlog(conn)? {
+        if !tasks_outdated(conn)? {
             return Ok(false);
         }
         let columns: String = conn.query_row(
@@ -96,8 +96,15 @@ fn allow_backlog(conn: &Connection) -> Result<bool> {
     rebuilt
 }
 
-/// Returns whether the stored `tasks` table rejects the `backlog` status.
-fn lacks_backlog(conn: &Connection) -> Result<bool> {
+/// Text that only an up-to-date `tasks` definition contains: the `backlog` status, and the
+/// CHECK branch that lets a human hold an active task without a lease.
+const CURRENT_TASKS_MARKERS: [&str; 2] = [
+    "'backlog'",
+    "OR (lease_id IS NULL AND lease_expires_at IS NULL)",
+];
+
+/// Returns whether the stored `tasks` table predates any change in `CURRENT_TASKS_MARKERS`.
+fn tasks_outdated(conn: &Connection) -> Result<bool> {
     let sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
@@ -105,7 +112,11 @@ fn lacks_backlog(conn: &Connection) -> Result<bool> {
             |row| row.get(0),
         )
         .optional()?;
-    Ok(sql.is_some_and(|sql| !sql.contains("'backlog'")))
+    Ok(sql.is_some_and(|sql| {
+        !CURRENT_TASKS_MARKERS
+            .iter()
+            .all(|marker| sql.contains(marker))
+    }))
 }
 
 /// Returns the `CREATE TABLE` statement for `tasks` from `schema.sql`, without its semicolon.

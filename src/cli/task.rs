@@ -49,7 +49,7 @@ pub enum TaskCommand {
     /// Change a task's title, description, criteria, priority, or milestone flag. With no flags,
     /// open its title, description, and criteria in your editor.
     Edit(EditArgs),
-    /// Set a task's status: backlog, ready, blocked, review, done, or canceled.
+    /// Set a task's status: backlog, ready, active, blocked, review, done, or canceled.
     Status(StatusArgs),
     /// Remove a dependency: `undepend PEG-2 PEG-1` means PEG-2 no longer waits for PEG-1.
     Undepend(DependArgs),
@@ -126,7 +126,8 @@ pub struct EditArgs {
 #[derive(Debug, Args)]
 pub struct StatusArgs {
     pub key: TaskKey,
-    /// backlog, ready, blocked, review, done, or canceled. Only `claim` makes a task active.
+    /// backlog, ready, active (in progress), blocked, review, done, or canceled. Setting active
+    /// takes the task as a human, with no lease; agents use `claim`.
     #[arg(value_parser = parse_status)]
     pub status: TaskStatus,
 }
@@ -168,18 +169,18 @@ fn parse_priority(s: &str) -> Result<Priority, String> {
     }
 }
 
-/// Parses a manually assignable status and directs callers to claim a task for active work.
+/// Parses a status a human may set, accepting `in_progress` as another name for active.
 fn parse_status(s: &str) -> Result<TaskStatus, String> {
     match s.to_ascii_lowercase().as_str() {
         "backlog" => Ok(TaskStatus::Backlog),
         "ready" => Ok(TaskStatus::Ready),
+        "active" | "in_progress" | "in-progress" | "progress" => Ok(TaskStatus::Active),
         "blocked" => Ok(TaskStatus::Blocked),
         "review" | "in_review" => Ok(TaskStatus::InReview),
         "done" => Ok(TaskStatus::Done),
         "canceled" | "cancelled" => Ok(TaskStatus::Canceled),
-        "active" => Err("only `peg task claim` makes a task active".to_owned()),
         _ => Err(format!(
-            "invalid status '{s}': expected backlog, ready, blocked, review, done, or canceled"
+            "invalid status '{s}': expected backlog, ready, active, blocked, review, done, or canceled"
         )),
     }
 }

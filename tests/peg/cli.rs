@@ -364,15 +364,34 @@ fn edit_changes_only_given_fields_and_clears_with_an_empty_string() {
 }
 
 #[test]
-fn conflicting_milestone_flags_and_status_active_are_usage_errors() {
+fn conflicting_milestone_flags_and_unknown_statuses_are_usage_errors() {
     let peg = Peg::with_project();
     peg.ok(&["--project", "PEG", "task", "create", "parser"]);
     for args in [
         &["task", "edit", "PEG-1", "--milestone", "--no-milestone"][..],
-        &["task", "status", "PEG-1", "active"],
+        &["task", "status", "PEG-1", "started"],
     ] {
         assert_eq!(peg.run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn status_active_takes_the_task_as_a_human_without_a_lease() {
+    let peg = Peg::with_project();
+    peg.ok(&["--project", "PEG", "task", "create", "parser"]);
+    peg.ok(&["--project", "PEG", "task", "create", "lexer"]);
+
+    peg.ok(&["task", "status", "PEG-1", "active"]);
+    peg.ok(&["task", "status", "PEG-2", "in_progress"]);
+
+    for key in ["PEG-1", "PEG-2"] {
+        let task = peg.json(&["task", "show", key]);
+        assert_eq!(task["status"], "active", "{task}");
+        assert!(task.get("assignee").is_none(), "{task}");
+        assert!(task.get("lease_expires_at").is_none(), "{task}");
+    }
+    peg.ok(&["task", "done", "PEG-1"]);
+    assert_eq!(peg.json(&["task", "show", "PEG-1"])["status"], "done");
 }
 
 #[test]

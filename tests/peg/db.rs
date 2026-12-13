@@ -118,6 +118,50 @@ fn open_rebuilds_an_old_tasks_table_to_allow_backlog_and_keeps_every_row() {
     );
 }
 
+/// Rewrites the stored `tasks` definition to the one from before a human could take a task,
+/// when every active task needed a lease.
+fn require_lease_for_active_in_schema(conn: &Connection) {
+    let version: i64 = conn
+        .pragma_query_value(None, "schema_version", |r| r.get(0))
+        .unwrap();
+    conn.pragma_update(None, "writable_schema", true).unwrap();
+    conn.execute(
+        "UPDATE sqlite_master SET sql = replace(sql,
+            'OR (lease_id IS NULL AND lease_expires_at IS NULL)', 'AND claimed_by IS NOT NULL')
+         WHERE type = 'table' AND name = 'tasks'",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "schema_version", version + 1)
+        .unwrap();
+    conn.pragma_update(None, "writable_schema", false).unwrap();
+}
+
+#[test]
+fn open_rebuilds_an_old_tasks_table_to_let_a_human_take_a_task() {
+    let (_dir, path) = temp_db();
+    let fx = Fx::with_conn(peg::db::open(&path).unwrap());
+    let task = fx.task("t");
+    let claimed = fx.claimed("claimed", "codex");
+    require_lease_for_active_in_schema(&fx.conn);
+    assert!(
+        fx.tasks()
+            .update(&task.id, status(TaskStatus::Active))
+            .is_err(),
+        "the old CHECK requires a lease"
+    );
+    drop(fx);
+
+    let conn = peg::db::open(&path).unwrap();
+    let tasks = TaskRepository::new(&conn, &Actor::System);
+    assert_eq!(
+        tasks.find_by_id(&claimed.id).unwrap().lease_id,
+        claimed.lease_id
+    );
+    let taken = tasks.update(&task.id, status(TaskStatus::Active)).unwrap();
+    assert_eq!((taken.status, taken.lease_id), (TaskStatus::Active, None));
+}
+
 #[test]
 fn open_and_backup_reject_a_blank_path() {
     let fx = Fx::new();
@@ -226,7 +270,8 @@ fn schema_rejects_lease_and_completion_columns_that_contradict_the_status() {
     let task = fx.task("t");
 
     for sql in [
-        "UPDATE tasks SET status = 'active' WHERE id = ?1",
+        "UPDATE tasks SET status = 'active', lease_id = 'l' WHERE id = ?1",
+        "UPDATE tasks SET status = 'active', lease_expires_at = 1 WHERE id = ?1",
         "UPDATE tasks SET status = 'done' WHERE id = ?1",
         "UPDATE tasks SET lease_expires_at = 1 WHERE id = ?1",
         "UPDATE tasks SET completed_at = 1 WHERE id = ?1",

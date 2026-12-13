@@ -9,8 +9,9 @@ use super::rules::prerequisites_finished;
 use crate::db::sql_enum;
 
 sql_enum! {
-    /// [`TaskStatus`] lists the stored lifecycle states. Only `claim` enters `Active`, and
-    /// leaving `Active` ends the lease. Users see [`BoardStatus`] instead.
+    /// [`TaskStatus`] lists the stored lifecycle states. An agent enters `Active` by `claim`,
+    /// under a lease; a human enters it by setting the status, with no lease. Leaving `Active`
+    /// ends any lease. Users see [`BoardStatus`] instead.
     pub enum TaskStatus {
         Backlog => "backlog",
         Ready => "ready",

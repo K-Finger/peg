@@ -437,17 +437,55 @@ fn update_writes_only_given_fields() {
 }
 
 #[test]
-fn update_rejects_missing_task_and_manual_activation() {
+fn update_rejects_missing_task() {
     let fx = Fx::new();
-    let task = fx.task("t");
 
     assert!(matches!(
         fx.tasks().update("missing", UpdateTask::default()),
         Err(Error::NotFound(_))
     ));
+}
+
+#[test]
+fn a_human_takes_a_task_by_setting_it_active_without_a_lease() {
+    let fx = Fx::new();
+    let task = fx.task("t");
+
+    let taken = fx
+        .tasks()
+        .update(&task.id, status(TaskStatus::Active))
+        .unwrap();
+
+    assert_eq!(taken.status, TaskStatus::Active);
+    assert_eq!(
+        (taken.claimed_by, taken.lease_id, taken.lease_expires_at),
+        (None, None, None)
+    );
+    assert!(matches!(
+        fx.tasks().claim(&task.id, &fx.agent("codex").id, LEASE),
+        Err(Error::Conflict(_))
+    ));
+    // Without a lease, recovery never returns the task to ready.
+    fx.clock.advance(LEASE * 10);
+    fx.tasks().recover_expired_leases().unwrap();
+    assert_eq!(
+        fx.tasks().find_by_id(&task.id).unwrap().status,
+        TaskStatus::Active
+    );
+}
+
+#[test]
+fn a_human_cannot_take_a_task_with_unfinished_prerequisites() {
+    let fx = Fx::new();
+    let prerequisite = fx.task("first");
+    let task = fx.task("second");
+    fx.tasks()
+        .add_dependency(&task.id, &prerequisite.id)
+        .unwrap();
+
     assert!(matches!(
         fx.tasks().update(&task.id, status(TaskStatus::Active)),
-        Err(Error::InvalidInput(_))
+        Err(Error::Conflict(_))
     ));
 }
 

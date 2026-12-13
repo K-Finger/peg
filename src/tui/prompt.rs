@@ -95,19 +95,17 @@ impl Prompt {
         Self::choices(format!("Priority of {}", row.label), row.status, options)
     }
 
-    /// Asks for a status a person can set, listed in the order of the tasks panel's sections
+    /// Asks for the status to move a task to, listed in the order of the tasks panel's sections
     /// and named in their colors.
     pub(super) fn status(row: &TaskRow) -> Self {
-        let options = SECTIONS.iter().filter_map(|&(status, _)| {
-            Some(Choice {
-                key: move_key(status)?,
-                name: status_label(status),
-                color: Some(status_color(status)),
-                answer: Answer::Move {
-                    key: row.key.clone(),
-                    status: status.into(),
-                },
-            })
+        let options = SECTIONS.iter().map(|&(status, _)| Choice {
+            key: move_key(status),
+            name: status_label(status),
+            color: Some(status_color(status)),
+            answer: Answer::Move {
+                key: row.key.clone(),
+                status: status.into(),
+            },
         });
         Self::choices(format!("Move {}", row.label), row.status, options)
     }
@@ -250,17 +248,16 @@ impl Prompt {
     }
 }
 
-/// Returns the key that moves a task to `status`, or `None` for active, which only claiming a
-/// task sets.
-fn move_key(status: BoardStatus) -> Option<char> {
+/// Returns the key that moves a task to `status`. Moving a task to active takes it as a human.
+fn move_key(status: BoardStatus) -> char {
     match status {
-        BoardStatus::InReview => Some('v'),
-        BoardStatus::Active => None,
-        BoardStatus::Ready => Some('r'),
-        BoardStatus::Blocked => Some('l'),
-        BoardStatus::Backlog => Some('b'),
-        BoardStatus::Done => Some('d'),
-        BoardStatus::Canceled => Some('x'),
+        BoardStatus::InReview => 'v',
+        BoardStatus::Active => 'a',
+        BoardStatus::Ready => 'r',
+        BoardStatus::Blocked => 'l',
+        BoardStatus::Backlog => 'b',
+        BoardStatus::Done => 'd',
+        BoardStatus::Canceled => 'x',
     }
 }
 

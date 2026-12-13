@@ -94,11 +94,7 @@ impl Transition<'_> {
 }
 
 /// Every rule must hold for `update` to write a task.
-pub const UPDATE_RULES: [Rule<Update>; 4] = [
-    Rule {
-        reason: "can only become active through claim",
-        holds: |t| !t.enters(TaskStatus::Active),
-    },
+pub const UPDATE_RULES: [Rule<Update>; 3] = [
     Rule {
         // On a task that stays active its agent could complete a milestone, and on a canceled
         // task the flag decides whether dependents wait, so flipping it would release or
@@ -111,7 +107,10 @@ pub const UPDATE_RULES: [Rule<Update>; 4] = [
     },
     Rule {
         reason: "waits on unfinished prerequisites (or a canceled milestone)",
-        holds: |t| !t.enters(TaskStatus::Done) || prerequisites_finished(t.prerequisites),
+        holds: |t| {
+            !(t.enters(TaskStatus::Done) || t.enters(TaskStatus::Active))
+                || prerequisites_finished(t.prerequisites)
+        },
     },
     Rule {
         reason: "has dependents in progress (reopening it would leave them on unfinished work)",

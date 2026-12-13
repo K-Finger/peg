@@ -68,7 +68,7 @@ pub enum Command {
 pub enum TaskEdit {
     Title(String),
     Priority(Priority),
-    /// A status a person may set: anything but `Active`, which only a claim sets.
+    /// A status a person sets. `Active` means the person took the task, with no lease.
     Status(TaskStatus),
     /// Text edited from `started`, which the task must still have, so an edit never
     /// overwrites a change made meanwhile.
@@ -701,7 +701,9 @@ impl Board {
             key,
             edit: TaskEdit::Status(status),
         };
-        if let Some(row) = row.filter(|row| row.status == BoardStatus::Active) {
+        // Only an agent's task has a lease to end; a task a human took has no assignee.
+        let leased = row.filter(|row| row.status == BoardStatus::Active && row.assignee.is_some());
+        if let Some(row) = leased {
             let holder = row.assignee.as_deref().unwrap_or("the agent");
             let target = status_label(status.into());
             let label = format!("End {holder}'s lease and move {} to {target}?", row.label);

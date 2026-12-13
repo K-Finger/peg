@@ -12,7 +12,7 @@ use crate::error::{Detail, Error, Result};
 use crate::time::{self, Clock};
 use crate::validate;
 
-use super::model::{Actor, CreateTask, EventType, Task, TaskStatus, UpdateTask};
+use super::model::{Actor, CreateTask, EventType, Task, UpdateTask};
 use super::rules::{self, CLAIM_RULES, Candidate, DELETE_RULES, Doomed, Transition, UPDATE_RULES};
 
 impl_from_row!(Task {
@@ -163,14 +163,10 @@ impl<'a> TaskRepository<'a> {
     }
 
     /// Applies the `Some` fields of `input` as [`Task::apply`] describes and returns the stored
-    /// task. Fails with `InvalidInput` for `Active` or a blank title, and `Conflict` naming the
-    /// first broken `UPDATE_RULES` entry.
+    /// task. Entering `Active` this way means a human took the task, so it holds no lease.
+    /// Fails with `InvalidInput` for a blank title, and `Conflict` naming the first broken
+    /// `UPDATE_RULES` entry.
     pub fn update(&self, id: &str, input: UpdateTask) -> Result<Task> {
-        if input.status == Some(TaskStatus::Active) {
-            return Err(Error::InvalidInput(
-                "use claim to make a task active".into(),
-            ));
-        }
         if let Some(title) = &input.title {
             validate::non_blank("title", title)?;
         }

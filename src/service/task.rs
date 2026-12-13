@@ -108,6 +108,8 @@ impl<'a> TaskService<'a> {
                 return tasks.update(task_id, with_status(TaskStatus::Done));
             }
             match task.lease() {
+                // A human took the task, so there is no lease to complete.
+                None => tasks.update(task_id, with_status(TaskStatus::Done)),
                 Some(lease) if Some(lease.agent_id) == actor => tasks.complete(lease),
                 _ => Err(Error::HeldBy {
                     task_id: task.id.clone(),
